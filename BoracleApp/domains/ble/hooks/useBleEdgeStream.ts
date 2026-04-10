@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Device } from 'react-native-ble-plx';
+
+import { type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
+import { UniversalGattAdapter } from '@/domains/ble/adapters/UniversalGattAdapter';
+import { BleManagerService } from '@/domains/ble/core/BleManagerService';
+import { GattDiscoveryServiceUUIDs } from '@/domains/ble/adapters/GattRegistry';
+import { DataBuffer } from '@/shared/storage/DataBuffer';
+import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+
+export type DiscoveredDevice = {
+  id: string;
+  name: string | null;
+  localName: string | null;
+  rssi: number | null;
+  serviceUUIDs: string[];
+  lastSeenMs: number;
+};
+
+export function useBleEdgeStream() {
+  const bleService = useMemo(() => new BleManagerService(), []);
+  const buffer = useMemo(() => new DataBuffer(5000), []);
+  const store = useMemo(() => new SqlitePayloadStore(), []);
+  const adapter = useMemo(() => new UniversalGattAdapter(), []);
+
+  const [status, setStatus] = useState<'idle' | 'scanning' | 'connecting' | 'listening' | 'error'>('idle');
+  const [sqliteState, setSqliteState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [bleRadioState, setBleRadioState] = useState<string>('Unknown');
+  const [scanMode, setScanMode] = useState<'filtered' | 'broad' | null>(null);
+  const [connectedDeviceId, setConnectedDeviceId] = useState<string | null>(null);
+  const [payloadLog, setPayloadLog] = useState<BoraclePayload[]>([]);
+  const [scanList, setScanList] = useState<DiscoveredDevice[]>([]);
+
+  const scanMapRef = useRef<Map<string, DiscoveredDevice>>(new Map());
+  const connectedRef = useRef<Device | null>(null);
+  const disconnectSubRef = useRef<{ remove: () => void } | null>(null);
+
+  // FLOW 3: UI throttle (500ms) — keep UI responsive while collecting raw BLE data.
+  const uiQueueRef = useRef<BoraclePayload[]>([]);
+  const uiTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // FLOW 3-4: DB batch worker (10s / 50 items) — persist to SQLite for durability
+  const dbBatchRef = useRef<BoraclePayload[]>([]);
+  const dbBatchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const dbBatchFlushInFlightRef = useRef(false);
+
+  const flushDbBatch = useCallback(
+    async (reason: 'timer' | 'size') => {
+      if (dbBatchFlushInFlightRef.current) return;
+      if (dbBatchRef.current.length === 0) return;
+
+      if (reason === 'size' && dbBatchRef.current.length < 50) return;
+
+      dbBatchFlushInFlightRef.current = true;
+      const batch = dbBatchRef.current.slice();
+      dbBatchRef.current = [];
+
+      try {
+        await store.batchInsert(batch);
+      } catch (e) {
+        dbBatchRef.current = [...batch, ...dbBatchRef.current];
+        console.error('Failed to batch insert payloads:', e);
+      } finally {
+        dbBatchFlushInFlightRef.current = false;
+      }
+    },
+    [store]
+  );
+
+  const pushPayload = useCallback(
+    (p: BoraclePayload) => {
+      buffer.push(p);
+      uiQueueRef.current.push(p);
+      dbBatchRef.current.push(p);
+      if (dbBatchRef.current.length >= 50) {
+        void flushDbBatch('size');
+      }
+    },
+    [buffer, flushDbBatch]
+  );
+
+  const startUiThrottle = useCallback(() => {
+    if (uiTimerRef.current) return;
+    uiTimerRef.current = setInterval(() => {
+      const queued = uiQueueRef.current;
+      if (queued.length === 0) return;
+      uiQueueRef.current = [];
+      // Put newest first in UI log
+      setPayloadLog((prev) => [...queued.reverse(), ...prev].slice(0, 120));
+    }, 500);
+  }, []);
+
+  const stopUiThrottle = useCallback(() => {
+    if (!uiTimerRef.current) return;
+    clearInterval(uiTimerRef.current);
+    uiTimerRef.current = null;
+    uiQueueRef.current = [];
+  }, []);
+
+  const startDbBatchWorker = useCallback(() => {
+    if (dbBatchTimerRef.current) return;
+    dbBatchTimerRef.current = setInterval(() => {
+      void flushDbBatch('timer');
+    }, 10000);
+  }, [flushDbBatch]);
+
+  const stopDbBatchWorker = useCallback(() => {
+    if (!dbBatchTimerRef.current) return;
+    clearInterval(dbBatchTimerRef.current);
+    dbBatchTimerRef.current = null;
+    // Flush remaining items
+    void flushDbBatch('timer');
+  }, [flushDbBatch]);
+
+  const startScan = useCallback(() => {
+    setErrorMessage(null);
+    setScanMode('filtered');
+    setStatus('scanning');
+    scanMapRef.current.clear();
+    setScanList([]);
+    void bleService.startScan({
+      durationMs: 20000,
+      // FLOW 1: filter by all mapped registry services first, then fall back to broad scan.
+      serviceUUIDFilters: GattDiscoveryServiceUUIDs,
+      onScanModeChange: (mode) => setScanMode(mode),
+      onDevice: (d) => {
+        scanMapRef.current.set(d.id, {
+          id: d.id,
+          name: d.name,
+          localName: d.localName,
+          rssi: d.rssi,
+          serviceUUIDs: Array.isArray(d.serviceUUIDs)
+            ? d.serviceUUIDs.filter((it): it is string => typeof it === 'string' && it.length > 0)
+            : [],
+          lastSeenMs: Date.now(),
+        });
+        const sorted = Array.from(scanMapRef.current.values()).sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+        setScanList(sorted);
+      },
+      onDone: () => {
+        setStatus((s) => (s === 'scanning' ? 'idle' : s));
+        if (scanMapRef.current.size === 0) {
+          setErrorMessage(
+            'Không tìm thấy thiết bị BLE. Kiểm tra Bluetooth đang bật, thiết bị đã quảng bá service GATT tương thích, và app có quyền Bluetooth.'
+          );
+        }
+      },
+      onError: (e) => {
+        setErrorMessage(String(e));
+        setStatus('error');
+      },
+    }).catch((e) => {
+      setErrorMessage(String(e));
+      setStatus('error');
+    });
+  }, [bleService]);
+
+  const stopScan = useCallback(() => {
+    bleService.stopScan();
+    setScanMode(null);
+    setStatus((s) => (s === 'scanning' ? 'idle' : s));
+  }, [bleService]);
+
+  const updateDeviceServicesInScanList = useCallback(async (device: Device) => {
+    try {
+      const services = await device.services();
+      const discoveredServiceUUIDs = services
+        .map((svc) => svc.uuid)
+        .filter((uuid): uuid is string => typeof uuid === 'string' && uuid.length > 0);
+
+      const existing = scanMapRef.current.get(device.id);
+      scanMapRef.current.set(device.id, {
+        id: device.id,
+        name: device.name,
+        localName: device.localName,
+        rssi: existing?.rssi ?? null,
+        serviceUUIDs: discoveredServiceUUIDs,
+        lastSeenMs: Date.now(),
+      });
+
+      const sorted = Array.from(scanMapRef.current.values()).sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+      setScanList(sorted);
+    } catch {
+      // Ignore service refresh failures; adapter attach path remains authoritative.
+    }
+  }, []);
+
+  const connectById = useCallback(
+    async (deviceId: string) => {
+      try {
+        setErrorMessage(null);
+        bleService.stopScan();
+        setStatus('connecting');
+        // FLOW 2: stop scan -> connect -> discover services/characteristics
+        const d = await bleService.connectAndDiscover(deviceId, 20000);
+        connectedRef.current = d;
+        setConnectedDeviceId(d.id);
+        await updateDeviceServicesInScanList(d);
+
+        // FLOW 4 prep: handle disconnect -> auto reconnect
+        disconnectSubRef.current?.remove();
+        disconnectSubRef.current = bleService.onDeviceDisconnected(d.id, async () => {
+          adapter.detachAll();
+          setStatus('connecting');
+          setErrorMessage('Disconnected. Reconnecting…');
+          try {
+            const re = await bleService.autoReconnect(d.id, {
+              scanMs: 12000,
+              serviceUUIDFilters: GattDiscoveryServiceUUIDs,
+            });
+            connectedRef.current = re;
+            setConnectedDeviceId(re.id);
+            await updateDeviceServicesInScanList(re);
+            await adapter.attachToDevice(re, pushPayload, (line) => setErrorMessage(line));
+            setErrorMessage(null);
+            setStatus('listening');
+          } catch (e) {
+            setErrorMessage(`Reconnect failed: ${String(e)}`);
+            setStatus('error');
+          }
+        });
+
+        startUiThrottle();
+        startDbBatchWorker();
+        await adapter.attachToDevice(d, pushPayload, (line) => setErrorMessage(line));
+        setStatus('listening');
+      } catch (e) {
+        setErrorMessage(String(e));
+        setStatus('error');
+      }
+    },
+    [adapter, bleService, pushPayload, startUiThrottle, startDbBatchWorker, updateDeviceServicesInScanList]
+  );
+
+  const disconnect = useCallback(async () => {
+    adapter.detachAll();
+    disconnectSubRef.current?.remove();
+    disconnectSubRef.current = null;
+    stopUiThrottle();
+    stopDbBatchWorker();
+    const d = connectedRef.current;
+    connectedRef.current = null;
+    setConnectedDeviceId(null);
+    setStatus('idle');
+    if (d) {
+      try {
+        await bleService.disconnect(d.id);
+      } catch {
+        // ignore disconnect errors
+      }
+    }
+  }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
+
+  const clearPayloadLog = useCallback(() => setPayloadLog([]), []);
+  const destroy = useCallback(() => {
+    adapter.detachAll();
+    disconnectSubRef.current?.remove();
+    disconnectSubRef.current = null;
+    stopUiThrottle();
+    stopDbBatchWorker();
+    bleService.destroy();
+  }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
+
+  useEffect(() => {
+    store
+      .init()
+      .then(() => setSqliteState('ready'))
+      .catch((e) => {
+        setSqliteState('error');
+        console.error('Failed to init SQLite store:', e);
+      });
+  }, [store]);
+
+  useEffect(() => {
+    const sub = bleService.onStateChange((state) => setBleRadioState(state), true);
+    return () => sub.remove();
+  }, [bleService]);
+
+  useEffect(() => destroy, [destroy]);
+
+  return {
+    status,
+    sqliteState,
+    errorMessage,
+    bleRadioState,
+    scanMode,
+    connectedDeviceId,
+    scanList,
+    payloadLog,
+    bufferSize: buffer.size(),
+    startScan,
+    stopScan,
+    connectById,
+    disconnect,
+    clearPayloadLog,
+  };
+}

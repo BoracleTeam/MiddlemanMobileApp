@@ -1,50 +1,349 @@
-# Welcome to your Expo app 👋
+# Boracle Middleman Mobile App (BPMA)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Ứng dụng trung gian thu thập dữ liệu sức khỏe từ người dùng cuối, sau đó đồng bộ dữ liệu thô theo lô (batch) lên Boracle Platform để backend xử lý.
 
-## Get started
+## 1) Vai trò sản phẩm
+
+**Boracle Middleman Mobile App (BPMA)** là điểm thu thập dữ liệu trung tâm giữa thiết bị/nguồn dữ liệu của người dùng và Boracle Platform.
+
+Vai trò chính:
+- Thu dữ liệu sinh học/sức khỏe từ nhiều nguồn khác nhau trên mobile.
+- Chuẩn hóa dữ liệu về một payload thống nhất.
+- Đệm dữ liệu cục bộ để tránh mất dữ liệu khi mạng không ổn định.
+- Đồng bộ theo batch lên backend để xử lý và lưu trữ tập trung.
+
+## 2) Phương thức thu thập dữ liệu
+
+BPMA thu dữ liệu theo 2 cơ chế chính:
+
+1. API/SDK tích hợp hệ điều hành
+    - Android: Google Health Connect.
+    - iOS: Apple HealthKit.
+
+2. Kết nối trực tiếp với thiết bị
+    - BLE (Bluetooth Low Energy) cho các thiết bị không có API chung.
+    - Ví dụ: dây đeo ngực đo nhịp tim, cảm biến thể thao, thiết bị y tế chuyên dụng.
+
+Sau khi thu thập, dữ liệu được lưu tạm cục bộ và đồng bộ lên Boracle Platform theo batch.
+
+## 3) Mục tiêu kỹ thuật
+
+- Thu được dữ liệu từ BLE + HealthKit + Health Connect trên cùng một app.
+- Tách rõ pipeline ingest realtime và pipeline sync backend.
+- Giảm mất mát dữ liệu khi thiết bị mất kết nối hoặc mạng yếu.
+- Dễ mở rộng thêm service/metric mới mà không phá kiến trúc cũ.
+
+## 4) Kiến trúc kỹ thuật (Tech Stack)
+
+Framework và runtime:
+- Expo SDK 54
+- React Native 0.81
+- React 19
+- Expo Router (file-based routing)
+- TypeScript
+
+Data ingestion:
+- `react-native-ble-plx` cho BLE.
+- `@kingstinct/react-native-healthkit` cho Apple HealthKit.
+- Health Connect hook phía Android đã có scaffold, đang ở trạng thái placeholder.
+
+Data persistence và sync:
+- `expo-sqlite` để lưu cục bộ.
+- `SqlitePayloadStore` để batch insert/drain.
+- `SyncManager` để đẩy batch payload lên backend.
+
+Build và phân phối:
+- Expo prebuild + native iOS/Android projects.
+- EAS config (`eas.json`) cho development/preview/production.
+
+## 5) Kiến trúc module trong repo
+
+Các module chính:
+- `domains/ble`
+   - Quản lý scan/connect/listen BLE, decode payload, buffer, và persist.
+- `domains/healthkit`
+   - Đọc dữ liệu HealthKit (iOS) qua polling.
+- `domains/healthconnect`
+   - Scaffold cho Android Health Connect.
+- `shared/storage`
+   - DataBuffer, SQLite schema/migration/store, SyncManager.
+- `app/(tabs)`
+   - Màn hình BLE, Health, và các tab UI.
+
+Tài liệu tham chiếu:
+- BLE flow chi tiết: `domains/ble/README.vi.md`
+- GATT registry/decoder chi tiết: `domains/ble/adapters/gatt/README.vi.md`
+
+## 6. Luồng dữ liệu end-to-end
+
+```mermaid
+flowchart LR
+   A[BLE Devices] --> D[BPMA Ingestion Layer]
+   B[Apple HealthKit] --> D
+   C[Google Health Connect] --> D
+
+   D --> E[Normalize to BoraclePayload]
+   E --> F[In-memory Buffer]
+   E --> G[SQLite Local Store]
+   G --> H[SyncManager Batch Upload]
+   H --> I[Boracle Platform Backend]
+```
+
+### 6.1 BLE flow (đang hoạt động)
+
+BLE hiện là pipeline đầy đủ nhất trong app:
+- Scan theo service UUID từ GATT registry.
+- Fallback broad scan nếu thiết bị không advertise đúng UUID.
+- Connect + discover services/characteristics.
+- Attach adapter để `read`/`notify` characteristic theo mapping rule.
+- Decode về `BoraclePayload`.
+- Đưa payload vào buffer RAM + UI queue + SQLite batch queue.
+- Hỗ trợ auto reconnect khi disconnect.
+
+Chi tiết xem: `domains/ble/README.vi.md`.
+
+
+
+## 7. Trạng thái hiện tại của hệ thống
+
+Đang sẵn sàng:
+- BLE ingest pipeline end-to-end.
+- Local buffering và local SQLite persistence.
+- Batch sync worker lên backend (có class `SyncManager`).
+- HealthKit read flow trên iOS.
+
+- Chuẩn hóa hợp nhất payload cho dữ liệu API-based (HealthKit/Health Connect) vào cùng pipeline sync nếu cần.
+
+## 8) Cấu trúc project nhanh
+
+```text
+BoracleApp/
+   app/
+      (tabs)/
+         ble.tsx
+         health.tsx
+   domains/
+      ble/
+         core/
+         adapters/
+         hooks/
+      healthkit/
+         hooks/
+      healthconnect/
+         hooks/
+   shared/
+      contracts/
+      storage/
+   ios/
+   android/ 
+```
+
+## 9) Yêu cầu môi trường
+
+Khuyến nghị:
+- Node.js LTS 20+
+- npm 10+
+- Xcode mới (cho iOS)
+- Android Studio mới (cho Android)
+- JDK 17 (cho Android build)
+
+Kiểm tra nhanh:
+
+```bash
+node -v
+npm -v
+java -version
+```
+
+## 10) Cài đặt và chạy nhanh
+
+1. Cài dependency
+
+```bash
+npm install
+```
+
+2. Chạy Metro
+
+```bash
+npx expo start
+```
+
+3. Chạy native
+
+```bash
+# iOS
+npx expo run:ios
+
+# Android
+npx expo run:android
+```
+
+Lưu ý: vì app dùng native modules (BLE, HealthKit), nên dev flow chuẩn là Development Build (`expo run:*` + `expo start --dev-client`).
+
+## 11) iOS Local Development (Device)
+
+Phần này giữ nguyên cho mục tiêu chạy thật trên iPhone/iPad.
+
+### 11.1 Prerequisites
+
+- Xcode installed with iOS SDK
+- Apple ID (free or paid)
+- Physical iOS device (iPhone/iPad)
+- USB cable to connect device to Mac
+
+### 11.2 Setup steps
 
 1. Install dependencies
 
-   ```bash
-   npm install
-   ```
+```bash
+npm install
+```
 
-2. Start the app
+2. Generate native iOS project
 
-   ```bash
-   npx expo start
-   ```
+```bash
+npx expo prebuild --platform ios --clean
+```
 
-In the output, you'll find options to open the app in a
+3. Configure signing on device (first time only)
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+- Open Xcode workspace:
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+```bash
+open ios/BoracleApp.xcworkspace
+```
+
+- Navigate to **BoracleApp target** -> **Signing & Capabilities**:
+   - Enable **Automatically manage signing**
+   - Select your **Personal Team**
+   - If needed, change Bundle Identifier to unique value for your account
+
+- On iOS device:
+   - **Settings** -> **General** -> **VPN & Device Management**
+   - Trust developer profile
+   - Enable Developer Mode if prompted
+
+4. Build and run on device
+
+```bash
+npx expo run:ios --device
+```
+
+5. Start Metro for dev client
+
+```bash
+npx expo start --dev-client --lan
+```
+
+### 11.3 iOS troubleshooting
+
+Invalid code signature:
+- Trust developer profile on device.
+- Enable Developer Mode.
+- Rebuild:
+
+```bash
+npx expo prebuild --platform ios --clean
+npx expo run:ios --device
+```
+
+No profiles found:
+- Check Automatic signing is enabled.
+- Check Team selected correctly.
+
+App no longer available:
+- Free Apple ID build may expire after 7 days.
+- Rebuild and reinstall.
+
+Metro connection issue:
+- Keep Mac and iPhone on same Wi-Fi.
+- Prefer `--lan` for local reliability.
+
+Disk space issue:
+
+```bash
+rm -rf ~/Library/Developer/Xcode/DerivedData
+```
+
+## 12) Android Local Development
+
+### 12.1 Prerequisites
+
+- Android Studio installed
+- Android SDK + Platform Tools
+- Android Emulator (optional)
+- At least one physical Android device for BLE validation (recommended)
+
+### 12.2 First-time setup
+
+1. Install dependencies
+
+```bash
+npm install
+```
+
+2. Generate native Android project (nếu chưa có thư mục `android/`)
+
+```bash
+npx expo prebuild --platform android
+```
+
+3. Start emulator or connect physical device with USB debugging enabled.
+
+4. Build and install app
+
+```bash
+npx expo run:android
+```
+
+5. Start Metro for dev client
+
+```bash
+npx expo start --dev-client --lan
+```
+
+**Disk Space Issue During Build**
+- Clear Xcode build cache:
+  ```bash
+  rm -rf ~/Library/Developer/Xcode/DerivedData
+  ```
+- Free up at least 5GB before rebuilding
 
 ## Get a fresh project
 
 When you're ready, run:
 
 ```bash
+npm run start       # expo start
+npm run ios         # expo run:ios
+npm run android     # expo run:android
+npm run web         # expo start --web
+npm run lint        # expo lint
 npm run reset-project
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+## 16) EAS build profiles
 
-## Learn more
+`eas.json` có 3 profile:
+- `development`: development client, distribution internal
+- `preview`: internal distribution
+- `production`: auto increment version
 
-To learn more about developing your project with Expo, look at the following resources:
+Ví dụ build:
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```bash
+eas build --platform ios --profile development
+eas build --platform android --profile development
+```
 
-## Join the community
+## 17) Hướng mở rộng đề xuất
 
-Join our community of developers creating universal apps.
+1. Hoàn thiện `useHealthConnectStream()` để ingest thật trên Android.
+2. Gom HealthKit/Health Connect payload về cùng contract với BLE nếu backend cần schema thống nhất.
+3. Bật SyncManager theo lifecycle app để tự động upload batch định kỳ.
+4. Bổ sung monitoring và retry policy chi tiết cho sync layer.
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+## 18) License nội bộ
+
+Tài liệu này phục vụ team phát triển Boracle BPMA.

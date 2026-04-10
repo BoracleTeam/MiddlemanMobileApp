@@ -9,7 +9,15 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Cho phép app kết nối thiết bị BLE như Polar H10.",
+        "NSBluetoothPeripheralUsageDescription": "Cho phép app nhận dữ liệu từ thiết bị BLE như Polar H10.",
+        "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
+        "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "bundleIdentifier": "com.sangquangnqs.BoracleApp"
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +27,12 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT"
+      ]
     },
     "web": {
       "output": "static",
@@ -27,6 +40,23 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "modes": [
+            "central"
+          ],
+          "bluetoothAlwaysPermission": "Allow $(PRODUCT_NAME) to connect to bluetooth devices"
+        }
+      ],
+      [
+        "@kingstinct/react-native-healthkit",
+        {
+          "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
+          "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe."
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -43,6 +73,13 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "521936bb-9a46-4159-832a-36a508784c66"
+      }
+    },
+    "owner": "sangquangnqs"
   }
 }
