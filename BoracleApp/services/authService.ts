@@ -52,6 +52,16 @@ export type SignInPayload = {
   password: string;
 };
 
+export type GooglePlatform = 'WEB' | 'ANDROID' | 'IOS';
+
+export type GoogleSignInPayload = {
+  idToken: string;
+  platform: GooglePlatform;
+  deviceId?: string;
+  deviceName?: string;
+  deviceType?: string;
+};
+
 async function parseErrorMessage(response: Response) {
   try {
     const data = await response.json();
@@ -138,6 +148,26 @@ export async function refreshAccessToken(payload: RefreshTokenRequest): Promise<
  */
 export async function signIn(payload: SignInPayload): Promise<AuthResponse> {
   const response = await fetch(`${getApiBaseUrl()}/users/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+/**
+ * Sign in with Google idToken
+ */
+export async function signInWithGoogle(payload: GoogleSignInPayload): Promise<AuthResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/google`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
