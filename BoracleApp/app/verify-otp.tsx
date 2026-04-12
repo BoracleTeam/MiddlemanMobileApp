@@ -1,0 +1,377 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Image } from 'expo-image';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { verifyOtp, resendOtp } from '../services/authService';
+import { saveAuthCredentials } from '../services/tokenManager';
+import { useAuth } from '../contexts/AuthContext';
+
+const OTP_LENGTH = 6;
+const RESEND_TIMEOUT_SECONDS = 60;
+
+export default function VerifyOtpScreen() {
+  const { setUser } = useAuth();
+  const params = useLocalSearchParams<{
+    email?: string | string[];
+    fullName?: string | string[];
+    phoneNumber?: string | string[];
+    password?: string | string[];
+    confirmPassword?: string | string[];
+  }>();
+  const email = Array.isArray(params.email) ? params.email[0] || '' : params.email || '';
+  const fullName = Array.isArray(params.fullName) ? params.fullName[0] || '' : params.fullName || '';
+  const phoneNumber = Array.isArray(params.phoneNumber) ? params.phoneNumber[0] || '' : params.phoneNumber || '';
+  const password = Array.isArray(params.password) ? params.password[0] || '' : params.password || '';
+  const confirmPassword = Array.isArray(params.confirmPassword) ? params.confirmPassword[0] || '' : params.confirmPassword || '';
+  const [otpCode, setOtpCode] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [canResend, setCanResend] = useState(false);
+  const [resendCountdown, setResendCountdown] = useState(RESEND_TIMEOUT_SECONDS);
+  const [error, setError] = useState<string>('');
+  const otpInputRef = useRef<TextInput>(null);
+
+  // Timer for resend OTP
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+
+    if (!canResend && resendCountdown > 0) {
+      interval = setInterval(() => {
+        setResendCountdown((prev) => {
+          if (prev <= 1) {
+            setCanResend(true);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [resendCountdown, canResend]);
+
+  const handleOtpChange = (text: string) => {
+    // Only allow numbers and max OTP_LENGTH characters
+    const filtered = text.replace(/[^0-9]/g, '').slice(0, OTP_LENGTH);
+    setOtpCode(filtered);
+    setError('');
+
+    // Auto-submit when OTP is complete
+    if (filtered.length === OTP_LENGTH) {
+      handleVerifyOtp(filtered);
+    }
+  };
+
+  const handleVerifyOtp = async (code: string = otpCode) => {
+    if (code.length !== OTP_LENGTH) {
+      setError('Please enter a valid 6-digit OTP');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      setError('');
+      const response = await verifyOtp({
+        email: email,
+        otpCode: code,
+      });
+
+      const credentials = {
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      };
+
+      // Save credentials securely (access token + refresh token)
+      await saveAuthCredentials(credentials);
+
+      // Update auth context
+      setUser(credentials);
+
+      Alert.alert('Success', 'Email verified! Logging you in...', [
+        {
+          text: 'OK',
+          onPress: () => {
+            // Auto-login: navigate directly to home (tabs)
+            router.replace('/(tabs)');
+          },
+        },
+      ]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to verify OTP. Please try again.';
+      setError(message);
+      Alert.alert('Verification Failed', message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (!canResend || isResending) return;
+
+    try {
+      setIsResending(true);
+      setError('');
+      const response = await resendOtp(email);
+
+      Alert.alert('Success', `${response.message}\nOTP expires in ${response.otpExpiresInMinutes} minutes.`);
+
+      // Reset countdown
+      setCanResend(false);
+      setResendCountdown(RESEND_TIMEOUT_SECONDS);
+      setOtpCode('');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to resend OTP. Please try again.';
+      setError(message);
+      Alert.alert('Resend Failed', message);
+    } finally {
+      setIsResending(false);
+    }
+  };
+
+  const handleEditEmail = () => {
+    router.replace({
+      pathname: '/signup',
+      params: {
+        email,
+      },
+    });
+  };
+
+  return (
+    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.backButton} onPress={() => router.back()} activeOpacity={0.7}>
+          <Ionicons name="chevron-back" size={28} color="#00008B" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>VERIFY EMAIL</Text>
+        <View style={styles.backButton} />
+      </View>
+
+      <View style={styles.logoContainer}>
+        <View style={styles.logoBox}>
+          <View style={styles.logoClip}>
+            <Image source={require('@/assets/images/logo.png')} style={styles.logo} contentFit="cover" />
+          </View>
+        </View>
+        <Text style={styles.welcomeText}>CONFIRM YOUR EMAIL</Text>
+      </View>
+
+      <View style={styles.content}>
+        <Text style={styles.description}>
+          We've sent a 6-digit verification code to:
+        </Text>
+        <Text style={styles.emailText}>{email}</Text>
+
+        <View style={styles.otpSection}>
+          <Text style={styles.label}>Enter OTP Code</Text>
+          <TextInput
+            ref={otpInputRef}
+            style={[styles.otpInput, error && styles.otpInputError]}
+            placeholder="000000"
+            placeholderTextColor="#ccc"
+            value={otpCode}
+            onChangeText={handleOtpChange}
+            keyboardType="numeric"
+            maxLength={OTP_LENGTH}
+            editable={!isSubmitting}
+            selectTextOnFocus
+            testID="otp-input"
+          />
+          {error && <Text style={styles.errorText}>{error}</Text>}
+        </View>
+
+        <TouchableOpacity
+          style={[styles.button, { opacity: isSubmitting ? 0.6 : 1 }]}
+          onPress={() => handleVerifyOtp()}
+          disabled={isSubmitting || otpCode.length !== OTP_LENGTH}
+          activeOpacity={0.8}
+        >
+          {isSubmitting ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={styles.buttonText}>VERIFY EMAIL</Text>
+          )}
+        </TouchableOpacity>
+
+        <View style={styles.resendSection}>
+          <Text style={styles.resendLabel}>Didn't receive the code?</Text>
+          {canResend ? (
+            <TouchableOpacity onPress={handleResendOtp} disabled={isResending} activeOpacity={0.7}>
+              <Text style={styles.resendButtonText}>
+                {isResending ? 'Sending...' : 'Resend OTP'}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <Text style={styles.resendDisabledText}>
+              Resend OTP in {resendCountdown}s
+            </Text>
+          )}
+        </View>
+
+        <TouchableOpacity onPress={handleEditEmail} activeOpacity={0.7}>
+          <Text style={styles.editEmailText}>Wrong email? Go back to edit</Text>
+        </TouchableOpacity>
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#fff',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#00008B',
+    letterSpacing: 0.5,
+  },
+  logoContainer: {
+    alignItems: 'center',
+    paddingVertical: 20,
+  },
+  logoBox: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    backgroundColor: '#f4f7ff',
+    borderWidth: 1,
+    borderColor: '#dfe6ff',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 16,
+    shadowColor: '#2f4fb8',
+    shadowOffset: {
+      width: 0,
+      height: 6,
+    },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  logoClip: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    overflow: 'hidden',
+  },
+  logo: {
+    width: '100%',
+    height: '100%',
+  },
+  welcomeText: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#333',
+    marginBottom: 8,
+  },
+  content: {
+    paddingHorizontal: 24,
+    paddingBottom: 40,
+  },
+  description: {
+    fontSize: 14,
+    color: '#666',
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  emailText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#00008B',
+    marginBottom: 24,
+  },
+  otpSection: {
+    marginBottom: 32,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 12,
+  },
+  otpInput: {
+    borderWidth: 2,
+    borderColor: '#e0e0e0',
+    borderRadius: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 18,
+    fontSize: 32,
+    fontWeight: '700',
+    letterSpacing: 12,
+    textAlign: 'center',
+    color: '#00008B',
+    backgroundColor: '#f9f9f9',
+  },
+  otpInputError: {
+    borderColor: '#e74c3c',
+    backgroundColor: '#ffebee',
+  },
+  errorText: {
+    color: '#e74c3c',
+    fontSize: 12,
+    marginTop: 8,
+    fontWeight: '500',
+  },
+  button: {
+    backgroundColor: '#00008B',
+    borderRadius: 10,
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  buttonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  resendSection: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  resendLabel: {
+    fontSize: 13,
+    color: '#666',
+    marginRight: 6,
+  },
+  resendButtonText: {
+    fontSize: 13,
+    color: '#00008B',
+    fontWeight: '700',
+  },
+  resendDisabledText: {
+    fontSize: 13,
+    color: '#999',
+    fontWeight: '500',
+  },
+  editEmailText: {
+    fontSize: 13,
+    color: '#00008B',
+    textDecorationLine: 'underline',
+    textAlign: 'center',
+  },
+});

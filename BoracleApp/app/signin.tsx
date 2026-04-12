@@ -1,17 +1,27 @@
 import React, { useState } from 'react';
-import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { signIn } from '../services/authService';
+import { saveAuthCredentials } from '../services/tokenManager';
 
 export default function SignInScreen() {
+  const params = useLocalSearchParams<{ email?: string }>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<{
     email?: string;
     password?: string;
   }>({});
+
+  React.useEffect(() => {
+    if (typeof params.email === 'string' && params.email.trim()) {
+      setEmail(params.email);
+    }
+  }, [params.email]);
 
   const validateEmail = (value: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -23,7 +33,7 @@ export default function SignInScreen() {
     return passwordRegex.test(value);
   };
 
-  const handleSignIn = () => {
+  const handleSignIn = async () => {
     const newErrors: typeof errors = {};
 
     if (!email.trim()) {
@@ -34,8 +44,6 @@ export default function SignInScreen() {
 
     if (!password) {
       newErrors.password = 'Password is required';
-    } else if (!validatePassword(password)) {
-      newErrors.password = 'Password must be 8+ chars, include upper, lower, number, and special char';
     }
 
     setErrors(newErrors);
@@ -44,7 +52,35 @@ export default function SignInScreen() {
       return;
     }
 
-    router.replace('/(tabs)');
+    try {
+      setIsSubmitting(true);
+      const response = await signIn({
+        email: email.trim(),
+        password,
+      });
+
+      // Save credentials securely (access token + refresh token + user data)
+      await saveAuthCredentials({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: response.user.id,
+        email: response.user.email,
+      });
+
+      Alert.alert('Success', 'Logged in successfully!', [
+        {
+          text: 'OK',
+          onPress: () => router.replace('/(tabs)'),
+        },
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
+      setErrors(prev => ({ ...prev, email: message }));
+      Alert.alert('Sign In Failed', message);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleSocialSignIn = (provider: string) => {
@@ -112,8 +148,17 @@ export default function SignInScreen() {
           <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.signInButton} onPress={handleSignIn} activeOpacity={0.8}>
-          <Text style={styles.signInButtonText}>SIGN IN</Text>
+        <TouchableOpacity 
+          style={[styles.signInButton, isSubmitting && styles.signInButtonDisabled]} 
+          onPress={handleSignIn} 
+          activeOpacity={0.8}
+          disabled={isSubmitting}
+        >
+          {isSubmitting ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={styles.signInButtonText}>SIGN IN</Text>
+          )}
         </TouchableOpacity>
 
         <View style={styles.dividerContainer}>
@@ -262,6 +307,11 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 8,
     elevation: 5,
+  },
+  signInButtonDisabled: {
+    backgroundColor: '#999999',
+    shadowOpacity: 0,
+    elevation: 0,
   },
   signInButtonText: {
     fontSize: 16,

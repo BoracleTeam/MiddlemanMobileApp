@@ -163,13 +163,21 @@ java -version
 npm install
 ```
 
-2. Chạy Metro
+2. Tạo file môi trường local
+
+```bash
+cp .env.example .env
+```
+
+Chỉnh `EXPO_PUBLIC_API_BASE_URL` về đúng backend của bạn trước khi chạy app.
+
+3. Chạy Metro
 
 ```bash
 npx expo start
 ```
 
-3. Chạy native
+4. Chạy native
 
 ```bash
 # iOS

@@ -1,0 +1,155 @@
+import { getApiBaseUrl } from '../config/api';
+
+export type RegisterRequestPayload = {
+  fullName: string;
+  email: string;
+  phoneNumber: string;
+  password: string;
+};
+
+export type RegisterInitiateResponse = {
+  message: string;
+  email: string;
+  otpExpiresInMinutes: number;
+};
+
+export type VerifyOtpPayload = {
+  email: string;
+  otpCode: string;
+};
+
+export type UserResponse = {
+  id: string;
+  email: string;
+  fullName: string;
+  phoneNumber: string;
+};
+
+export type AuthResponse = {
+  token: string;
+  refreshToken?: string;
+  type: string;
+  user: UserResponse;
+};
+
+export type ResendOtpResponse = {
+  message: string;
+  otpExpiresInMinutes: number;
+};
+
+export type RefreshTokenRequest = {
+  refreshToken: string;
+};
+
+export type RefreshTokenResponse = {
+  token: string;
+  refreshToken: string;
+  type: string;
+};
+
+export type SignInPayload = {
+  email: string;
+  password: string;
+};
+
+async function parseErrorMessage(response: Response) {
+  try {
+    const data = await response.json();
+    return data?.message || data?.error || 'Unable to process request.';
+  } catch {
+    return 'Unable to process request.';
+  }
+}
+
+export async function registerUser(payload: RegisterRequestPayload): Promise<RegisterInitiateResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/register`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function verifyOtp(payload: VerifyOtpPayload): Promise<AuthResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/register/verify-otp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function resendOtp(email: string): Promise<ResendOtpResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/register/resend-otp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ email }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+/**
+ * Refresh access token khi hết hạn
+ * Server sẽ xác thực refreshToken và trả access token + refresh token mới
+ */
+export async function refreshAccessToken(payload: RefreshTokenRequest): Promise<RefreshTokenResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/refresh`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+/**
+ * Sign in with email and password
+ */
+export async function signIn(payload: SignInPayload): Promise<AuthResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+

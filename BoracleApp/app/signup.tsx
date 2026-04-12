@@ -1,17 +1,24 @@
-import React, { useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { registerUser } from '../services/authService';
 
 export default function SignUpScreen() {
+  const params = useLocalSearchParams<{
+    email?: string | string[];
+  }>();
+  const prefilledEmail = Array.isArray(params.email) ? params.email[0] || '' : params.email || '';
+
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(prefilledEmail);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<{
     fullName?: string;
     email?: string;
@@ -19,6 +26,19 @@ export default function SignUpScreen() {
     password?: string;
     confirmPassword?: string;
   }>({});
+
+  useEffect(() => {
+    if (prefilledEmail) {
+      setEmail(prefilledEmail);
+    }
+    setFullName('');
+    setPhoneNumber('');
+    setPassword('');
+    setConfirmPassword('');
+    if (prefilledEmail) {
+      setErrors({});
+    }
+  }, [prefilledEmail]);
 
   const validateEmail = (value: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -35,7 +55,7 @@ export default function SignUpScreen() {
     return passwordRegex.test(value);
   };
 
-  const handleSignUp = () => {
+  const handleSignUp = async () => {
     const newErrors: typeof errors = {};
 
     if (!fullName.trim()) {
@@ -71,9 +91,37 @@ export default function SignUpScreen() {
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      Alert.alert('Success', 'Account created successfully!', [
-        { text: 'Continue', onPress: () => router.replace('/(tabs)') },
-      ]);
+      try {
+        setIsSubmitting(true);
+        const response = await registerUser({
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phoneNumber: phoneNumber.replace(/[\s-]/g, ''),
+          password,
+        });
+
+        Alert.alert('Success', `${response.message}\nOTP expires in ${response.otpExpiresInMinutes} minutes.`, [
+          {
+            text: 'Continue',
+            onPress: () =>
+              router.replace({
+                pathname: '/verify-otp',
+                params: {
+                  email: response.email,
+                  fullName,
+                  phoneNumber,
+                  password,
+                  confirmPassword,
+                },
+              }),
+          },
+        ]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to create account. Please try again.';
+        Alert.alert('Sign Up Failed', message);
+      } finally {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -203,8 +251,17 @@ export default function SignUpScreen() {
           </Text>
         </View>
 
-        <TouchableOpacity style={styles.signUpButton} onPress={handleSignUp} activeOpacity={0.8}>
-          <Text style={styles.signUpButtonText}>SIGN UP</Text>
+        <TouchableOpacity
+          style={[styles.signUpButton, isSubmitting && styles.signUpButtonDisabled]}
+          onPress={handleSignUp}
+          activeOpacity={0.8}
+          disabled={isSubmitting}
+        >
+          {isSubmitting ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.signUpButtonText}>SIGN UP</Text>
+          )}
         </TouchableOpacity>
 
         <Text style={styles.orText}>or sign up with</Text>
@@ -348,6 +405,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 8,
     elevation: 5,
+  },
+  signUpButtonDisabled: {
+    opacity: 0.7,
   },
   signUpButtonText: {
     fontSize: 16,
