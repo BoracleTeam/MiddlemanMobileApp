@@ -4,12 +4,20 @@ import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { signIn } from '../services/authService';
-import { saveAuthCredentials } from '../services/tokenManager';
+import {
+  clearRememberedEmail,
+  getRememberedEmail,
+  saveAuthCredentials,
+  saveRememberedEmail,
+} from '../services/tokenManager';
+import { useAuth } from '../contexts/AuthContext';
 
 export default function SignInScreen() {
+  const { setUser } = useAuth();
   const params = useLocalSearchParams<{ email?: string }>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<{
@@ -21,6 +29,22 @@ export default function SignInScreen() {
     if (typeof params.email === 'string' && params.email.trim()) {
       setEmail(params.email);
     }
+  }, [params.email]);
+
+  React.useEffect(() => {
+    async function hydrateRememberedEmail() {
+      if (typeof params.email === 'string' && params.email.trim()) {
+        return;
+      }
+
+      const rememberedEmail = await getRememberedEmail();
+      if (rememberedEmail) {
+        setEmail(rememberedEmail);
+        setRememberMe(true);
+      }
+    }
+
+    hydrateRememberedEmail();
   }, [params.email]);
 
   const validateEmail = (value: string) => {
@@ -64,7 +88,21 @@ export default function SignInScreen() {
         token: response.token,
         refreshToken: response.refreshToken || '',
         type: response.type,
-        userId: response.user.id,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      if (rememberMe) {
+        await saveRememberedEmail(email.trim());
+      } else {
+        await clearRememberedEmail();
+      }
+
+      setUser({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
         email: response.user.email,
       });
 
@@ -146,6 +184,11 @@ export default function SignInScreen() {
 
         <TouchableOpacity style={styles.forgotPassword} onPress={() => Alert.alert('Coming Soon', 'Forgot password screen will be added next.') }>
           <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.rememberMeRow} onPress={() => setRememberMe((prev) => !prev)} activeOpacity={0.8}>
+          <Ionicons name={rememberMe ? 'checkbox' : 'square-outline'} size={20} color={rememberMe ? '#00008B' : '#999'} />
+          <Text style={styles.rememberMeText}>Remember me</Text>
         </TouchableOpacity>
 
         <TouchableOpacity 
@@ -293,6 +336,17 @@ const styles = StyleSheet.create({
   },
   forgotPasswordText: {
     fontSize: 13,
+    color: '#333',
+    fontWeight: '500',
+  },
+  rememberMeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 18,
+  },
+  rememberMeText: {
+    marginLeft: 8,
+    fontSize: 14,
     color: '#333',
     fontWeight: '500',
   },

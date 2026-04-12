@@ -13,8 +13,33 @@ interface RequestOptions extends RequestInit {
   skipAuth?: boolean; // Bỏ qua authorization (dùng cho login/signup)
 }
 
-let isRefreshing = false;
-const refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
+async function refreshAccessTokenOnce(): Promise<string | null> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      const refreshToken = await getRefreshToken();
+
+      if (!refreshToken) {
+        await clearAuthCredentials();
+        return null;
+      }
+
+      try {
+        const refreshResponse = await refreshAccessToken({ refreshToken });
+        await updateAuthTokens(refreshResponse.token, refreshResponse.refreshToken);
+        return refreshResponse.token;
+      } catch (error) {
+        await clearAuthCredentials();
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+
+  return refreshPromise;
+}
 
 /**
  * Enhanced fetch với tự động token management
@@ -46,55 +71,16 @@ export async function apiCall<T = any>(
 
   // Handle 401 - token expired
   if (response.status === 401 && !skipAuth) {
-    // Nếu đang refresh token, chờ kết quả
-    if (isRefreshing && refreshPromise) {
-      const success = await refreshPromise;
-      if (!success) {
-        // Refresh failed, logout
-        throw new Error('Token expired. Please login again.');
-      }
-      // Retry request với token mới
-      const newToken = await getAccessToken();
-      if (newToken) {
-        headers.set('Authorization', `Bearer ${newToken}`);
-      }
-      response = await fetch(url, {
-        ...fetchOptions,
-        headers,
-      });
-    } else {
-      // Bắt đầu refresh token
-      isRefreshing = true;
-      const refreshToken = await getRefreshToken();
-
-      if (!refreshToken) {
-        // Không có refresh token, phải logout
-        await clearAuthCredentials();
-        throw new Error('Token expired. Please login again.');
-      }
-
-      try {
-        const refreshResponse = await refreshAccessToken({
-          refreshToken,
-        });
-
-        // Lưu tokens mới
-        await updateAuthTokens(refreshResponse.token, refreshResponse.refreshToken);
-
-        // Retry request ban đầu với token mới
-        headers.set('Authorization', `Bearer ${refreshResponse.token}`);
-        response = await fetch(url, {
-          ...fetchOptions,
-          headers,
-        });
-      } catch (error) {
-        // Refresh failed, logout
-        await clearAuthCredentials();
-        throw new Error('Token refresh failed. Please login again.');
-      } finally {
-        isRefreshing = false;
-      }
+    const newToken = await refreshAccessTokenOnce();
+    if (!newToken) {
+      throw new Error('Token refresh failed. Please login again.');
     }
+
+    headers.set('Authorization', `Bearer ${newToken}`);
+    response = await fetch(url, {
+      ...fetchOptions,
+      headers,
+    });
   }
 
   if (!response.ok) {

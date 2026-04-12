@@ -18,6 +18,7 @@ const REFRESH_TOKEN_KEY = 'refresh_token';
 const TOKEN_TYPE_KEY = 'token_type';
 const USER_ID_KEY = 'user_id';
 const USER_EMAIL_KEY = 'user_email';
+const REMEMBERED_EMAIL_KEY = 'remembered_email';
 
 /**
  * Lưu credentials sau khi đăng nhập/sign up thành công
@@ -141,4 +142,38 @@ export async function clearAuthCredentials(): Promise<void> {
 export async function isUserLoggedIn(): Promise<boolean> {
   const token = await getAccessToken();
   return !!token;
+}
+
+/**
+ * Lưu email để hỗ trợ "Remember me" trên màn hình đăng nhập
+ */
+export async function saveRememberedEmail(email: string): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(REMEMBERED_EMAIL_KEY, email);
+  } catch (error) {
+    console.error('Failed to save remembered email:', error);
+  }
+}
+
+/**
+ * Lấy email đã nhớ trước đó
+ */
+export async function getRememberedEmail(): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(REMEMBERED_EMAIL_KEY);
+  } catch (error) {
+    console.error('Failed to retrieve remembered email:', error);
+    return null;
+  }
+}
+
+/**
+ * Xóa email đã nhớ
+ */
+export async function clearRememberedEmail(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(REMEMBERED_EMAIL_KEY);
+  } catch (error) {
+    console.error('Failed to clear remembered email:', error);
+  }
 }

@@ -11,8 +11,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import { router } from 'expo-router';
 import { ThemedText } from '@/components/themed-text';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function LaunchScreen() {
+  const { isLoading, isLoggedIn } = useAuth();
   const logoOpacity = useSharedValue(0);
   const logoScale = useSharedValue(0.3);
   const textOpacity = useSharedValue(0);
@@ -57,13 +59,17 @@ export default function LaunchScreen() {
       })
     );
 
+    if (isLoading) {
+      return;
+    }
+
     const timer = setTimeout(() => {
-      router.replace('/signin');
+      router.replace(isLoggedIn ? '/(tabs)' : '/signin');
     }, 2500);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isLoading, isLoggedIn]);
 
   const logoAnimatedStyle = useAnimatedStyle(() => ({
     opacity: logoOpacity.value,
