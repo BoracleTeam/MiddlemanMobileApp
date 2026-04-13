@@ -4,7 +4,13 @@
  */
 
 import { openDatabaseSync } from 'expo-sqlite';
-import { DATABASE_NAME, DATABASE_VERSION, CREATE_PAYLOADS_TABLE, CREATE_INDEXES } from './DatabaseSchema';
+import {
+  DATABASE_NAME,
+  DATABASE_VERSION,
+  CREATE_PAYLOADS_TABLE,
+  CREATE_USER_PROFILES_TABLE,
+  CREATE_INDEXES,
+} from './DatabaseSchema';
 
 export class DatabaseMigration {
   private db: ReturnType<typeof openDatabaseSync>;
@@ -24,6 +30,22 @@ export class DatabaseMigration {
     try {
       // Create payloads table
       this.db.execSync(CREATE_PAYLOADS_TABLE);
+      // Create user profiles table
+      this.db.execSync(CREATE_USER_PROFILES_TABLE);
+
+      // Backfill new columns for existing installations.
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN gender TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN date_of_birth TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN password_hash TEXT'
+      );
 
       // Create indexes
       for (const indexQuery of CREATE_INDEXES) {
@@ -51,5 +73,16 @@ export class DatabaseMigration {
    */
   isInitialized(): boolean {
     return this.initialized;
+  }
+
+  private execIgnoreDuplicateColumn(sql: string): void {
+    try {
+      this.db.execSync(sql);
+    } catch (e) {
+      const message = String(e);
+      if (!message.includes('duplicate column name')) {
+        throw e;
+      }
+    }
   }
 }

@@ -147,6 +147,87 @@ export class SqlitePayloadStore {
     }
   }
 
+  async distinctDeviceCount(): Promise<number> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.COUNT_DISTINCT_DEVICES);
+      const result = stmt.executeSync<{ cnt: number }>();
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows[0]?.cnt ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async countByTimestampRange(startMs: number, endMs: number): Promise<number> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.COUNT_BY_TIMESTAMP_RANGE);
+      const result = stmt.executeSync<{ cnt: number }>([startMs, endMs]);
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows[0]?.cnt ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async latestPayloadTimestamp(): Promise<number | null> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.SELECT_LATEST_TIMESTAMP);
+      const result = stmt.executeSync<{ latest: number | null }>();
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      const latest = rows[0]?.latest;
+      return Number.isFinite(latest) ? (latest as number) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async totalPayloadCount(): Promise<number> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.COUNT_ALL_PAYLOADS);
+      const result = stmt.executeSync<{ cnt: number }>();
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows[0]?.cnt ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async recentDevices(limit: number = 5): Promise<Array<{ deviceId: string; deviceName: string | null; lastSeen: number; samples: number }>> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.SELECT_RECENT_DEVICES);
+      const result = stmt.executeSync<{
+        device_id: string;
+        device_name: string | null;
+        last_seen: number;
+        samples: number;
+      }>([limit]);
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows.map((row) => ({
+        deviceId: row.device_id,
+        deviceName: row.device_name,
+        lastSeen: row.last_seen,
+        samples: row.samples,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async clearAllPayloads(): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.DELETE_ALL_PAYLOADS);
+      stmt.executeSync();
+    } catch (e) {
+      console.error('[SqlitePayloadStore] clearAllPayloads failed:', e);
+    }
+  }
+
   /**
    * Cleanup old synced records (optional).
    */

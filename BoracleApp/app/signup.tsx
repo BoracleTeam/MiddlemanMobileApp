@@ -3,6 +3,11 @@ import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  hashPassword,
+  setCurrentUserProfile,
+  setRegisteredUserProfile,
+} from '@/shared/storage/UserProfileStore';
 
 export default function SignUpScreen() {
   const [fullName, setFullName] = useState('');
@@ -35,7 +40,7 @@ export default function SignUpScreen() {
     return passwordRegex.test(value);
   };
 
-  const handleSignUp = () => {
+  const handleSignUp = async () => {
     const newErrors: typeof errors = {};
 
     if (!fullName.trim()) {
@@ -71,9 +76,25 @@ export default function SignUpScreen() {
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      Alert.alert('Success', 'Account created successfully!', [
-        { text: 'Continue', onPress: () => router.replace('/(tabs)') },
-      ]);
+      try {
+        const profile = {
+          fullName: fullName.trim(),
+          email: email.trim().toLowerCase(),
+          phoneNumber: phoneNumber.trim(),
+          passwordHash: hashPassword(password),
+          role: 'Middleman Mobile Operator',
+          lastSignInAt: Date.now(),
+        };
+
+        await setRegisteredUserProfile(profile);
+        await setCurrentUserProfile(profile);
+
+        Alert.alert('Success', 'Account created successfully!', [
+          { text: 'Continue', onPress: () => router.replace('/(tabs)') },
+        ]);
+      } catch {
+        Alert.alert('Sign-Up Error', 'Unable to save your profile. Please try again.');
+      }
     }
   };
 

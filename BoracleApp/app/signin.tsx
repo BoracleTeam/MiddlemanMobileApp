@@ -3,6 +3,12 @@ import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'reac
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  deriveNameFromEmail,
+  getRegisteredUserProfile,
+  setCurrentUserProfile,
+  verifyRegisteredUserPassword,
+} from '@/shared/storage/UserProfileStore';
 
 export default function SignInScreen() {
   const [email, setEmail] = useState('');
@@ -23,7 +29,7 @@ export default function SignInScreen() {
     return passwordRegex.test(value);
   };
 
-  const handleSignIn = () => {
+  const handleSignIn = async () => {
     const newErrors: typeof errors = {};
 
     if (!email.trim()) {
@@ -44,7 +50,37 @@ export default function SignInScreen() {
       return;
     }
 
-    router.replace('/(tabs)');
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+      const registered = await getRegisteredUserProfile();
+
+      if (registered && registered.email.toLowerCase() === normalizedEmail) {
+        const passwordOk = await verifyRegisteredUserPassword(normalizedEmail, password);
+        if (!passwordOk) {
+          setErrors((prev) => ({ ...prev, password: 'Current password is incorrect' }));
+          return;
+        }
+      }
+
+      const profile =
+        registered && registered.email.toLowerCase() === normalizedEmail
+          ? {
+              ...registered,
+              email: normalizedEmail,
+              lastSignInAt: Date.now(),
+            }
+          : {
+              fullName: deriveNameFromEmail(normalizedEmail),
+              email: normalizedEmail,
+              role: 'Middleman Mobile Operator',
+              lastSignInAt: Date.now(),
+            };
+
+      await setCurrentUserProfile(profile);
+      router.replace('/(tabs)');
+    } catch {
+      Alert.alert('Sign-In Error', 'Unable to load your profile. Please try again.');
+    }
   };
 
   const handleSocialSignIn = (provider: string) => {
