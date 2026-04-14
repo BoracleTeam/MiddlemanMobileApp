@@ -228,6 +228,131 @@ export class SqlitePayloadStore {
     }
   }
 
+  async latestPayload(): Promise<BoraclePayload | null> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(`
+        SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+        FROM payloads
+        WHERE deleted_at IS NULL
+        ORDER BY timestamp DESC
+        LIMIT 1
+      `);
+      const result = stmt.executeSync<{
+        device_id: string;
+        device_name: string | null;
+        metric_type: string;
+        payload_json: string;
+        unit: string | null;
+        timestamp: number;
+      }>();
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      const row = rows[0];
+      if (!row) return null;
+      return {
+        device_id: row.device_id,
+        device_name: row.device_name ?? 'Unknown',
+        metric_type: row.metric_type as BoraclePayload['metric_type'],
+        payload: JSON.parse(row.payload_json),
+        unit: (row.unit ?? 'raw') as BoraclePayload['unit'],
+        timestamp: row.timestamp,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async latestByMetric(metricType: BoraclePayload['metric_type']): Promise<BoraclePayload | null> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(`
+        SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+        FROM payloads
+        WHERE deleted_at IS NULL AND metric_type = ?
+        ORDER BY timestamp DESC
+        LIMIT 1
+      `);
+      const result = stmt.executeSync<{
+        device_id: string;
+        device_name: string | null;
+        metric_type: string;
+        payload_json: string;
+        unit: string | null;
+        timestamp: number;
+      }>([metricType]);
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      const row = rows[0];
+      if (!row) return null;
+      return {
+        device_id: row.device_id,
+        device_name: row.device_name ?? 'Unknown',
+        metric_type: row.metric_type as BoraclePayload['metric_type'],
+        payload: JSON.parse(row.payload_json),
+        unit: (row.unit ?? 'raw') as BoraclePayload['unit'],
+        timestamp: row.timestamp,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async recentByMetric(
+    metricType: BoraclePayload['metric_type'],
+    limit: number,
+    sinceMs?: number
+  ): Promise<BoraclePayload[]> {
+    try {
+      const db = this.getDatabase();
+      const hasSince = Number.isFinite(sinceMs);
+      const stmt = db.prepareSync(
+        hasSince
+          ? `
+            SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+            FROM payloads
+            WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ?
+            ORDER BY timestamp DESC
+            LIMIT ?
+          `
+          : `
+            SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+            FROM payloads
+            WHERE deleted_at IS NULL AND metric_type = ?
+            ORDER BY timestamp DESC
+            LIMIT ?
+          `
+      );
+      const result = hasSince
+        ? stmt.executeSync<{
+            device_id: string;
+            device_name: string | null;
+            metric_type: string;
+            payload_json: string;
+            unit: string | null;
+            timestamp: number;
+          }>([metricType, sinceMs as number, limit])
+        : stmt.executeSync<{
+            device_id: string;
+            device_name: string | null;
+            metric_type: string;
+            payload_json: string;
+            unit: string | null;
+            timestamp: number;
+          }>([metricType, limit]);
+
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows.map((row) => ({
+        device_id: row.device_id,
+        device_name: row.device_name ?? 'Unknown',
+        metric_type: row.metric_type as BoraclePayload['metric_type'],
+        payload: JSON.parse(row.payload_json),
+        unit: (row.unit ?? 'raw') as BoraclePayload['unit'],
+        timestamp: row.timestamp,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   /**
    * Cleanup old synced records (optional).
    */

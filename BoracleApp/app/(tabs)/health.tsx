@@ -1,116 +1,83 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { CartesianChart, Line } from 'victory-native';
-
-import { useHealthKitStream } from '@/domains/healthkit/hooks/useHealthKitStream';
-
-function formatAgo(ts: number | null) {
-  if (!ts) return '-';
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  return `${s}s ago`;
-}
-
-function fmtValue(value: number | undefined) {
-  if (value === undefined || Number.isNaN(value)) return '-';
-  return String(Math.round(value * 10) / 10);
-}
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Constants from 'expo-constants';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { router } from 'expo-router';
 
 export default function HealthKitScreen() {
-  const { authorizationStatus, latestByType, chartPoints, lastUpdatedAt } = useHealthKitStream({
-    pollEveryMs: 5000,
-    chartWindowMs: 10 * 60 * 1000,
-    maxPoints: 240,
-  });
+  const isExpoGo = Constants.appOwnership === 'expo';
 
-  const yDomain: [number, number] =
-    chartPoints.length > 0
-      ? [Math.max(30, Math.min(...chartPoints.map((p) => p.value)) - 5), 220]
-      : [40, 200];
+  if (isExpoGo) {
+    return (
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={styles.card}>
+          <MaterialIcons name="info" size={28} color="#0a7ea4" />
+          <Text style={styles.title}>Health Metrics (Dev Client Required)</Text>
+          <Text style={styles.text}>
+            Expo Go khong ho tro NitroModules, nen HealthKit native module chua the chay o day.
+          </Text>
+          <Text style={styles.text}>
+            Ban hay chay bang Development Build (EAS / expo prebuild) de su dung day du HealthKit.
+          </Text>
+          <Pressable style={styles.button} onPress={() => router.push('/(tabs)/ble')}>
+            <MaterialIcons name="bluetooth" size={16} color="#fff" />
+            <Text style={styles.buttonText}>Di den BLE</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.title}>HealthKit (iPhone)</Text>
-
-      <Text>Status: {authorizationStatus === null ? 'requesting...' : authorizationStatus}</Text>
-      <Text>Last update: {formatAgo(lastUpdatedAt)}</Text>
-
-      <Text style={styles.sectionTitle}>Heart Rate (chart)</Text>
-      <CartesianChart
-        data={chartPoints.map((p) => ({ x: p.ts, y: p.value }))}
-        xKey="x"
-        yKeys={['y']}
-        domain={{ y: yDomain }}>
-        {({ points }) => <Line points={points.y} color="#0a7ea4" strokeWidth={2} />}
-      </CartesianChart>
-
-      <Text style={styles.sectionTitle}>Latest metrics (sample)</Text>
-      <View style={styles.metrics}>
-        {(
-          [
-            ['HeartRate', 'HKQuantityTypeIdentifierHeartRate'],
-            ['HRV SDNN', 'HKQuantityTypeIdentifierHeartRateVariabilitySDNN'],
-            ['Steps', 'HKQuantityTypeIdentifierStepCount'],
-            ['ActiveEnergy', 'HKQuantityTypeIdentifierActiveEnergyBurned'],
-            ['Distance', 'HKQuantityTypeIdentifierDistanceWalkingRunning'],
-            ['Flights', 'HKQuantityTypeIdentifierFlightsClimbed'],
-            ['RespRate', 'HKQuantityTypeIdentifierRespiratoryRate'],
-            ['OxygenSat', 'HKQuantityTypeIdentifierOxygenSaturation'],
-          ] as const
-        ).map(([label, typeId]) => {
-          const m = latestByType[typeId];
-          return (
-            <View key={typeId} style={styles.metricRow}>
-              <Text style={styles.metricLabel}>{label}</Text>
-              <Text style={styles.metricValue}>
-                {fmtValue(m?.value)} {m?.unit ?? ''}
-              </Text>
-            </View>
-          );
-        })}
+      <View style={styles.card}>
+        <MaterialIcons name="healing" size={28} color="#0a7ea4" />
+        <Text style={styles.title}>HealthKit Ready</Text>
+        <Text style={styles.text}>
+          Moi truong hien tai ho tro native module. Ban co the bo sung luong HealthKit chi tiet o man nay.
+        </Text>
       </View>
-      <Text style={styles.tip}>Lưu ý: một số loại HealthKit có thể trả về rỗng nếu Apple Health chưa có dữ liệu hoặc bạn chưa bật quyền tương ứng.</Text>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    padding: 16,
     flexGrow: 1,
-    gap: 12,
+    padding: 16,
+    backgroundColor: '#eef3f9',
+  },
+  card: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#d8e2ee',
+    backgroundColor: '#ffffff',
+    padding: 16,
+    gap: 10,
   },
   title: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '700',
+    color: '#0f172a',
   },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 8,
-  },
-  metrics: {
-    gap: 8,
-  },
-  metricRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#ccc',
-  },
-  metricLabel: {
-    fontWeight: '600',
-    flex: 1,
-  },
-  metricValue: {
-    textAlign: 'right',
-    flex: 1,
-  },
-  tip: {
-    marginTop: 8,
+  text: {
     fontSize: 13,
-    color: '#666',
+    lineHeight: 20,
+    color: '#475569',
+  },
+  button: {
+    marginTop: 6,
+    minHeight: 42,
+    borderRadius: 10,
+    backgroundColor: '#0a7ea4',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  buttonText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });
-
