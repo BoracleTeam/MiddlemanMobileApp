@@ -69,6 +69,81 @@ type AppTranslationKey =
   | 'home.pipeline.justNow'
   | 'home.pipeline.fewSecAgo'
   | 'home.pipeline.syncNowWithCount'
+  | 'vitals.title'
+  | 'vitals.subtitle'
+  | 'vitals.lastSynced'
+  | 'vitals.minutesAgo'
+  | 'vitals.hoursAgo'
+  | 'vitals.daysAgo'
+  | 'vitals.metric.heartRate'
+  | 'vitals.metric.steps'
+  | 'vitals.metric.bloodPressure'
+  | 'vitals.metric.spo2'
+  | 'vitals.metric.temperature'
+  | 'vitals.metric.energy'
+  | 'vitals.metric.heartRateLong'
+  | 'vitals.metric.stepsLong'
+  | 'vitals.metric.bloodPressureLong'
+  | 'vitals.metric.spo2Long'
+  | 'vitals.metric.temperatureLong'
+  | 'vitals.metric.energyLong'
+  | 'vitals.range.1d'
+  | 'vitals.range.1w'
+  | 'vitals.range.1m'
+  | 'vitals.range.6m'
+  | 'vitals.range.1y'
+  | 'vitals.range.all'
+  | 'vitals.highest'
+  | 'vitals.lowest'
+  | 'vitals.trend'
+  | 'vitals.timeline'
+  | 'vitals.liveUpdates'
+  | 'vitals.noData'
+  | 'vitals.source'
+  | 'vitals.unit.bpm'
+  | 'vitals.unit.mmHg'
+  | 'vitals.unit.percent'
+  | 'vitals.unit.celsius'
+  | 'vitals.unit.fahrenheit'
+  | 'vitals.unit.kcal'
+  | 'vitals.unit.steps'
+  | 'vitals.unit.km'
+  | 'vitals.unit.m'
+  | 'vitals.unit.count'
+  | 'health.title'
+  | 'health.subtitle'
+  | 'health.expoGo.title'
+  | 'health.expoGo.subtitle'
+  | 'health.expoGo.devBuild'
+  | 'health.expoGo.openBle'
+  | 'health.iosOnly.title'
+  | 'health.iosOnly.subtitle'
+  | 'health.loading'
+  | 'health.error.title'
+  | 'health.error.subtitle'
+  | 'health.permission.title'
+  | 'health.permission.subtitle'
+  | 'health.permission.authorized'
+  | 'health.permission.denied'
+  | 'health.permission.pending'
+  | 'health.refresh'
+  | 'health.lastUpdated'
+  | 'health.noSamples'
+  | 'health.chart.title'
+  | 'health.chart.subtitle'
+  | 'health.summary.title'
+  | 'health.summary.subtitle'
+  | 'health.metric.heartRate'
+  | 'health.metric.hrv'
+  | 'health.metric.steps'
+  | 'health.metric.activeEnergy'
+  | 'health.metric.distance'
+  | 'health.metric.flightsClimbed'
+  | 'health.metric.respiratoryRate'
+  | 'health.metric.oxygenSaturation'
+  | 'health.metric.noData'
+  | 'health.quick.goBle'
+  | 'health.quick.goHome'
   | 'profile.settings'
   | 'profile.language'
   | 'profile.theme'
@@ -97,7 +172,7 @@ type AppTranslationKey =
 const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
   vi: {
     'tab.home': 'Trang chủ',
-    'tab.explore': 'Khám phá',
+    'tab.explore': 'Vital',
     'tab.ble': 'BLE',
     'tab.healthkit': 'HealthKit',
     'tab.profile': 'Hồ sơ',
@@ -155,6 +230,81 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'VỪA XONG',
     'home.pipeline.fewSecAgo': 'VÀI GIÂY TRƯỚC',
     'home.pipeline.syncNowWithCount': 'ĐỒNG BỘ NGAY',
+    'vitals.title': 'Vitals',
+    'vitals.subtitle': 'Dữ liệu sinh trắc học trực tiếp từ thiết bị của bạn',
+    'vitals.lastSynced': 'Lần đồng bộ gần nhất',
+    'vitals.minutesAgo': 'phút trước',
+    'vitals.hoursAgo': 'giờ trước',
+    'vitals.daysAgo': 'ngày trước',
+    'vitals.metric.heartRate': 'Nhịp tim',
+    'vitals.metric.steps': 'Số bước',
+    'vitals.metric.bloodPressure': 'Huyết áp',
+    'vitals.metric.spo2': 'SpO2',
+    'vitals.metric.temperature': 'Nhiệt độ',
+    'vitals.metric.energy': 'Năng lượng',
+    'vitals.metric.heartRateLong': 'Nhịp tim',
+    'vitals.metric.stepsLong': 'Số bước chân',
+    'vitals.metric.bloodPressureLong': 'Huyết áp',
+    'vitals.metric.spo2Long': 'SpO2',
+    'vitals.metric.temperatureLong': 'Nhiệt độ',
+    'vitals.metric.energyLong': 'Năng lượng hoạt động',
+    'vitals.range.1d': '1D',
+    'vitals.range.1w': '1W',
+    'vitals.range.1m': '1M',
+    'vitals.range.6m': '6M',
+    'vitals.range.1y': '1Y',
+    'vitals.range.all': 'ALL',
+    'vitals.highest': 'Cao nhất',
+    'vitals.lowest': 'Thấp nhất',
+    'vitals.trend': 'Xu hướng',
+    'vitals.timeline': 'Dòng thời gian',
+    'vitals.liveUpdates': 'Cập nhật trực tiếp',
+    'vitals.noData': 'Chưa có dữ liệu',
+    'vitals.source': 'Nguồn',
+    'vitals.unit.bpm': 'BPM',
+    'vitals.unit.mmHg': 'mmHg',
+    'vitals.unit.percent': '%',
+    'vitals.unit.celsius': '°C',
+    'vitals.unit.fahrenheit': '°F',
+    'vitals.unit.kcal': 'kcal',
+    'vitals.unit.steps': 'bước',
+    'vitals.unit.km': 'km',
+    'vitals.unit.m': 'm',
+    'vitals.unit.count': 'lần',
+    'health.title': 'HealthKit',
+    'health.subtitle': 'Theo dõi và đọc dữ liệu sức khỏe từ Apple Health.',
+    'health.expoGo.title': 'HealthKit chưa khả dụng trong Expo Go',
+    'health.expoGo.subtitle': 'Màn này cần native module của HealthKit nên chỉ chạy trong Development Build (dev client / EAS).',
+    'health.expoGo.devBuild': 'Chạy bằng development build',
+    'health.expoGo.openBle': 'Đi tới BLE',
+    'health.iosOnly.title': 'HealthKit chỉ hỗ trợ iOS',
+    'health.iosOnly.subtitle': 'Hãy mở màn này trên thiết bị iPhone hoặc iOS simulator có hỗ trợ HealthKit.',
+    'health.loading': 'Đang tải HealthKit...',
+    'health.error.title': 'Không tải được dữ liệu HealthKit',
+    'health.error.subtitle': 'Hãy kiểm tra quyền truy cập Health hoặc chạy lại dev build.',
+    'health.permission.title': 'Quyền truy cập Health',
+    'health.permission.subtitle': 'Ứng dụng sẽ xin quyền đọc các chỉ số được hỗ trợ.',
+    'health.permission.authorized': 'Đã cấp quyền',
+    'health.permission.denied': 'Đã từ chối',
+    'health.permission.pending': 'Đang chờ cấp quyền',
+    'health.refresh': 'Làm mới',
+    'health.lastUpdated': 'Cập nhật lần cuối',
+    'health.noSamples': 'Chưa có mẫu dữ liệu',
+    'health.chart.title': 'Biểu đồ nhịp tim gần đây',
+    'health.chart.subtitle': 'Dữ liệu cập nhật tự động khi HealthKit có mẫu mới.',
+    'health.summary.title': 'Tổng quan chỉ số',
+    'health.summary.subtitle': 'Các chỉ số đồng bộ từ Apple Health trên thiết bị hiện tại.',
+    'health.metric.heartRate': 'Nhịp tim',
+    'health.metric.hrv': 'HRV SDNN',
+    'health.metric.steps': 'Số bước',
+    'health.metric.activeEnergy': 'Năng lượng hoạt động',
+    'health.metric.distance': 'Quãng đường đi/chạy',
+    'health.metric.flightsClimbed': 'Số tầng leo',
+    'health.metric.respiratoryRate': 'Nhịp thở',
+    'health.metric.oxygenSaturation': 'SpO2',
+    'health.metric.noData': 'Chưa có dữ liệu',
+    'health.quick.goBle': 'Mở BLE',
+    'health.quick.goHome': 'Về Home',
     'profile.settings': 'Hiển thị',
     'profile.language': 'Ngôn ngữ',
     'profile.theme': 'Giao diện',
@@ -182,7 +332,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
   },
   en: {
     'tab.home': 'Home',
-    'tab.explore': 'Explore',
+    'tab.explore': 'Vital',
     'tab.ble': 'BLE',
     'tab.healthkit': 'HealthKit',
     'tab.profile': 'Profile',
@@ -240,6 +390,81 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'JUST NOW',
     'home.pipeline.fewSecAgo': 'A FEW SEC AGO',
     'home.pipeline.syncNowWithCount': 'SYNC NOW',
+    'vitals.title': 'Vitals',
+    'vitals.subtitle': 'Live biometric data from your devices',
+    'vitals.lastSynced': 'Last synced',
+    'vitals.minutesAgo': 'min ago',
+    'vitals.hoursAgo': 'hr ago',
+    'vitals.daysAgo': 'days ago',
+    'vitals.metric.heartRate': 'Heart rate',
+    'vitals.metric.steps': 'Steps',
+    'vitals.metric.bloodPressure': 'Blood pressure',
+    'vitals.metric.spo2': 'SpO2',
+    'vitals.metric.temperature': 'Temperature',
+    'vitals.metric.energy': 'Energy',
+    'vitals.metric.heartRateLong': 'Heart rate',
+    'vitals.metric.stepsLong': 'Steps',
+    'vitals.metric.bloodPressureLong': 'Blood pressure',
+    'vitals.metric.spo2Long': 'SpO2',
+    'vitals.metric.temperatureLong': 'Temperature',
+    'vitals.metric.energyLong': 'Active energy',
+    'vitals.range.1d': '1D',
+    'vitals.range.1w': '1W',
+    'vitals.range.1m': '1M',
+    'vitals.range.6m': '6M',
+    'vitals.range.1y': '1Y',
+    'vitals.range.all': 'ALL',
+    'vitals.highest': 'Highest',
+    'vitals.lowest': 'Lowest',
+    'vitals.trend': 'Trend',
+    'vitals.timeline': 'Timeline',
+    'vitals.liveUpdates': 'Live updates',
+    'vitals.noData': 'No data yet',
+    'vitals.source': 'Source',
+    'vitals.unit.bpm': 'BPM',
+    'vitals.unit.mmHg': 'mmHg',
+    'vitals.unit.percent': '%',
+    'vitals.unit.celsius': '°C',
+    'vitals.unit.fahrenheit': '°F',
+    'vitals.unit.kcal': 'kcal',
+    'vitals.unit.steps': 'steps',
+    'vitals.unit.km': 'km',
+    'vitals.unit.m': 'm',
+    'vitals.unit.count': 'count',
+    'health.title': 'HealthKit',
+    'health.subtitle': 'Track and read health data from Apple Health.',
+    'health.expoGo.title': 'HealthKit is not available in Expo Go',
+    'health.expoGo.subtitle': 'This screen needs the HealthKit native module, so it only runs in a Development Build (dev client / EAS).',
+    'health.expoGo.devBuild': 'Run a development build',
+    'health.expoGo.openBle': 'Go to BLE',
+    'health.iosOnly.title': 'HealthKit is iOS only',
+    'health.iosOnly.subtitle': 'Open this screen on an iPhone device or an iOS simulator with HealthKit support.',
+    'health.loading': 'Loading HealthKit...',
+    'health.error.title': 'Failed to load HealthKit data',
+    'health.error.subtitle': 'Check Health permissions or restart the dev build.',
+    'health.permission.title': 'Health permissions',
+    'health.permission.subtitle': 'The app will request read access to supported metrics.',
+    'health.permission.authorized': 'Authorized',
+    'health.permission.denied': 'Denied',
+    'health.permission.pending': 'Pending authorization',
+    'health.refresh': 'Refresh',
+    'health.lastUpdated': 'Last updated',
+    'health.noSamples': 'No samples yet',
+    'health.chart.title': 'Recent heart rate chart',
+    'health.chart.subtitle': 'Data refreshes automatically when HealthKit receives new samples.',
+    'health.summary.title': 'Metric summary',
+    'health.summary.subtitle': 'Metrics synced from Apple Health on this device.',
+    'health.metric.heartRate': 'Heart rate',
+    'health.metric.hrv': 'HRV SDNN',
+    'health.metric.steps': 'Steps',
+    'health.metric.activeEnergy': 'Active energy',
+    'health.metric.distance': 'Distance walked/run',
+    'health.metric.flightsClimbed': 'Flights climbed',
+    'health.metric.respiratoryRate': 'Respiratory rate',
+    'health.metric.oxygenSaturation': 'SpO2',
+    'health.metric.noData': 'No data',
+    'health.quick.goBle': 'Open BLE',
+    'health.quick.goHome': 'Back to Home',
     'profile.settings': 'Display',
     'profile.language': 'Language',
     'profile.theme': 'Theme',

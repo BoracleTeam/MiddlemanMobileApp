@@ -12,11 +12,7 @@ import {
   getCurrentUserProfile,
 } from '@/shared/storage/UserProfileStore';
 
-const QUICK_STATS = [
-  { key: 'devices', label: 'Devices seen' },
-  { key: 'latest', label: 'Last payload' },
-  { key: 'today', label: 'Payloads today' },
-] as const;
+const QUICK_STATS = [{ key: 'devices' }, { key: 'latest' }, { key: 'today' }] as const;
 
 const ACTIONS = [
   {
@@ -45,31 +41,35 @@ const ACTIONS = [
   },
 ] as const;
 
+function tr(language: 'vi' | 'en', vi: string, en: string) {
+  return language === 'vi' ? vi : en;
+}
+
 function startOfTodayMs() {
   const now = new Date();
   now.setHours(0, 0, 0, 0);
   return now.getTime();
 }
 
-function formatCount(value: number) {
-  return value.toLocaleString('en-US');
+function formatCount(value: number, language: 'vi' | 'en') {
+  return value.toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US');
 }
 
-function formatAgo(ts: number | null) {
+function formatAgo(ts: number | null, language: 'vi' | 'en') {
   if (!ts) return '-';
   const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`;
+  if (s < 60) return language === 'vi' ? `${s} giây trước` : `${s}s ago`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
+  if (m < 60) return language === 'vi' ? `${m} phút trước` : `${m}m ago`;
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
+  if (h < 24) return language === 'vi' ? `${h} giờ trước` : `${h}h ago`;
   const d = Math.floor(h / 24);
-  return `${d}d ago`;
+  return language === 'vi' ? `${d} ngày trước` : `${d}d ago`;
 }
 
-function formatDateTime(ts: number | null) {
+function formatDateTime(ts: number | null, language: 'vi' | 'en') {
   if (!ts) return '-';
-  return new Date(ts).toLocaleString();
+  return new Date(ts).toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US');
 }
 
 export default function ProfileScreen() {
@@ -117,7 +117,40 @@ export default function ProfileScreen() {
   });
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
-  const [syncStatus, setSyncStatus] = useState<string>('Not synced yet');
+  const [syncStatus, setSyncStatus] = useState<string>(tr(language, 'Chưa đồng bộ', 'Not synced yet'));
+
+  const actionItems = useMemo(
+    () =>
+      ACTIONS.map((item) => {
+        if (item.icon === 'manage-accounts') {
+          return {
+            ...item,
+            label: tr(language, 'Cài đặt tài khoản', 'Account settings'),
+            hint: tr(language, 'Email, mật khẩu, thông tin hồ sơ', 'Email, password, profile details'),
+          };
+        }
+        if (item.icon === 'devices') {
+          return {
+            ...item,
+            label: tr(language, 'Thiết bị đã kết nối', 'Connected devices'),
+            hint: tr(language, 'Thiết bị gần đây và số lượng mẫu', 'Recent devices and sample counters'),
+          };
+        }
+        if (item.icon === 'sync') {
+          return {
+            ...item,
+            label: tr(language, 'Tùy chọn đồng bộ', 'Sync preferences'),
+            hint: tr(language, 'Đồng bộ thủ công và trạng thái endpoint backend', 'Manual sync and backend endpoint status'),
+          };
+        }
+        return {
+          ...item,
+          label: tr(language, 'Riêng tư và đồng thuận', 'Privacy and consent'),
+          hint: tr(language, 'Xuất tóm tắt và xóa payload local', 'Export summary and clear local payloads'),
+        };
+      }),
+    [language]
+  );
 
   const refreshStats = useCallback(async () => {
     const start = startOfTodayMs();
@@ -179,9 +212,15 @@ export default function ProfileScreen() {
   }, []);
 
   const quickStatValues = {
-    devices: isLoading ? '...' : formatCount(stats.devicesSeen),
-    latest: isLoading ? '...' : formatAgo(stats.latestPayloadAt),
-    today: isLoading ? '...' : formatCount(stats.payloadsToday),
+    devices: isLoading ? '...' : formatCount(stats.devicesSeen, language),
+    latest: isLoading ? '...' : formatAgo(stats.latestPayloadAt, language),
+    today: isLoading ? '...' : formatCount(stats.payloadsToday, language),
+  } as const;
+
+  const quickStatLabels = {
+    devices: tr(language, 'Thiết bị đã thấy', 'Devices seen'),
+    latest: tr(language, 'Payload gần nhất', 'Last payload'),
+    today: tr(language, 'Payload hôm nay', 'Payloads today'),
   } as const;
 
   const handleLogout = useCallback(() => {
@@ -195,12 +234,15 @@ export default function ProfileScreen() {
             await clearCurrentUserProfile();
             router.replace('/signin');
           } catch {
-            Alert.alert('Logout Error', 'Không thể đăng xuất. Vui lòng thử lại.');
+            Alert.alert(
+              tr(language, 'Lỗi đăng xuất', 'Logout Error'),
+              tr(language, 'Không thể đăng xuất. Vui lòng thử lại.', 'Unable to log out. Please try again.')
+            );
           }
         },
       },
     ]);
-  }, [t]);
+  }, [language, t]);
 
   const handleSyncNow = useCallback(async () => {
     const endpoint =
@@ -208,29 +250,29 @@ export default function ProfileScreen() {
       process.env.EXPO_PUBLIC_SYNC_ENDPOINT;
 
     if (!endpoint) {
-      setSyncStatus('Sync endpoint is not configured');
+      setSyncStatus(tr(language, 'Endpoint đồng bộ chưa được cấu hình', 'Sync endpoint is not configured'));
       Alert.alert(
-        'Sync not configured',
-        'Set EXPO_PUBLIC_SYNC_ENDPOINT (or expo.extra.syncEndpoint) to enable manual sync.'
+        t('home.sync.notConfiguredTitle'),
+        t('home.sync.notConfiguredMessage')
       );
       return;
     }
 
     setSyncing(true);
-    setSyncStatus('Syncing...');
+    setSyncStatus(t('profile.syncing'));
 
     try {
       const manager = new SyncManager({ endpoint, store, batchSize: 100 });
       const ok = await manager.flushOnce();
       await refreshStats();
       setLastSyncAt(Date.now());
-      setSyncStatus(ok ? 'Sync completed' : 'Sync failed');
+      setSyncStatus(ok ? tr(language, 'Đồng bộ thành công', 'Sync completed') : tr(language, 'Đồng bộ thất bại', 'Sync failed'));
     } catch {
-      setSyncStatus('Sync failed');
+      setSyncStatus(tr(language, 'Đồng bộ thất bại', 'Sync failed'));
     } finally {
       setSyncing(false);
     }
-  }, [refreshStats, store]);
+  }, [language, refreshStats, store, t]);
 
   return (
     <ScrollView style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
@@ -239,10 +281,10 @@ export default function ProfileScreen() {
           <MaterialIcons name="person" size={36} color="#0a7ea4" />
         </View>
         <View style={styles.heroInfo}>
-          <Text style={[styles.name, { color: ui.textPrimary }]}>{userProfile?.fullName ?? 'Boracle User'}</Text>
+          <Text style={[styles.name, { color: ui.textPrimary }]}>{userProfile?.fullName ?? tr(language, 'Người dùng Boracle', 'Boracle User')}</Text>
           <Text style={[styles.email, { color: ui.textSecondary }]}>{userProfile?.email ?? 'user@boracle.app'}</Text>
-          <Text style={styles.role}>{userProfile?.role ?? 'Middleman Mobile Operator'}</Text>
-          {!!userProfile?.phoneNumber && <Text style={[styles.phone, { color: ui.textMuted }]}>Phone: {userProfile.phoneNumber}</Text>}
+          <Text style={styles.role}>{userProfile?.role ?? tr(language, 'Điều phối viên Middleman Mobile', 'Middleman Mobile Operator')}</Text>
+          {!!userProfile?.phoneNumber && <Text style={[styles.phone, { color: ui.textMuted }]}>{tr(language, 'Điện thoại', 'Phone')}: {userProfile.phoneNumber}</Text>}
         </View>
       </View>
 
@@ -250,19 +292,19 @@ export default function ProfileScreen() {
         <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{t('profile.title.overview')}</Text>
         <View style={styles.statsRow}>
           {QUICK_STATS.map((item) => (
-            <View key={item.label} style={[styles.statItem, { backgroundColor: ui.inputBackground, borderColor: ui.cardBorder }]}>
+            <View key={item.key} style={[styles.statItem, { backgroundColor: ui.inputBackground, borderColor: ui.cardBorder }]}>
               <Text style={[styles.statValue, { color: ui.textPrimary }]}>{quickStatValues[item.key]}</Text>
-              <Text style={[styles.statLabel, { color: ui.textMuted }]}>{item.label}</Text>
+              <Text style={[styles.statLabel, { color: ui.textMuted }]}>{quickStatLabels[item.key]}</Text>
             </View>
           ))}
         </View>
         <View style={[styles.syncRow, { borderTopColor: ui.divider }]}>
           <MaterialIcons name="cloud-sync" size={16} color="#0a7ea4" />
-          <Text style={[styles.syncText, { color: ui.textSecondary }]}>Pending sync: {isLoading ? '...' : formatCount(stats.unsynced)} payloads</Text>
+          <Text style={[styles.syncText, { color: ui.textSecondary }]}>{tr(language, 'Đang chờ đồng bộ', 'Pending sync')}: {isLoading ? '...' : formatCount(stats.unsynced, language)} {tr(language, 'payload', 'payloads')}</Text>
         </View>
         <View style={styles.syncRowSecondary}>
-          <Text style={[styles.syncMeta, { color: ui.textMuted }]}>Last sync: {lastSyncAt ? formatAgo(lastSyncAt) : '-'}</Text>
-          <Text style={[styles.syncMeta, { color: ui.textMuted }]}>Status: {syncStatus}</Text>
+          <Text style={[styles.syncMeta, { color: ui.textMuted }]}>{tr(language, 'Lần đồng bộ cuối', 'Last sync')}: {lastSyncAt ? formatAgo(lastSyncAt, language) : '-'}</Text>
+          <Text style={[styles.syncMeta, { color: ui.textMuted }]}>{tr(language, 'Trạng thái', 'Status')}: {syncStatus}</Text>
         </View>
         <Pressable
           style={({ pressed }) => [styles.syncNowButton, pressed && styles.primaryButtonPressed, syncing && styles.disabledButton]}
@@ -332,11 +374,11 @@ export default function ProfileScreen() {
 
       <View style={[styles.sectionCard, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{t('profile.title.actions')}</Text>
-        {ACTIONS.map((item, idx) => (
+        {actionItems.map((item, idx) => (
           <Pressable
             key={item.label}
             onPress={() => router.push(item.route)}
-            style={[styles.actionRow, idx !== ACTIONS.length - 1 && [styles.actionDivider, { borderBottomColor: ui.divider }]]}>
+            style={[styles.actionRow, idx !== actionItems.length - 1 && [styles.actionDivider, { borderBottomColor: ui.divider }]]}>
             <View style={styles.actionLeft}>
               <View style={[styles.actionIconWrap, { backgroundColor: ui.chipBackground }]}>
                 <MaterialIcons name={item.icon} size={20} color="#0a7ea4" />

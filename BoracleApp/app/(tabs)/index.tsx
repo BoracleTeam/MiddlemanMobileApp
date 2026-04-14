@@ -328,7 +328,7 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          <Pressable style={[styles.searchBar, { backgroundColor: ui.inputBg }]} onPress={() => router.push('/(tabs)/explore')}>
+          <Pressable style={[styles.searchBar, { backgroundColor: ui.inputBg }]} onPress={() => router.push('/(tabs)/vital')}>
             <MaterialIcons name="search" size={18} color={ui.inputIcon} />
             <Text style={[styles.searchText, { color: ui.inputIcon }]}>{t('home.searchPlaceholder')}</Text>
           </Pressable>
@@ -469,7 +469,7 @@ export default function HomeScreen() {
       <View style={[styles.quickActionsCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
         <Text style={[styles.zoneTitle, { color: ui.textPrimary }]}>{t('home.zone.quickActions')}</Text>
         <View style={styles.quickActionsRow}>
-          <Pressable style={({ pressed }) => [styles.quickActionBtn, { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft }, pressed && styles.pressed]} onPress={() => router.push('/(tabs)/explore')}>
+          <Pressable style={({ pressed }) => [styles.quickActionBtn, { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft }, pressed && styles.pressed]} onPress={() => router.push('/(tabs)/vital')}>
             <MaterialIcons name="edit-note" size={17} color={ui.accent} />
             <Text style={[styles.quickActionText, { color: ui.accent }]}>{t('home.quick.addDeviceManual')}</Text>
           </Pressable>
