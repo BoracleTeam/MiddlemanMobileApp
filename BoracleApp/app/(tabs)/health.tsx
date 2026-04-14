@@ -1,116 +1,164 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { CartesianChart, Line } from 'victory-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Constants from 'expo-constants';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { router } from 'expo-router';
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 
-import { useHealthKitStream } from '@/domains/healthkit/hooks/useHealthKitStream';
-
-function formatAgo(ts: number | null) {
-  if (!ts) return '-';
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  return `${s}s ago`;
-}
-
-function fmtValue(value: number | undefined) {
-  if (value === undefined || Number.isNaN(value)) return '-';
-  return String(Math.round(value * 10) / 10);
-}
+type HealthDashboardComponent = React.ComponentType;
 
 export default function HealthKitScreen() {
-  const { authorizationStatus, latestByType, chartPoints, lastUpdatedAt } = useHealthKitStream({
-    pollEveryMs: 5000,
-    chartWindowMs: 10 * 60 * 1000,
-    maxPoints: 240,
-  });
+  const isExpoGo = Constants.appOwnership === 'expo';
+  const { t } = useAppPreferences();
+  const [Dashboard, setDashboard] = useState<HealthDashboardComponent | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const yDomain: [number, number] =
-    chartPoints.length > 0
-      ? [Math.max(30, Math.min(...chartPoints.map((p) => p.value)) - 5), 220]
-      : [40, 200];
+  useEffect(() => {
+    let cancelled = false;
 
-  return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.title}>HealthKit (iPhone)</Text>
+    if (isExpoGo || Platform.OS !== 'ios') return;
 
-      <Text>Status: {authorizationStatus === null ? 'requesting...' : authorizationStatus}</Text>
-      <Text>Last update: {formatAgo(lastUpdatedAt)}</Text>
+    const load = async () => {
+      try {
+        const module = await import('@/domains/healthkit/screens/HealthKitDashboard');
+        if (!cancelled) {
+          setDashboard(() => module.default);
+        }
+      } catch {
+        if (!cancelled) {
+          setLoadError('load-error');
+        }
+      }
+    };
 
-      <Text style={styles.sectionTitle}>Heart Rate (chart)</Text>
-      <CartesianChart
-        data={chartPoints.map((p) => ({ x: p.ts, y: p.value }))}
-        xKey="x"
-        yKeys={['y']}
-        domain={{ y: yDomain }}>
-        {({ points }) => <Line points={points.y} color="#0a7ea4" strokeWidth={2} />}
-      </CartesianChart>
+    void load();
 
-      <Text style={styles.sectionTitle}>Latest metrics (sample)</Text>
-      <View style={styles.metrics}>
-        {(
-          [
-            ['HeartRate', 'HKQuantityTypeIdentifierHeartRate'],
-            ['HRV SDNN', 'HKQuantityTypeIdentifierHeartRateVariabilitySDNN'],
-            ['Steps', 'HKQuantityTypeIdentifierStepCount'],
-            ['ActiveEnergy', 'HKQuantityTypeIdentifierActiveEnergyBurned'],
-            ['Distance', 'HKQuantityTypeIdentifierDistanceWalkingRunning'],
-            ['Flights', 'HKQuantityTypeIdentifierFlightsClimbed'],
-            ['RespRate', 'HKQuantityTypeIdentifierRespiratoryRate'],
-            ['OxygenSat', 'HKQuantityTypeIdentifierOxygenSaturation'],
-          ] as const
-        ).map(([label, typeId]) => {
-          const m = latestByType[typeId];
-          return (
-            <View key={typeId} style={styles.metricRow}>
-              <Text style={styles.metricLabel}>{label}</Text>
-              <Text style={styles.metricValue}>
-                {fmtValue(m?.value)} {m?.unit ?? ''}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-      <Text style={styles.tip}>Lưu ý: một số loại HealthKit có thể trả về rỗng nếu Apple Health chưa có dữ liệu hoặc bạn chưa bật quyền tương ứng.</Text>
-    </ScrollView>
-  );
+    return () => {
+      cancelled = true;
+    };
+  }, [isExpoGo]);
+
+  if (isExpoGo) {
+    return (
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={[styles.card, styles.panel]}>
+          <MaterialIcons name="science" size={30} color="#0f4c81" />
+          <Text style={styles.title}>{t('health.expoGo.title')}</Text>
+          <Text style={styles.text}>{t('health.expoGo.subtitle')}</Text>
+          <View style={styles.badgeRow}>
+            <Text style={styles.badge}>{t('health.expoGo.devBuild')}</Text>
+            <Text style={styles.badge}>{Platform.OS === 'ios' ? 'iOS' : Platform.OS}</Text>
+          </View>
+          <Pressable style={styles.button} onPress={() => router.push('/(tabs)/ble')}>
+            <MaterialIcons name="bluetooth" size={16} color="#fff" />
+            <Text style={styles.buttonText}>{t('health.expoGo.openBle')}</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (Platform.OS !== 'ios') {
+    return (
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={[styles.card, styles.panel]}>
+          <MaterialIcons name="phone-iphone" size={30} color="#0f4c81" />
+          <Text style={styles.title}>{t('health.iosOnly.title')}</Text>
+          <Text style={styles.text}>{t('health.iosOnly.subtitle')}</Text>
+          <Pressable style={styles.button} onPress={() => router.push('/(tabs)')}>
+            <MaterialIcons name="home" size={16} color="#fff" />
+            <Text style={styles.buttonText}>{t('health.quick.goHome')}</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={[styles.card, styles.panel]}>
+          <MaterialIcons name="error-outline" size={30} color="#ef4444" />
+          <Text style={styles.title}>{t('health.error.title')}</Text>
+          <Text style={styles.text}>{t('health.error.subtitle')}</Text>
+          <Pressable style={styles.button} onPress={() => router.push('/(tabs)/ble')}>
+            <MaterialIcons name="bluetooth" size={16} color="#fff" />
+            <Text style={styles.buttonText}>{t('health.quick.goBle')}</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (!Dashboard) {
+    return (
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={[styles.card, styles.panel]}>
+          <ActivityIndicator size="large" color="#0f4c81" />
+          <Text style={styles.title}>{t('health.loading')}</Text>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  return <Dashboard />;
 }
 
 const styles = StyleSheet.create({
   container: {
-    padding: 16,
     flexGrow: 1,
-    gap: 12,
+    padding: 16,
+    backgroundColor: '#eef3f9',
   },
-  title: {
-    fontSize: 20,
-    fontWeight: '700',
+  card: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#d8e2ee',
+    backgroundColor: '#ffffff',
+    padding: 16,
+    gap: 10,
   },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 8,
+  panel: {
+    minHeight: 160,
+    justifyContent: 'center',
   },
-  metrics: {
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
-  metricRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#ccc',
+  badge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#e0f2fe',
+    color: '#0f4c81',
+    fontSize: 12,
+    fontWeight: '700',
   },
-  metricLabel: {
-    fontWeight: '600',
-    flex: 1,
+  title: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0f172a',
   },
-  metricValue: {
-    textAlign: 'right',
-    flex: 1,
-  },
-  tip: {
-    marginTop: 8,
+  text: {
     fontSize: 13,
-    color: '#666',
+    lineHeight: 20,
+    color: '#475569',
+  },
+  button: {
+    marginTop: 6,
+    minHeight: 42,
+    borderRadius: 10,
+    backgroundColor: '#0a7ea4',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  buttonText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });
-

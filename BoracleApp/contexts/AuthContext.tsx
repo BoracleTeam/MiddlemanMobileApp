@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { getAuthCredentials, isUserLoggedIn, clearAuthCredentials, StoredAuthCredentials } from '../services/tokenManager';
+import { clearCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const handleLogout = async () => {
     try {
+      await clearCurrentUserProfile();
       await clearAuthCredentials();
       setIsLoggedIn(false);
       setUser(null);

@@ -91,37 +91,9 @@ export default function SignUpScreen() {
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      try {
-        setIsSubmitting(true);
-        const response = await registerUser({
-          fullName: fullName.trim(),
-          email: email.trim(),
-          phoneNumber: phoneNumber.replace(/[\s-]/g, ''),
-          password,
-        });
-
-        Alert.alert('Success', `${response.message}\nOTP expires in ${response.otpExpiresInMinutes} minutes.`, [
-          {
-            text: 'Continue',
-            onPress: () =>
-              router.replace({
-                pathname: '/verify-otp',
-                params: {
-                  email: response.email,
-                  fullName,
-                  phoneNumber,
-                  password,
-                  confirmPassword,
-                },
-              }),
-          },
-        ]);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unable to create account. Please try again.';
-        Alert.alert('Sign Up Failed', message);
-      } finally {
-        setIsSubmitting(false);
-      }
+      Alert.alert('Success', 'Account created successfully!', [
+        { text: 'Continue', onPress: () => router.replace('/(tabs)') },
+      ]);
     }
   };
 

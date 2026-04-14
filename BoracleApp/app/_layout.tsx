@@ -1,21 +1,32 @@
+import { useEffect } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
-import { useEffect } from 'react';
 
-import { useColorScheme } from '@/hooks/use-color-scheme';
+import { AppPreferencesProvider, useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 
 export const unstable_settings = {
   anchor: 'index',
 };
 
+export default function RootLayout() {
+  return (
+    <AppPreferencesProvider>
+      <AuthProvider>
+        <RootNavigator />
+      </AuthProvider>
+    </AppPreferencesProvider>
+  );
+}
+
 function RootNavigator() {
-  const colorScheme = useColorScheme();
-  const router = useRouter();
-  const segments = useSegments();
+  const { resolvedColorScheme } = useAppPreferences();
   const { isLoading, isLoggedIn } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
+  const segments = useSegments();
 
   useEffect(() => {
     if (isLoading) {
@@ -23,8 +34,9 @@ function RootNavigator() {
     }
 
     const currentRoute = segments[0] ?? 'index';
-    const isAuthRoute = currentRoute === 'signin' || currentRoute === 'signup' || currentRoute === 'verify-otp';
-    const isPrivateRoute = currentRoute === '(tabs)';
+    const isAuthRoute =
+      currentRoute === 'signin' || currentRoute === 'signup' || currentRoute === 'verify-otp' || pathname === '/';
+    const isPrivateRoute = currentRoute === '(tabs)' || pathname.startsWith('/profile-actions');
 
     if (!isLoggedIn && isPrivateRoute) {
       router.replace('/signin');
@@ -34,27 +46,55 @@ function RootNavigator() {
     if (isLoggedIn && isAuthRoute) {
       router.replace('/(tabs)');
     }
-  }, [isLoading, isLoggedIn, segments, router]);
+  }, [isLoading, isLoggedIn, pathname, router, segments]);
 
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+    <ThemeProvider value={resolvedColorScheme === 'dark' ? DarkTheme : DefaultTheme}>
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="signin" options={{ headerShown: false }} />
         <Stack.Screen name="signup" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="profile-actions/account-settings"
+          options={{
+            headerShown: true,
+            title: 'Account settings',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
+        <Stack.Screen
+          name="profile-actions/connected-devices"
+          options={{
+            headerShown: true,
+            title: 'Connected devices',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
+        <Stack.Screen
+          name="profile-actions/sync-preferences"
+          options={{
+            headerShown: true,
+            title: 'Sync preferences',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
+        <Stack.Screen
+          name="profile-actions/privacy-consent"
+          options={{
+            headerShown: true,
+            title: 'Privacy and consent',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
         <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
       </Stack>
       <StatusBar style="auto" />
     </ThemeProvider>
-  );
-}
-
-export default function RootLayout() {
-  return (
-    <AuthProvider>
-      <RootNavigator />
-    </AuthProvider>
   );
 }

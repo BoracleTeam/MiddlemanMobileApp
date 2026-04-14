@@ -8,6 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import Constants from 'expo-constants';
+import { MaterialIcons } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import { CartesianChart, Line } from 'victory-native';
 
 import { ThemedText } from '@/components/themed-text';
@@ -21,22 +24,33 @@ import {
   UUID,
 } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 
-function formatAgo(ts: number | null) {
-  if (!ts) return '-';
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  return `${s}s trước`;
+type Language = 'vi' | 'en';
+
+function tr(language: Language, vi: string, en: string) {
+  return language === 'vi' ? vi : en;
 }
 
-function formatTime(ts: number) {
+function formatAgo(ts: number | null, language: Language) {
+  if (!ts) return '-';
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  return language === 'vi' ? `${s}s trước` : `${s}s ago`;
+}
+
+function formatTime(ts: number, language: Language) {
   try {
-    return new Date(ts).toLocaleTimeString();
+    return new Date(ts).toLocaleTimeString(language === 'vi' ? 'vi-VN' : 'en-US');
   } catch {
     return String(ts);
   }
 }
 
-function translateCapabilityDescription(description: string) {
+function translateCapabilityDescription(description: string, language: Language) {
+  if (language === 'en') {
+    return description;
+  }
+
   const normalized = description.trim().toLowerCase();
 
   const dictionary: Record<string, string> = {
@@ -70,59 +84,155 @@ type DeviceKind = {
   purpose: string;
 };
 
-const SUPPORTED_DEVICE_TYPES: DeviceKind[] = [
-  {
-    label: 'Cảm biến nhịp tim',
-    purpose: 'Theo dõi nhịp tim thời gian thực (ưu tiên Polar H10/H9 và các thiết bị có Heart Rate service).',
+type DeviceKindKey =
+  | 'heart'
+  | 'bloodPressure'
+  | 'spo2'
+  | 'temperature'
+  | 'bodyComposition'
+  | 'glucose'
+  | 'cycling'
+  | 'fitnessMachine'
+  | 'wearable'
+  | 'profileAlert'
+  | 'telemedicine'
+  | 'polarPmd'
+  | 'genericGatt'
+  | 'unknown';
+
+const DEVICE_KIND_TEXT: Record<Language, Record<DeviceKindKey, DeviceKind>> = {
+  vi: {
+    heart: {
+      label: 'Cảm biến nhịp tim',
+      purpose: 'Theo dõi nhịp tim thời gian thực (ưu tiên Polar H10/H9 và các thiết bị có Heart Rate service).',
+    },
+    bloodPressure: {
+      label: 'Máy đo huyết áp',
+      purpose: 'Đo huyết áp lâm sàng qua BLE (systolic/diastolic/MAP).',
+    },
+    spo2: {
+      label: 'Máy đo SpO2',
+      purpose: 'Đo độ bão hòa oxy trong máu (SpO2) với thiết bị BLE tương thích.',
+    },
+    temperature: {
+      label: 'Nhiệt kế',
+      purpose: 'Thu thập nhiệt độ qua BLE (cơ thể/môi trường tùy model thiết bị).',
+    },
+    bodyComposition: {
+      label: 'Cân nặng / Thành phần cơ thể',
+      purpose: 'Cân nặng, thành phần cơ thể, % mỡ, % nước và các chỉ số liên quan.',
+    },
+    glucose: {
+      label: 'Thiết bị đường huyết / CGM',
+      purpose: 'Thiết bị đo đường huyết đầu ngón tay hoặc glucose liên tục.',
+    },
+    cycling: {
+      label: 'Cảm biến đạp xe / Power Meter',
+      purpose: 'Cảm biến cadence, speed, power cho xe đạp.',
+    },
+    fitnessMachine: {
+      label: 'Máy tập thể dục',
+      purpose: 'Treadmill, bike, rower, cross trainer và máy tập có FTMS.',
+    },
+    wearable: {
+      label: 'Thiết bị đeo thông minh',
+      purpose: 'Đồng hồ/vòng đeo tổng hợp metric sức khỏe và vận động.',
+    },
+    profileAlert: {
+      label: 'Thiết bị hồ sơ người dùng / cảnh báo',
+      purpose: 'Thiết bị mang user data, alert notification hoặc profile broadcast.',
+    },
+    telemedicine: {
+      label: 'Thiết bị ghi log / Telemedicine',
+      purpose: 'Thiết bị ghi log dài hạn hoặc truyền dữ liệu y tế qua BLE.',
+    },
+    polarPmd: {
+      label: 'Thiết bị Polar PMD',
+      purpose: 'Thiết bị Polar proprietary PMD cho ECG/ACC raw stream.',
+    },
+    genericGatt: {
+      label: 'Thiết bị GATT tổng quát',
+      purpose: 'Thiết bị BLE tổng quát có service chuẩn để app có thể mapping/decode.',
+    },
+    unknown: {
+      label: 'Thiết bị BLE chưa xác định',
+      purpose: 'Chưa đủ thông tin để xác định, cần inspect thêm qua UUID.',
+    },
   },
-  {
-    label: 'Máy đo huyết áp',
-    purpose: 'Đo huyết áp lâm sàng qua BLE (systolic/diastolic/MAP).',
+  en: {
+    heart: {
+      label: 'Heart rate sensor',
+      purpose: 'Real-time heart rate monitoring (prefer Polar H10/H9 and devices with Heart Rate service).',
+    },
+    bloodPressure: {
+      label: 'Blood pressure monitor',
+      purpose: 'Clinical blood pressure measurements over BLE (systolic/diastolic/MAP).',
+    },
+    spo2: {
+      label: 'SpO2 monitor',
+      purpose: 'Blood oxygen saturation (SpO2) with compatible BLE devices.',
+    },
+    temperature: {
+      label: 'Thermometer',
+      purpose: 'Temperature sampling via BLE (body/environment depending on device model).',
+    },
+    bodyComposition: {
+      label: 'Weight / Body composition scale',
+      purpose: 'Weight, body composition, fat %, water %, and related metrics.',
+    },
+    glucose: {
+      label: 'Glucose / CGM device',
+      purpose: 'Finger-prick glucose meter or continuous glucose monitor.',
+    },
+    cycling: {
+      label: 'Cycling sensor / Power meter',
+      purpose: 'Cadence, speed, and power sensors for cycling.',
+    },
+    fitnessMachine: {
+      label: 'Fitness machine',
+      purpose: 'Treadmill, bike, rower, cross trainer and FTMS-enabled machines.',
+    },
+    wearable: {
+      label: 'Smart wearable',
+      purpose: 'Watch/band devices that aggregate health and activity metrics.',
+    },
+    profileAlert: {
+      label: 'Profile / Alert device',
+      purpose: 'Devices exposing user data, alert notification, or profile broadcasts.',
+    },
+    telemedicine: {
+      label: 'Logging / Telemedicine device',
+      purpose: 'Long-term logger or telemedicine BLE data transmitter.',
+    },
+    polarPmd: {
+      label: 'Polar PMD device',
+      purpose: 'Polar proprietary PMD device for ECG/ACC raw streams.',
+    },
+    genericGatt: {
+      label: 'Generic GATT device',
+      purpose: 'Generic BLE device with standard services that app can map/decode.',
+    },
+    unknown: {
+      label: 'Unidentified BLE device',
+      purpose: 'Insufficient information, requires deeper UUID inspection.',
+    },
   },
-  {
-    label: 'Máy đo SpO2',
-    purpose: 'Đo độ bão hòa oxy trong máu (SpO2) với thiết bị BLE tương thích.',
-  },
-  {
-    label: 'Nhiệt kế',
-    purpose: 'Thu thập nhiệt độ qua BLE (cơ thể/môi trường tùy model thiết bị).',
-  },
-  {
-    label: 'Cân nặng / Thành phần cơ thể',
-    purpose: 'Cân nặng, thành phần cơ thể, % mỡ, % nước và các chỉ số liên quan.',
-  },
-  {
-    label: 'Thiết bị đường huyết / CGM',
-    purpose: 'Thiết bị đo đường huyết đầu ngón tay hoặc glucose liên tục.',
-  },
-  {
-    label: 'Cảm biến đạp xe / Power Meter',
-    purpose: 'Cảm biến cadence, speed, power cho xe đạp.',
-  },
-  {
-    label: 'Máy tập thể dục',
-    purpose: 'Treadmill, bike, rower, cross trainer và máy tập có FTMS.',
-  },
-  {
-    label: 'Thiết bị đeo thông minh',
-    purpose: 'Đồng hồ/vòng đeo tổng hợp metric sức khỏe và vận động.',
-  },
-  {
-    label: 'Thiết bị hồ sơ người dùng / cảnh báo',
-    purpose: 'Thiết bị mang user data, alert notification hoặc profile broadcast.',
-  },
-  {
-    label: 'Thiết bị ghi log / Telemedicine',
-    purpose: 'Thiết bị ghi log dài hạn hoặc truyền dữ liệu y tế qua BLE.',
-  },
-  {
-    label: 'Thiết bị Polar PMD',
-    purpose: 'Thiết bị Polar proprietary PMD cho ECG/ACC raw stream.',
-  },
-  {
-    label: 'Thiết bị GATT tổng quát',
-    purpose: 'Thiết bị BLE tổng quát có service chuẩn để app có thể mapping/decode.',
-  },
+};
+
+const SUPPORTED_DEVICE_TYPE_KEYS: DeviceKindKey[] = [
+  'heart',
+  'bloodPressure',
+  'spo2',
+  'temperature',
+  'bodyComposition',
+  'glucose',
+  'cycling',
+  'fitnessMachine',
+  'wearable',
+  'profileAlert',
+  'telemedicine',
+  'polarPmd',
+  'genericGatt',
 ];
 
 const CAPABILITY_GROUP_ORDER = [
@@ -135,46 +245,28 @@ const CAPABILITY_GROUP_ORDER = [
   'Vendor / Polar',
 ];
 
-function detectDeviceKind(device: { name: string | null; localName: string | null; serviceUUIDs: string[] }): DeviceKind {
+function detectDeviceKind(device: { name: string | null; localName: string | null; serviceUUIDs: string[] }): DeviceKindKey {
   const name = `${device.name ?? ''} ${device.localName ?? ''}`.toLowerCase();
   const uuids = new Set((device.serviceUUIDs ?? []).map((u) => normalizeUuid(u)));
   const has = (uuid: string) => uuids.has(normalizeUuid(uuid));
 
   if (name.includes('polar h10') || name.includes('polar h9') || has(UUID.HEART_RATE)) {
-    return {
-      label: 'Cảm biến nhịp tim',
-      purpose: 'Theo dõi nhịp tim thời gian thực cho tập luyện/sức khỏe',
-    };
+    return 'heart';
   }
   if (name.includes('polar') || has(UUID.POLAR_PMD_SERVICE)) {
-    return {
-      label: 'Thiết bị Polar PMD',
-      purpose: 'Thiết bị Polar proprietary PMD cho ECG/ACC raw stream',
-    };
+    return 'polarPmd';
   }
   if (name.includes('blood pressure') || name.includes('bp') || has(UUID.BLOOD_PRESSURE)) {
-    return {
-      label: 'Máy đo huyết áp',
-      purpose: 'Đo huyết áp lâm sàng qua BLE',
-    };
+    return 'bloodPressure';
   }
   if (name.includes('oximeter') || name.includes('spo2')) {
-    return {
-      label: 'Máy đo SpO2',
-      purpose: 'Theo dõi độ bão hòa oxy trong máu (SpO2)',
-    };
+    return 'spo2';
   }
   if (name.includes('thermometer') || name.includes('temp')) {
-    return {
-      label: 'Nhiệt kế',
-      purpose: 'Đo nhiệt độ cơ thể/môi trường qua BLE',
-    };
+    return 'temperature';
   }
   if (name.includes('glucose') || name.includes('cgm') || has(UUID.BLOOD_GLUCOSE) || has(UUID.CONTINUOUS_GLUCOSE_MONITORING)) {
-    return {
-      label: 'Thiết bị đường huyết / CGM',
-      purpose: 'Đo đường huyết đầu ngón tay hoặc glucose liên tục',
-    };
+    return 'glucose';
   }
   if (
     name.includes('power meter') ||
@@ -186,10 +278,7 @@ function detectDeviceKind(device: { name: string | null; localName: string | nul
     has(UUID.RUNNING_SPEED_CADENCE) ||
     has(UUID.INDOOR_CYCLING_SPEED_CADENCE)
   ) {
-    return {
-      label: 'Cảm biến đạp xe / Power Meter',
-      purpose: 'Cảm biến cadence, speed, power cho xe đạp',
-    };
+    return 'cycling';
   }
   if (
     name.includes('bike') ||
@@ -199,48 +288,73 @@ function detectDeviceKind(device: { name: string | null; localName: string | nul
     name.includes('ftms') ||
     has(UUID.FITNESS_MACHINE)
   ) {
-    return {
-      label: 'Máy tập thể dục',
-      purpose: 'Treadmill, bike, rower, cross trainer và máy tập có FTMS',
-    };
+    return 'fitnessMachine';
   }
   if (name.includes('watch') || name.includes('fitbit') || name.includes('garmin')) {
-    return {
-      label: 'Thiết bị đeo thông minh',
-      purpose: 'Thiết bị đeo tay tổng hợp metric sức khỏe/vận động',
-    };
+    return 'wearable';
   }
   if (name.includes('alert') || name.includes('profile') || has(UUID.USER_DATA) || has(UUID.ALERT_NOTIFICATION) || has(UUID.USER_DATA_ADVERTISING)) {
-    return {
-      label: 'Thiết bị hồ sơ người dùng / cảnh báo',
-      purpose: 'Thiết bị mang user data, alert notification hoặc profile broadcast',
-    };
+    return 'profileAlert';
   }
   if (name.includes('logger') || name.includes('telemedicine') || name.includes('sensor bundle') || has(UUID.TEMPERATURE_LOGGER) || has(UUID.GENERIC_HEALTH_SENSOR) || has(UUID.HTTP_PROXY) || has(UUID.HTTP_PROXY_LEGACY)) {
-    return {
-      label: 'Thiết bị ghi log / Telemedicine',
-      purpose: 'Thiết bị ghi log dài hạn hoặc truyền dữ liệu y tế qua BLE',
-    };
+    return 'telemedicine';
   }
   if (name.includes('composition') || name.includes('weight') || name.includes('scale') || has(UUID.WEIGHT_SCALE) || has(UUID.BODY_COMPOSITION)) {
-    return {
-      label: 'Cân nặng / Thành phần cơ thể',
-      purpose: 'Cân nặng, thành phần cơ thể, % mỡ, % nước và chỉ số liên quan',
-    };
+    return 'bodyComposition';
   }
   if (has(UUID.BATTERY) || has(UUID.DEVICE_INFORMATION)) {
-    return {
-      label: 'Thiết bị GATT tổng quát',
-      purpose: 'Thiết bị BLE tổng quát có service thông tin/pin',
-    };
+    return 'genericGatt';
   }
-  return {
-    label: 'Thiết bị BLE chưa xác định',
-    purpose: 'Chưa đủ thông tin để xác định, cần inspect thêm qua UUID',
-  };
+  return 'unknown';
 }
 
 export default function BleScreen() {
+  const isExpoGo = Constants.appOwnership === 'expo';
+  const { language } = useAppPreferences();
+
+  if (isExpoGo) {
+    return (
+      <ScrollView style={[styles.scroll, { backgroundColor: '#eef3f9' }]} contentContainerStyle={styles.scrollContent}>
+        <View style={[styles.heroCard, { backgroundColor: '#e5f2fa', borderColor: '#b8d8ea' }]}>
+          <View style={styles.headerRow}>
+            <View style={styles.headerInfo}>
+              <ThemedText type="title" style={styles.title} darkColor="#0f172a">
+                {tr(language, 'BLE cần Development Build', 'BLE requires a Development Build')}
+              </ThemedText>
+              <ThemedText style={styles.sub} darkColor="#475569">
+                {tr(
+                  language,
+                  'Expo Go không có native BLE module, nên màn này sẽ crash nếu cố tạo BleManager. Hãy chạy bằng dev client / EAS build để dùng BLE thật.',
+                  'Expo Go does not include the native BLE module, so this screen can crash if BleManager is created. Use a dev client / EAS build for real BLE.'
+                )}
+              </ThemedText>
+            </View>
+            <View style={[styles.pill, styles.pillWarn]}>
+              <Text style={styles.pillText} numberOfLines={1}>
+                EXPO GO
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.actions}>
+            <Pressable
+              style={[styles.btnPrimary, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+              onPress={() => router.push('/(tabs)/health')}>
+              <MaterialIcons name="healing" size={16} color="#fff" />
+              <Text style={styles.btnPrimaryText}>{tr(language, 'Đi tới HealthKit', 'Go to HealthKit')}</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.btnSecondary, { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }]}
+              onPress={() => router.push('/(tabs)')}>
+              <MaterialIcons name="home" size={16} color="#0f4c81" />
+              <Text style={styles.btnSecondaryText}>{tr(language, 'Về Home', 'Back to Home')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </ScrollView>
+    );
+  }
+
   const colorScheme = useColorScheme();
   const [hasStartedScan, setHasStartedScan] = useState(false);
   const [selectedMetricType, setSelectedMetricType] = useState<string>('');
@@ -316,7 +430,13 @@ export default function BleScreen() {
   const isScanning = status === 'scanning';
   const isConnecting = status === 'connecting';
   const canStartScan = !isListening && !isConnecting;
-  const statusPill = isListening ? 'LISTENING' : isConnecting ? 'CONNECTING' : isScanning ? 'SCANNING' : status.toUpperCase();
+  const statusPill = isListening
+    ? tr(language, 'ĐANG LẮNG NGHE', 'LISTENING')
+    : isConnecting
+      ? tr(language, 'ĐANG KẾT NỐI', 'CONNECTING')
+      : isScanning
+        ? tr(language, 'ĐANG QUÉT', 'SCANNING')
+        : status.toUpperCase();
 
   const flow1State = isScanning ? 'IN_PROGRESS' : scanList.length > 0 || !!connectedDeviceId ? 'DONE' : 'READY';
   const flow2State = isConnecting ? 'IN_PROGRESS' : !!connectedDeviceId ? 'DONE' : 'READY';
@@ -340,11 +460,16 @@ export default function BleScreen() {
   const deviceKinds = useMemo(() => {
     const counts = new Map<string, number>();
     for (const d of scanList) {
-      const kind = detectDeviceKind(d).label;
+      const kind = DEVICE_KIND_TEXT[language][detectDeviceKind(d)].label;
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
     return Array.from(counts.entries()).map(([label, count]) => ({ label, count }));
-  }, [scanList]);
+  }, [language, scanList]);
+
+  const supportedDeviceTypes = useMemo(
+    () => SUPPORTED_DEVICE_TYPE_KEYS.map((key) => DEVICE_KIND_TEXT[language][key]),
+    [language]
+  );
 
   const capabilityLegend = useMemo(
     () =>
@@ -372,10 +497,14 @@ export default function BleScreen() {
         <View style={styles.headerRow}>
           <View style={styles.headerInfo}>
             <ThemedText type="title" style={styles.title} darkColor={ui.textPrimary}>
-              Bảng điều khiển Bluetooth
+              {tr(language, 'Bảng điều khiển Bluetooth', 'Bluetooth Dashboard')}
             </ThemedText>
             <ThemedText style={styles.sub} darkColor={ui.textSecondary}>
-              Ứng dụng hoạt động như thiết bị biên (Edge Device): thu thập dữ liệu thô từ Bluetooth, chuẩn hóa theo chuẩn GATT và gửi đến backend xử lý.
+              {tr(
+                language,
+                'Ứng dụng hoạt động như thiết bị biên (Edge Device): thu thập dữ liệu thô từ Bluetooth, chuẩn hóa theo chuẩn GATT và gửi đến backend xử lý.',
+                'The app works as an edge device: collects raw BLE data, normalizes it using GATT standards, and forwards it to backend processing.'
+              )}
             </ThemedText>
           </View>
           <View style={[styles.pill, isListening ? styles.pillOk : isConnecting || isScanning ? styles.pillWarn : styles.pillIdle]}>
@@ -385,26 +514,26 @@ export default function BleScreen() {
           </View>
         </View>
         <View style={styles.kpiGrid}>
-          <MiniKpi label="Thiết bị kết nối" value={connectedDeviceId ? '1' : '0'} tone={connectedDeviceId ? 'ok' : 'idle'} />
-          <MiniKpi label="Gói dữ liệu" value={String(packetCount)} tone={packetCount > 0 ? 'ok' : 'idle'} />
-          <MiniKpi label="Bộ đệm RAM" value={String(bufferSize)} tone={bufferSize > 0 ? 'warn' : 'idle'} />
-          <MiniKpi label="Giá trị hiện tại" value={realtimeValue != null ? String(realtimeValue) : '—'} tone={realtimeValue != null ? 'ok' : 'idle'} />
+          <MiniKpi label={tr(language, 'Thiết bị kết nối', 'Connected devices')} value={connectedDeviceId ? '1' : '0'} tone={connectedDeviceId ? 'ok' : 'idle'} />
+          <MiniKpi label={tr(language, 'Gói dữ liệu', 'Data packets')} value={String(packetCount)} tone={packetCount > 0 ? 'ok' : 'idle'} />
+          <MiniKpi label={tr(language, 'Bộ đệm RAM', 'RAM buffer')} value={String(bufferSize)} tone={bufferSize > 0 ? 'warn' : 'idle'} />
+          <MiniKpi label={tr(language, 'Giá trị hiện tại', 'Current value')} value={realtimeValue != null ? String(realtimeValue) : '—'} tone={realtimeValue != null ? 'ok' : 'idle'} />
         </View>
       </View>
 
       <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <ThemedText type="defaultSemiBold" style={styles.sectionHeader} darkColor={ui.textPrimary}>
-          Ảnh chụp hiện tại
+          {tr(language, 'Ảnh chụp hiện tại', 'Current snapshot')}
         </ThemedText>
-        <Row label="Trạng thái" value={status} />
+        <Row label={tr(language, 'Trạng thái', 'Status')} value={status} />
         <Row label="SQLite" value={sqliteState} />
-        <Row label="BLE Radio" value={bleRadioState} />
-        <Row label="Chế độ quét" value={scanMode ?? '—'} />
-        <Row label="Thiết bị (ID)" value={connectedDeviceId ?? '—'} />
-        <Row label="Gói đã nhận" value={String(packetCount)} />
-        <Row label="Bộ đệm (RAM)" value={String(bufferSize)} />
-        <Row label="Loại metric (hiện tại)" value={selectedMetricType || '—'} />
-        <Row label="Biểu đồ cập nhật" value={formatAgo(lastUpdatedAt)} />
+        <Row label={tr(language, 'BLE Radio', 'BLE Radio')} value={bleRadioState} />
+        <Row label={tr(language, 'Chế độ quét', 'Scan mode')} value={scanMode ?? '—'} />
+        <Row label={tr(language, 'Thiết bị (ID)', 'Device (ID)')} value={connectedDeviceId ?? '—'} />
+        <Row label={tr(language, 'Gói đã nhận', 'Packets received')} value={String(packetCount)} />
+        <Row label={tr(language, 'Bộ đệm (RAM)', 'RAM buffer')} value={String(bufferSize)} />
+        <Row label={tr(language, 'Loại metric (hiện tại)', 'Current metric type')} value={selectedMetricType || '—'} />
+        <Row label={tr(language, 'Biểu đồ cập nhật', 'Chart updated')} value={formatAgo(lastUpdatedAt, language)} />
       </ThemedView>
 
       {!!errorMessage && (
@@ -415,7 +544,7 @@ export default function BleScreen() {
 
       <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <ThemedText type="defaultSemiBold" style={styles.sectionHeader} darkColor={ui.textPrimary}>
-          Điều khiển
+          {tr(language, 'Điều khiển', 'Controls')}
         </ThemedText>
         <View style={styles.actions}>
         {!isListening && (
@@ -431,17 +560,17 @@ export default function BleScreen() {
               {isScanning ? (
                 <View style={styles.btnRow}>
                   <ActivityIndicator color="#fff" />
-                  <Text style={styles.btnPrimaryText}>Đang quét Bluetooth…</Text>
+                  <Text style={styles.btnPrimaryText}>{tr(language, 'Đang quét Bluetooth…', 'Scanning Bluetooth…')}</Text>
                 </View>
               ) : (
-                <Text style={styles.btnPrimaryText}>Quét Bluetooth (20 giây)</Text>
+                <Text style={styles.btnPrimaryText}>{tr(language, 'Quét Bluetooth (20 giây)', 'Scan Bluetooth (20 seconds)')}</Text>
               )}
             </Pressable>
             {isScanning && (
               <Pressable
                 onPress={stopScan}
                 style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
-                <Text style={styles.btnSecondaryText}>Dừng quét</Text>
+                <Text style={styles.btnSecondaryText}>{tr(language, 'Dừng quét', 'Stop scan')}</Text>
               </Pressable>
             )}
           </>
@@ -451,7 +580,7 @@ export default function BleScreen() {
           <Pressable
             onPress={disconnect}
             style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
-            <Text style={styles.btnSecondaryText}>Ngắt kết nối</Text>
+            <Text style={styles.btnSecondaryText}>{tr(language, 'Ngắt kết nối', 'Disconnect')}</Text>
           </Pressable>
         )}
         </View>
@@ -459,43 +588,47 @@ export default function BleScreen() {
 
       <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <ThemedText type="defaultSemiBold" style={styles.sectionHeader} darkColor={ui.textPrimary}>
-          Luồng BLE
+          {tr(language, 'Luồng BLE', 'BLE Flow')}
         </ThemedText>
         <FlowStepCard
-          step="Bước 1"
-          title="Khám phá"
+          language={language}
+          step={tr(language, 'Bước 1', 'Step 1')}
+          title={tr(language, 'Khám phá', 'Discovery')}
           state={flow1State}
-          detail="Quyền truy cập + Bộ lọc quét theo UUID dịch vụ tiêu chuẩn để giảm thiết bị spam."
+          detail={tr(language, 'Quyền truy cập + Bộ lọc quét theo UUID dịch vụ tiêu chuẩn để giảm thiết bị spam.', 'Permission checks + scan filters by standard service UUIDs to reduce noisy devices.')}
         />
         <FlowStepCard
-          step="Bước 2"
-          title="Kết nối & Ánh xạ"
+          language={language}
+          step={tr(language, 'Bước 2', 'Step 2')}
+          title={tr(language, 'Kết nối & Ánh xạ', 'Connect & Map')}
           state={flow2State}
-          detail="Dừng quét → Kết nối → Khám phá dịch vụ/đặc tính → ánh xạ theo Adapter GATT Phổ quát."
+          detail={tr(language, 'Dừng quét → Kết nối → Khám phá dịch vụ/đặc tính → ánh xạ theo Adapter GATT Phổ quát.', 'Stop scan → Connect → Discover services/characteristics → map with Universal GATT Adapter.')}
         />
         <FlowStepCard
-          step="Bước 3"
+          language={language}
+          step={tr(language, 'Bước 3', 'Step 3')}
           title="Data Pipeline"
           state={flow3State}
-          detail="Giải mã byte thành payload Boracle, giới hạn UI 500ms, đẩy vào bộ đệm RAM."
+          detail={tr(language, 'Giải mã byte thành payload Boracle, giới hạn UI 500ms, đẩy vào bộ đệm RAM.', 'Decode bytes into Boracle payloads, throttle UI to 500ms, and push into RAM buffer.')}
         />
         <FlowStepCard
-          step="Bước 4"
-          title="Đồng bộ & Khôi phục"
+          language={language}
+          step={tr(language, 'Bước 4', 'Step 4')}
+          title={tr(language, 'Đồng bộ & Khôi phục', 'Sync & Recovery')}
           state={flow4State}
-          detail="Bắt sự kiện ngắt kết nối và chuẩn bị kết nối lại tự động; worker đồng bộ là bước tách riêng tiếp theo."
+          detail={tr(language, 'Bắt sự kiện ngắt kết nối và chuẩn bị kết nối lại tự động; worker đồng bộ là bước tách riêng tiếp theo.', 'Handle disconnect events and prepare auto-reconnect; sync worker is the next separated step.')}
         />
       </ThemedView>
 
       <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <ThemedText type="defaultSemiBold" style={styles.sectionHeader} darkColor={ui.textPrimary}>
-          Loại thiết bị được chấp thuận
+          {tr(language, 'Loại thiết bị được chấp thuận', 'Supported device types')}
         </ThemedText>
         <ThemedText style={styles.listHint} darkColor={ui.textSecondary}>
-          Danh sách này luôn hiển thị để bạn biết app đang hỗ trợ loại thiết bị nào, kể cả trước khi bấm quét.
+          {tr(language, 'Danh sách này luôn hiển thị để bạn biết app đang hỗ trợ loại thiết bị nào, kể cả trước khi bấm quét.', 'This list is always visible so you know which device categories are supported, even before scanning.')}
         </ThemedText>
         <View style={styles.supportedWrap}>
-          {SUPPORTED_DEVICE_TYPES.map((item) => (
+          {supportedDeviceTypes.map((item) => (
             <View key={item.label} style={styles.supportedItem}>
               <Text style={styles.supportedTitle}>{item.label}</Text>
               <Text style={styles.supportedPurpose}>{item.purpose}</Text>
@@ -506,17 +639,17 @@ export default function BleScreen() {
 
       <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}> 
         <ThemedText type="defaultSemiBold" style={styles.sectionHeader} darkColor={ui.textPrimary}>
-          Capability Tags (đầy đủ GATT coverage)
+          {tr(language, 'Capability Tags (đầy đủ GATT coverage)', 'Capability Tags (full GATT coverage)')}
         </ThemedText>
         <ThemedText style={styles.listHint} darkColor={ui.textSecondary}>
-          Mỗi tag tương ứng một service đã map. Device nào quảng bá service UUID thì sẽ hiện đúng capability tương ứng.
+          {tr(language, 'Mỗi tag tương ứng một service đã map. Device nào quảng bá service UUID thì sẽ hiện đúng capability tương ứng.', 'Each tag maps to a supported service. Devices advertising a mapped service UUID will show the corresponding capability.')}
         </ThemedText>
         <View style={styles.supportedWrap}>
           {capabilityLegend.map((tag) => (
             <View key={tag.id} style={styles.supportedItem}>
               <Text style={styles.supportedTitle}>{tag.group} · {tag.label}</Text>
-              <Text style={styles.supportedPurpose}>{translateCapabilityDescription(tag.description)}</Text>
-              <Text style={styles.capabilitySignals}>Tín hiệu: {tag.signals.join(', ')}</Text>
+              <Text style={styles.supportedPurpose}>{translateCapabilityDescription(tag.description, language)}</Text>
+              <Text style={styles.capabilitySignals}>{tr(language, 'Tín hiệu', 'Signals')}: {tag.signals.join(', ')}</Text>
             </View>
           ))}
         </View>
@@ -526,7 +659,7 @@ export default function BleScreen() {
         <>
           <View style={styles.listHeader}>
             <ThemedText type="subtitle" style={styles.sectionTitleFlat} darkColor={ui.textPrimary}>
-              Thiết bị quét được ({scanList.length})
+              {tr(language, 'Thiết bị quét được', 'Scanned devices')} ({scanList.length})
             </ThemedText>
           </View>
           {deviceKinds.length > 0 && (
@@ -540,9 +673,9 @@ export default function BleScreen() {
               ))}
             </View>
           )}
-          <ThemedText style={styles.listHint} darkColor={ui.textSecondary}>Bấm một dòng để kết nối và subscribe theo GATT registry.</ThemedText>
+          <ThemedText style={styles.listHint} darkColor={ui.textSecondary}>{tr(language, 'Bấm một dòng để kết nối và subscribe theo GATT registry.', 'Tap a row to connect and subscribe through the GATT registry.')}</ThemedText>
           {scanList.length === 0 ? (
-            <ThemedText style={styles.emptyList} darkColor={ui.textSecondary}>Chưa có thiết bị. Bấm “Quét Bluetooth”.</ThemedText>
+            <ThemedText style={styles.emptyList} darkColor={ui.textSecondary}>{tr(language, 'Chưa có thiết bị. Bấm “Quét Bluetooth”.', 'No devices yet. Tap "Scan Bluetooth".')}</ThemedText>
           ) : (
             scanList.map((d) => (
               <BleDeviceRow
@@ -552,15 +685,16 @@ export default function BleScreen() {
                 disabled={isListening || isConnecting}
                 onPress={() => connectById(d.id)}
                 ui={ui}
+                language={language}
               />
             ))
           )}
         </>
       ) : (
         <ThemedView style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
-          <ThemedText type="defaultSemiBold" darkColor={ui.textPrimary}>Khám phá thiết bị</ThemedText>
+          <ThemedText type="defaultSemiBold" darkColor={ui.textPrimary}>{tr(language, 'Khám phá thiết bị', 'Discover devices')}</ThemedText>
           <ThemedText darkColor={ui.textSecondary}>
-            Nhấn “Quét Bluetooth (20 giây)” để bắt đầu tìm thiết bị BLE xung quanh.
+            {tr(language, 'Nhấn “Quét Bluetooth (20 giây)” để bắt đầu tìm thiết bị BLE xung quanh.', 'Tap "Scan Bluetooth (20 seconds)" to start finding nearby BLE devices.')}
           </ThemedText>
         </ThemedView>
       )}
@@ -588,7 +722,7 @@ export default function BleScreen() {
       )}
 
       <ThemedText type="subtitle" style={styles.sectionTitle} darkColor={ui.textPrimary}>
-        Biểu đồ dữ liệu theo thời gian (~5 giây gần nhất)
+        {tr(language, 'Biểu đồ dữ liệu theo thời gian (~5 giây gần nhất)', 'Data chart over time (~latest 5 seconds)')}
       </ThemedText>
       {chartPoints.length > 0 ? (
         <View style={styles.chartWrap}>
@@ -598,33 +732,33 @@ export default function BleScreen() {
         </View>
       ) : (
         <ThemedText darkColor={ui.textSecondary} style={{ marginVertical: 20, textAlign: 'center' }}>
-          Không có dữ liệu cho metric này.
+          {tr(language, 'Không có dữ liệu cho metric này.', 'No data for this metric.')}
         </ThemedText>
       )}
 
       <ThemedText type="subtitle" style={styles.sectionTitle} darkColor={ui.textPrimary}>
-        Payload Tiêu chuẩn Boracle (thô)
+        {tr(language, 'Payload Tiêu chuẩn Boracle (thô)', 'Boracle Standard Payload (raw)')}
       </ThemedText>
       {payloadLog.length > 0 ? (
         <ThemedView style={[styles.monoCard, { backgroundColor: ui.monoBackground, borderColor: ui.divider }]}>
-          <ThemedText style={styles.monoLabel} darkColor={ui.textSecondary}>Payload mới nhất (JSON)</ThemedText>
+          <ThemedText style={styles.monoLabel} darkColor={ui.textSecondary}>{tr(language, 'Payload mới nhất (JSON)', 'Latest payload (JSON)')}</ThemedText>
           <Text selectable style={[styles.monoSmall, { color: ui.textPrimary }]}> 
             {JSON.stringify(payloadLog[0], null, 2)}
           </Text>
         </ThemedView>
       ) : (
-        <ThemedText darkColor={ui.textSecondary}>Chưa có payload nào. Bấm quét, chọn thiết bị và chờ dòng dữ liệu metric.</ThemedText>
+        <ThemedText darkColor={ui.textSecondary}>{tr(language, 'Chưa có payload nào. Bấm quét, chọn thiết bị và chờ dòng dữ liệu metric.', 'No payload yet. Scan, pick a device, and wait for metric stream data.')}</ThemedText>
       )}
 
       <ThemedText type="subtitle" style={styles.sectionTitle} darkColor={ui.textPrimary}>
-        Nhật ký Payload gần đây ({payloadLog.length})
+        {tr(language, 'Nhật ký Payload gần đây', 'Recent payload log')} ({payloadLog.length})
       </ThemedText>
       {payloadLog.length === 0 ? (
         <ThemedText darkColor={ui.textSecondary}>—</ThemedText>
       ) : (
         payloadLog.slice(0, 25).map((p, i) => (
           <ThemedView key={`${p.timestamp}-${i}`} style={[styles.logRow, { borderColor: ui.divider }]} lightColor={ui.cardBackground} darkColor={ui.cardBackground}>
-            <Text style={[styles.logTime, { color: ui.textSecondary }]}>{formatTime(p.timestamp)}</Text>
+            <Text style={[styles.logTime, { color: ui.textSecondary }]}>{formatTime(p.timestamp, language)}</Text>
             <Text style={[styles.logMain, { color: ui.textPrimary }]}>
               {p.metric_type} · {String(p.payload.value)} {p.unit}
             </Text>
@@ -636,12 +770,12 @@ export default function BleScreen() {
       )}
       {payloadLog.length > 0 && (
         <Pressable onPress={clearPayloadLog} style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
-          <Text style={styles.btnSecondaryText}>Xóa nhật ký Payload</Text>
+          <Text style={styles.btnSecondaryText}>{tr(language, 'Xóa nhật ký Payload', 'Clear payload log')}</Text>
         </Pressable>
       )}
 
       <ThemedText style={styles.footerNote} darkColor={ui.textSecondary}>
-        Ứng dụng này không thực hiện phân tích y tế. Chỉ giải mã raw BLE theo tiêu chuẩn GATT và gửi dữ liệu thô lên backend để xử lý.
+        {tr(language, 'Ứng dụng này không thực hiện phân tích y tế. Chỉ giải mã raw BLE theo tiêu chuẩn GATT và gửi dữ liệu thô lên backend để xử lý.', 'This app does not perform medical diagnosis. It only decodes raw BLE payloads with GATT standards and sends raw data to backend processing.')}
       </ThemedText>
     </ScrollView>
   );
@@ -653,18 +787,20 @@ function BleDeviceRow({
   disabled,
   onPress,
   ui,
+  language,
 }: {
   device: { id: string; name: string | null; localName: string | null; rssi: number | null; serviceUUIDs: string[] };
   isConnected: boolean;
   disabled: boolean;
   onPress: () => void;
   ui: { textPrimary: string; textSecondary: string; cardBackground: string; divider: string };
+  language: Language;
 }) {
-  const displayName = device.name || device.localName || '(Không tên)';
+  const displayName = device.name || device.localName || tr(language, '(Không tên)', '(Unnamed)');
   const rssi = device.rssi ?? -999;
-  const proximity = rssi >= -60 ? 'Gần' : rssi >= -75 ? 'Trung bình' : 'Xa';
-  const kind = detectDeviceKind(device);
-  const advertised = device.serviceUUIDs.length > 0 ? device.serviceUUIDs : ['(không có advertised service UUID)'];
+  const proximity = rssi >= -60 ? tr(language, 'Gần', 'Near') : rssi >= -75 ? tr(language, 'Trung bình', 'Medium') : tr(language, 'Xa', 'Far');
+  const kind = DEVICE_KIND_TEXT[language][detectDeviceKind(device)];
+  const advertised = device.serviceUUIDs.length > 0 ? device.serviceUUIDs : [tr(language, '(không có advertised service UUID)', '(no advertised service UUID)')];
   const capabilityTags = isConnected
     ? getCapabilityTagsForDevice(device)
     : (() => {
@@ -696,8 +832,8 @@ function BleDeviceRow({
             <Text style={styles.typeBadgeText}>{kind.label}</Text>
           </View>
         </View>
-        <Text style={[styles.devicePurpose, { color: ui.textSecondary }]}>Công dụng: {kind.purpose}</Text>
-        <Text style={[styles.uuidLabel, { color: ui.textSecondary }]}>Capability Tags ({isConnected ? 'đầy đủ' : 'chính'}):</Text>
+        <Text style={[styles.devicePurpose, { color: ui.textSecondary }]}>{tr(language, 'Công dụng', 'Purpose')}: {kind.purpose}</Text>
+        <Text style={[styles.uuidLabel, { color: ui.textSecondary }]}>Capability Tags ({isConnected ? tr(language, 'đầy đủ', 'full') : tr(language, 'chính', 'primary')}):</Text>
         {capabilityTags.length > 0 ? (
           <View style={styles.capabilityWrap}>
             {capabilityTags.map((tag) => (
@@ -707,13 +843,13 @@ function BleDeviceRow({
             ))}
           </View>
         ) : (
-          <Text style={[styles.deviceMeta, { color: ui.textSecondary }]}>Chưa có tag phù hợp từ advertised service UUID.</Text>
+          <Text style={[styles.deviceMeta, { color: ui.textSecondary }]}>{tr(language, 'Chưa có tag phù hợp từ advertised service UUID.', 'No matching capability tags from advertised service UUIDs yet.')}</Text>
         )}
-        <Text style={[styles.deviceMeta, { color: ui.textSecondary }]}>Chạm để connect và discover services</Text>
+        <Text style={[styles.deviceMeta, { color: ui.textSecondary }]}>{tr(language, 'Chạm để connect và discover services', 'Tap to connect and discover services')}</Text>
         <Text selectable style={[styles.deviceId, { color: ui.textSecondary }]}> 
-          Mã thiết bị: {device.id}
+          {tr(language, 'Mã thiết bị', 'Device ID')}: {device.id}
         </Text>
-        <Text style={[styles.uuidLabel, { color: ui.textSecondary }]}>Advertised Service UUIDs:</Text>
+        <Text style={[styles.uuidLabel, { color: ui.textSecondary }]}>{tr(language, 'Advertised Service UUIDs', 'Advertised Service UUIDs')}:</Text>
         <Text selectable numberOfLines={4} style={[styles.deviceId, { color: ui.textSecondary }]}>
           {advertised.join(' | ')}
         </Text>
@@ -742,17 +878,26 @@ function MiniKpi({ label, value, tone }: { label: string; value: string; tone: '
 }
 
 function FlowStepCard({
+  language,
   step,
   title,
   state,
   detail,
 }: {
+  language: Language;
   step: string;
   title: string;
   state: 'DONE' | 'IN_PROGRESS' | 'READY' | 'ARMED';
   detail: string;
 }) {
-  const stateVietnamese = state === 'DONE' ? 'Hoàn tất' : state === 'IN_PROGRESS' ? 'Đang thực hiện' : state === 'ARMED' ? 'Sẵn sàng' : 'Chờ';
+  const stateLabel =
+    state === 'DONE'
+      ? tr(language, 'Hoàn tất', 'Done')
+      : state === 'IN_PROGRESS'
+        ? tr(language, 'Đang thực hiện', 'In progress')
+        : state === 'ARMED'
+          ? tr(language, 'Sẵn sàng', 'Armed')
+          : tr(language, 'Chờ', 'Ready');
   return (
     <View style={styles.flowItem}>
       <View style={styles.flowTop}>
@@ -762,7 +907,7 @@ function FlowStepCard({
           styles.flowStatePill,
           state === 'DONE' ? styles.pillOk : state === 'IN_PROGRESS' ? styles.pillWarn : state === 'ARMED' ? styles.pillInfo : styles.pillIdle,
         ]}>
-          <Text style={styles.pillText}>{stateVietnamese}</Text>
+          <Text style={styles.pillText}>{stateLabel}</Text>
         </View>
       </View>
       <Text style={styles.flowDetail}>{detail}</Text>

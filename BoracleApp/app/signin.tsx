@@ -206,7 +206,6 @@ export default function SignInScreen() {
         password,
       });
 
-      // Save credentials securely (access token + refresh token + user data)
       await saveAuthCredentials({
         token: response.token,
         refreshToken: response.refreshToken || '',
@@ -237,11 +236,19 @@ export default function SignInScreen() {
       ]);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
-      setErrors(prev => ({ ...prev, email: message }));
+      setErrors((prev) => ({ ...prev, email: message }));
       Alert.alert('Sign In Failed', message);
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSocialSignIn = (provider: string) => {
+    if (provider === 'Google') {
+      void handleGoogleSignIn();
+      return;
+    }
+    Alert.alert(`${provider} Sign-In`, `${provider} login will be connected later.`);
   };
 
   const handleGoogleSignIn = async () => {
@@ -264,16 +271,9 @@ export default function SignInScreen() {
       await promptGoogleAuth();
     } catch (error) {
       setIsGoogleSubmitting(false);
-      Alert.alert('Google Sign-In Failed', 'Unable to start Google sign-in flow.');
+      const message = error instanceof Error ? error.message : 'Unable to start Google sign-in.';
+      Alert.alert('Google Sign-In Failed', message);
     }
-  };
-
-  const handleSocialSignIn = (provider: string) => {
-    if (provider === 'Google') {
-      void handleGoogleSignIn();
-      return;
-    }
-    Alert.alert(`${provider} Sign-In`, `${provider} login will be connected later.`);
   };
 
   return (
