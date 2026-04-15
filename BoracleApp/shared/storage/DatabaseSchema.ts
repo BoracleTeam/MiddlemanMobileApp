@@ -8,6 +8,7 @@ export const DATABASE_VERSION = 1;
 
 export const PAYLOADS_TABLE = 'payloads';
 export const USER_PROFILES_TABLE = 'user_profiles';
+export const SYNC_RUNTIME_STATE_TABLE = 'sync_runtime_state';
 
 export const CREATE_PAYLOADS_TABLE = `
   CREATE TABLE IF NOT EXISTS ${PAYLOADS_TABLE} (
@@ -20,7 +21,12 @@ export const CREATE_PAYLOADS_TABLE = `
     timestamp INTEGER NOT NULL,
     created_at INTEGER DEFAULT (strftime('%s', 'now') * 1000),
     synced_at INTEGER,
-    deleted_at INTEGER
+    deleted_at INTEGER,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    quarantined_at INTEGER,
+    quarantine_reason TEXT,
+    last_error_code TEXT,
+    last_error_message TEXT
   )
 `;
 
@@ -41,10 +47,19 @@ export const CREATE_USER_PROFILES_TABLE = `
   )
 `;
 
+export const CREATE_SYNC_RUNTIME_STATE_TABLE = `
+  CREATE TABLE IF NOT EXISTS ${SYNC_RUNTIME_STATE_TABLE} (
+    key TEXT PRIMARY KEY,
+    value_text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )
+`;
+
 export const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_synced ON ${PAYLOADS_TABLE}(synced_at)`,
   `CREATE INDEX IF NOT EXISTS idx_timestamp ON ${PAYLOADS_TABLE}(timestamp)`,
   `CREATE INDEX IF NOT EXISTS idx_device ON ${PAYLOADS_TABLE}(device_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_quarantined ON ${PAYLOADS_TABLE}(quarantined_at)`,
   `CREATE INDEX IF NOT EXISTS idx_user_profiles_scope ON ${USER_PROFILES_TABLE}(scope)`,
 ];
 
@@ -56,9 +71,9 @@ export const QUERIES = {
   `,
 
   SELECT_UNSYNCED: `
-    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
     FROM ${PAYLOADS_TABLE}
-    WHERE synced_at IS NULL AND deleted_at IS NULL
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
     ORDER BY timestamp ASC
     LIMIT ?
   `,
@@ -69,7 +84,23 @@ export const QUERIES = {
 
   COUNT_UNSYNCED: `
     SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
-    WHERE synced_at IS NULL AND deleted_at IS NULL
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+  `,
+
+  DELETE_OLDEST_UNSYNCED_LIMIT: `
+    DELETE FROM ${PAYLOADS_TABLE}
+    WHERE id IN (
+      SELECT id
+      FROM ${PAYLOADS_TABLE}
+      WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      ORDER BY timestamp ASC
+      LIMIT ?
+    )
+  `,
+
+  COUNT_QUARANTINED: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE quarantined_at IS NOT NULL AND deleted_at IS NULL
   `,
 
   COUNT_DISTINCT_DEVICES: `
@@ -152,5 +183,25 @@ export const QUERIES = {
   DELETE_OLD_SYNCED: `
     DELETE FROM ${PAYLOADS_TABLE}
     WHERE synced_at IS NOT NULL AND synced_at < ?
+  `,
+
+  UPSERT_SYNC_RUNTIME_STATE: `
+    INSERT INTO ${SYNC_RUNTIME_STATE_TABLE} (key, value_text, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_text = excluded.value_text,
+      updated_at = excluded.updated_at
+  `,
+
+  SELECT_SYNC_RUNTIME_STATE: `
+    SELECT value_text
+    FROM ${SYNC_RUNTIME_STATE_TABLE}
+    WHERE key = ?
+    LIMIT 1
+  `,
+
+  DELETE_SYNC_RUNTIME_STATE: `
+    DELETE FROM ${SYNC_RUNTIME_STATE_TABLE}
+    WHERE key = ?
   `,
 };

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
 
@@ -9,8 +8,7 @@ import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
-import { SyncManager } from '@/shared/storage/SyncManager';
+import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 
 type SyncCloudState = 'ok' | 'pending' | 'error';
 
@@ -115,7 +113,7 @@ export default function HomeScreen() {
     [isDark]
   );
 
-  const store = useMemo(() => new SqlitePayloadStore(), []);
+  const store = useMemo(() => getSharedPayloadStore(), []);
 
   const [userName, setUserName] = useState<string | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
@@ -245,21 +243,11 @@ export default function HomeScreen() {
   }, [refreshHome]);
 
   const handleSyncNow = useCallback(async () => {
-    const endpoint =
-      (Constants.expoConfig?.extra as { syncEndpoint?: string } | undefined)?.syncEndpoint ??
-      process.env.EXPO_PUBLIC_SYNC_ENDPOINT;
-
-    if (!endpoint) {
-      setSyncState('error');
-      Alert.alert(t('home.sync.notConfiguredTitle'), t('home.sync.notConfiguredMessage'));
-      return;
-    }
-
     setSyncing(true);
     setSyncState('pending');
 
     try {
-      const manager = new SyncManager({ endpoint, store, batchSize: 120 });
+      const manager = getSharedSyncManager();
       const ok = await manager.flushOnce();
       await refreshHome();
       setSyncState(ok ? 'ok' : 'error');

@@ -16,4 +16,12 @@ export const BORACLE_CORE_PAYLOAD_FIELDS = [
   'timestamp',
 ] as const;
 
-export const BORACLE_COMMON_STUB_KEYS = ['note', 'byte_length', 'raw_hex'] as const;
+export const BORACLE_COMMON_STUB_KEYS = [
+  'note',
+  'byte_length',
+  'raw_hex',
+  'service_uuid',
+  'characteristic_uuid',
+  'sensor_type',
+  'vendor_metric_key',
+] as const;

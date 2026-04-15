@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
-import Constants from 'expo-constants';
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
-import { SyncManager } from '@/shared/storage/SyncManager';
+import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
@@ -98,7 +96,7 @@ export default function ProfileScreen() {
     }),
     [isDark]
   );
-  const store = useMemo(() => new SqlitePayloadStore(), []);
+  const store = useMemo(() => getSharedPayloadStore(), []);
   const [userProfile, setUserProfile] = useState<{
     fullName: string;
     email: string;
@@ -111,6 +109,7 @@ export default function ProfileScreen() {
     devicesSeen: 0,
     payloadsToday: 0,
     unsynced: 0,
+    quarantined: 0,
     latestPayloadAt: null as number | null,
     totalPayloads: 0,
   });
@@ -155,15 +154,16 @@ export default function ProfileScreen() {
     const start = startOfTodayMs();
     const end = Date.now() + 1;
 
-    const [devicesSeen, payloadsToday, unsynced, latestPayloadAt, totalPayloads] = await Promise.all([
+    const [devicesSeen, payloadsToday, unsynced, quarantined, latestPayloadAt, totalPayloads] = await Promise.all([
       store.distinctDeviceCount(),
       store.countByTimestampRange(start, end),
       store.unsyncedCount(),
+      store.quarantinedCount(),
       store.latestPayloadTimestamp(),
       store.totalPayloadCount(),
     ]);
 
-    setStats({ devicesSeen, payloadsToday, unsynced, latestPayloadAt, totalPayloads });
+    setStats({ devicesSeen, payloadsToday, unsynced, quarantined, latestPayloadAt, totalPayloads });
   }, [store]);
 
   useEffect(() => {
@@ -244,24 +244,11 @@ export default function ProfileScreen() {
   }, [language, t]);
 
   const handleSyncNow = useCallback(async () => {
-    const endpoint =
-      (Constants.expoConfig?.extra as { syncEndpoint?: string } | undefined)?.syncEndpoint ??
-      process.env.EXPO_PUBLIC_SYNC_ENDPOINT;
-
-    if (!endpoint) {
-      setSyncStatus(tr(language, 'Endpoint đồng bộ chưa được cấu hình', 'Sync endpoint is not configured'));
-      Alert.alert(
-        t('home.sync.notConfiguredTitle'),
-        t('home.sync.notConfiguredMessage')
-      );
-      return;
-    }
-
     setSyncing(true);
     setSyncStatus(t('profile.syncing'));
 
     try {
-      const manager = new SyncManager({ endpoint, store, batchSize: 100 });
+      const manager = getSharedSyncManager();
       const ok = await manager.flushOnce();
       await refreshStats();
       setLastSyncAt(Date.now());
@@ -300,6 +287,9 @@ export default function ProfileScreen() {
         <View style={[styles.syncRow, { borderTopColor: ui.divider }]}>
           <MaterialIcons name="cloud-sync" size={16} color="#0a7ea4" />
           <Text style={[styles.syncText, { color: ui.textSecondary }]}>{tr(language, 'Đang chờ đồng bộ', 'Pending sync')}: {isLoading ? '...' : formatCount(stats.unsynced, language)} {tr(language, 'payload', 'payloads')}</Text>
+        </View>
+        <View style={styles.syncRowSecondary}>
+          <Text style={[styles.syncMeta, { color: ui.textMuted }]}>{tr(language, 'Đã cách ly', 'Quarantined')}: {isLoading ? '...' : formatCount(stats.quarantined, language)} {tr(language, 'payload', 'payloads')}</Text>
         </View>
         <View style={styles.syncRowSecondary}>
           <Text style={[styles.syncMeta, { color: ui.textMuted }]}>{tr(language, 'Lần đồng bộ cuối', 'Last sync')}: {lastSyncAt ? formatAgo(lastSyncAt, language) : '-'}</Text>

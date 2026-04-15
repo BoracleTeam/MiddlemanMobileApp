@@ -1,11 +1,22 @@
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+import { apiCall } from '@/services/apiClient';
+import { mapBleBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/bleIngestMapper';
 
 type SyncManagerOptions = {
   endpoint: string;
   store: SqlitePayloadStore;
   batchSize?: number;
   intervalMs?: number;
-  fetcher?: typeof fetch;
+};
+
+type IngestErrorItem = {
+  observationId?: string;
+};
+
+type IngestResponse = {
+  status?: string;
+  acceptedCount?: number;
+  errors?: IngestErrorItem[];
 };
 
 /**
@@ -16,18 +27,17 @@ type SyncManagerOptions = {
  */
 export class SyncManager {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private inFlightFlush: Promise<boolean> | null = null;
   private readonly endpoint: string;
   private readonly store: SqlitePayloadStore;
   private readonly batchSize: number;
   private readonly intervalMs: number;
-  private readonly fetcher: typeof fetch;
 
   constructor(options: SyncManagerOptions) {
-    this.endpoint = options.endpoint;
+    this.endpoint = options.endpoint || '/processing/ingest/v1';
     this.store = options.store;
     this.batchSize = options.batchSize ?? 100;
     this.intervalMs = options.intervalMs ?? 60000; // 60s default for backend sync
-    this.fetcher = options.fetcher ?? fetch;
   }
 
   start() {
@@ -45,26 +55,81 @@ export class SyncManager {
 
   /**
    * Drain unsynced payloads from SQLite, POST to backend.
-   * If HTTP 200, hard-delete from SQLite and return true.
-   * If fail, leave in DB and return false (retry next cycle).
+   * ACCEPTED: hard-delete the full batch.
+   * PARTIAL: delete accepted observations only if response includes rejected observation ids.
+   * Failures: keep remaining rows in DB for retry.
    */
   async flushOnce(): Promise<boolean> {
+    if (this.inFlightFlush) {
+      return this.inFlightFlush;
+    }
+
+    this.inFlightFlush = this.flushInternal();
+    try {
+      return await this.inFlightFlush;
+    } finally {
+      this.inFlightFlush = null;
+    }
+  }
+
+  private async flushInternal(): Promise<boolean> {
     const batch = await this.store.drainForSync(this.batchSize);
     if (batch.length === 0) return true;
 
     const dbIds = batch.map((it) => it.db_id);
-    const itemsForBackend = batch.map(({ db_id, ...rest }) => rest);
 
     try {
-      const res = await this.fetcher(this.endpoint, {
+      const mapped = await mapBleBatchToUnifiedIngestPayloadV1(batch);
+      const response = await apiCall<IngestResponse>(this.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: itemsForBackend }),
+        headers: {
+          'X-Idempotency-Key': mapped.envelope.idempotencyKey,
+        },
+        body: JSON.stringify(mapped.envelope),
       });
-      if (!res.ok) throw new Error(`sync-failed: ${res.status}`);
-      // HTTP 200: hard delete from SQLite
-      await this.store.markSyncedAndDelete(dbIds);
-      return true;
+
+      if (response.status === 'ACCEPTED') {
+        await this.store.markSyncedAndDelete(dbIds);
+        return true;
+      }
+
+      if (response.status === 'PARTIAL') {
+        const rejectedObservationIds = new Set(
+          (response.errors ?? [])
+            .map((error) => error.observationId)
+            .filter((observationId): observationId is string => typeof observationId === 'string' && observationId.length > 0)
+        );
+
+        if (rejectedObservationIds.size === 0) {
+          if (response.acceptedCount === dbIds.length) {
+            await this.store.markSyncedAndDelete(dbIds);
+            return true;
+          }
+
+          console.warn('[SyncManager] PARTIAL without rejected observation ids. Keeping batch for safe retry.');
+          return false;
+        }
+
+        const acceptedDbIds = mapped.envelope.observations
+          .map((observation) => ({
+            observationId: observation.observationId,
+            dbId: mapped.observationDbIdByObservationId[observation.observationId],
+          }))
+          .filter(
+            (entry): entry is { observationId: string; dbId: number } =>
+              typeof entry.dbId === 'number' && !rejectedObservationIds.has(entry.observationId)
+          )
+          .map((entry) => entry.dbId);
+
+        const dedupedAcceptedDbIds = Array.from(new Set(acceptedDbIds));
+        if (dedupedAcceptedDbIds.length > 0) {
+          await this.store.markSyncedAndDelete(dedupedAcceptedDbIds);
+        }
+
+        return dedupedAcceptedDbIds.length > 0;
+      }
+
+      return false;
     } catch (e) {
       console.error('[SyncManager] flushOnce failed:', e);
       // Leave in SQLite for retry

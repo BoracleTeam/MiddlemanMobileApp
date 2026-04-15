@@ -20,7 +20,6 @@ export class UniversalGattAdapter {
     onLog?: (line: string) => void
   ) {
     const services = await device.services();
-    const ctx: DecoderContext = { deviceId: device.id, deviceName: device.name ?? device.localName ?? null };
 
     for (const svc of services) {
       const rule = GattRegistryByService.get(normalizeUuid(svc.uuid));
@@ -30,6 +29,14 @@ export class UniversalGattAdapter {
       for (const charRule of rule.characteristics) {
         const c = byUUID.get(normalizeUuid(charRule.characteristicUUID));
         if (!c) continue;
+        const ctx: DecoderContext = {
+          deviceId: device.id,
+          deviceName: device.name ?? device.localName ?? null,
+          serviceUuid: svc.uuid,
+          characteristicUuid: c.uuid,
+          sensorType: c.uuid,
+          vendorMetricKey: charRule.characteristicUUID,
+        };
         if (charRule.mode === 'read') {
           await this.safeReadAndDecode(device, svc.uuid, c, ctx, onPayload, onLog);
         } else {

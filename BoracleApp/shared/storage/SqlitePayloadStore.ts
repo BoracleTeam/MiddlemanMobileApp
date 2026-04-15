@@ -2,6 +2,28 @@ import { validateAndNormalizeBoraclePayload, type BoraclePayload } from '@/domai
 import { DatabaseMigration } from './DatabaseMigration';
 import { QUERIES } from './DatabaseSchema';
 
+const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
+const STORAGE_PRESSURE_STATE_KEY = 'sync_storage_pressure_v1';
+const DEFAULT_DB_MAX_SIZE_MB = 64;
+const STORAGE_PRESSURE_REASON = 'STORAGE_PRESSURE_CAP_MB';
+const STORAGE_PRESSURE_BATCH_SIZE = 250;
+
+export type SyncBackoffState = {
+  consecutiveFailures: number;
+  nextAllowedSyncAt: number;
+};
+
+export type StoragePressureState = {
+  capBytes: number;
+  dbBytesBefore: number;
+  dbBytesAfter: number;
+  action: 'drop_oldest' | 'quarantine_oldest';
+  affectedCount: number;
+  unsyncedBefore: number;
+  unsyncedAfter: number;
+  lastAppliedAt: number;
+};
+
 /**
  * SQLite-backed persistent storage for Boracle payloads.
  * Batch inserts from RAM buffer every 10s or 50 items.
@@ -77,10 +99,24 @@ export class SqlitePayloadStore {
         }
         return inserted;
       });
-      return result ?? 0;
+
+      const insertedCount = result ?? 0;
+      if (insertedCount > 0) {
+        // Guardrail: after every successful insert burst, enforce a physical DB-size cap.
+        // This prevents long offline sessions from growing SQLite without bound.
+        const capBytes = this.getDbMaxSizeBytes();
+        const policy = this.getStoragePressurePolicy();
+        const pressure = await this.enforceDatabaseSizeCap({ capBytes, policy });
+        if (pressure && pressure.affectedCount > 0) {
+          console.warn('[SqlitePayloadStore] storage pressure policy applied', pressure);
+          await this.saveStoragePressureState(pressure);
+        }
+      }
+
+      return insertedCount;
     } catch (e) {
       console.error('[SqlitePayloadStore] batchInsert failed:', e);
-      return 0;
+      throw e;
     }
   }
 
@@ -100,6 +136,7 @@ export class SqlitePayloadStore {
         payload_json: string;
         unit: string | null;
         timestamp: number;
+        retry_count: number;
       }>([limit]);
       const rows = Array.isArray(result) ? result : Array.from(result);
       return rows.map((row: any) => ({
@@ -132,6 +169,79 @@ export class SqlitePayloadStore {
     }
   }
 
+  async markRejectedAndMaybeQuarantine(
+    dbIds: number[],
+    options: {
+      errorCode?: string;
+      errorMessage?: string;
+      quarantineReason: string;
+      maxRetryCount: number;
+    }
+  ): Promise<{ retriedCount: number; quarantinedCount: number }> {
+    if (dbIds.length === 0) {
+      return { retriedCount: 0, quarantinedCount: 0 };
+    }
+
+    try {
+      const db = this.getDatabase();
+      const now = Date.now();
+      let retriedCount = 0;
+      let quarantinedCount = 0;
+
+      db.withTransactionSync(() => {
+        const incrementStmt = db.prepareSync(`
+          UPDATE payloads
+          SET retry_count = COALESCE(retry_count, 0) + 1,
+              last_error_code = ?,
+              last_error_message = ?
+          WHERE id = ?
+            AND synced_at IS NULL
+            AND deleted_at IS NULL
+            AND quarantined_at IS NULL
+        `);
+
+        const quarantineStmt = db.prepareSync(`
+          UPDATE payloads
+          SET quarantined_at = ?,
+              quarantine_reason = ?
+          WHERE id = ?
+            AND synced_at IS NULL
+            AND deleted_at IS NULL
+            AND quarantined_at IS NULL
+            AND COALESCE(retry_count, 0) >= ?
+        `);
+
+        for (const dbId of dbIds) {
+          const incrementResult = incrementStmt.executeSync([
+            options.errorCode ?? null,
+            options.errorMessage ?? null,
+            dbId,
+          ]);
+          const changedByRetry = Number((incrementResult as any)?.changes ?? 0);
+          if (changedByRetry > 0) {
+            retriedCount += 1;
+          }
+
+          const quarantineResult = quarantineStmt.executeSync([
+            now,
+            options.quarantineReason,
+            dbId,
+            Math.max(1, options.maxRetryCount),
+          ]);
+          const changedByQuarantine = Number((quarantineResult as any)?.changes ?? 0);
+          if (changedByQuarantine > 0) {
+            quarantinedCount += 1;
+          }
+        }
+      });
+
+      return { retriedCount, quarantinedCount };
+    } catch (e) {
+      console.error('[SqlitePayloadStore] markRejectedAndMaybeQuarantine failed:', e);
+      return { retriedCount: 0, quarantinedCount: 0 };
+    }
+  }
+
   /**
    * Count unsynced payloads.
    */
@@ -142,6 +252,173 @@ export class SqlitePayloadStore {
       const result = stmt.executeSync<{ cnt: number }>();
       const rows = Array.isArray(result) ? result : Array.from(result);
       return rows[0]?.cnt ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async quarantinedCount(): Promise<number> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.COUNT_QUARANTINED);
+      const result = stmt.executeSync<{ cnt: number }>();
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows[0]?.cnt ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async loadSyncBackoffState(): Promise<SyncBackoffState | null> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.SELECT_SYNC_RUNTIME_STATE);
+      const result = stmt.executeSync<{ value_text: string }>([SYNC_BACKOFF_STATE_KEY]);
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      const raw = rows[0]?.value_text;
+      if (!raw) return null;
+
+      const parsed = JSON.parse(raw) as Partial<SyncBackoffState>;
+      const consecutiveFailures = Number(parsed.consecutiveFailures);
+      const nextAllowedSyncAt = Number(parsed.nextAllowedSyncAt);
+
+      if (!Number.isFinite(consecutiveFailures) || !Number.isFinite(nextAllowedSyncAt)) {
+        return null;
+      }
+
+      return {
+        consecutiveFailures: Math.max(0, Math.floor(consecutiveFailures)),
+        nextAllowedSyncAt: Math.max(0, Math.floor(nextAllowedSyncAt)),
+      };
+    } catch (e) {
+      console.error('[SqlitePayloadStore] loadSyncBackoffState failed:', e);
+      return null;
+    }
+  }
+
+  async loadStoragePressureState(): Promise<StoragePressureState | null> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.SELECT_SYNC_RUNTIME_STATE);
+      const result = stmt.executeSync<{ value_text: string }>([STORAGE_PRESSURE_STATE_KEY]);
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      const raw = rows[0]?.value_text;
+      if (!raw) return null;
+
+      const parsed = JSON.parse(raw) as Partial<StoragePressureState>;
+      const capBytes = Number(parsed.capBytes);
+      const dbBytesBefore = Number(parsed.dbBytesBefore);
+      const dbBytesAfter = Number(parsed.dbBytesAfter);
+      const action = parsed.action;
+      const affectedCount = Number(parsed.affectedCount);
+      const unsyncedBefore = Number(parsed.unsyncedBefore);
+      const unsyncedAfter = Number(parsed.unsyncedAfter);
+      const lastAppliedAt = Number(parsed.lastAppliedAt);
+
+      if (
+        !Number.isFinite(capBytes) ||
+        !Number.isFinite(dbBytesBefore) ||
+        !Number.isFinite(dbBytesAfter) ||
+        (action !== 'drop_oldest' && action !== 'quarantine_oldest') ||
+        !Number.isFinite(affectedCount) ||
+        !Number.isFinite(unsyncedBefore) ||
+        !Number.isFinite(unsyncedAfter) ||
+        !Number.isFinite(lastAppliedAt)
+      ) {
+        return null;
+      }
+
+      return {
+        capBytes: Math.max(1, Math.floor(capBytes)),
+        dbBytesBefore: Math.max(0, Math.floor(dbBytesBefore)),
+        dbBytesAfter: Math.max(0, Math.floor(dbBytesAfter)),
+        action,
+        affectedCount: Math.max(0, Math.floor(affectedCount)),
+        unsyncedBefore: Math.max(0, Math.floor(unsyncedBefore)),
+        unsyncedAfter: Math.max(0, Math.floor(unsyncedAfter)),
+        lastAppliedAt: Math.max(0, Math.floor(lastAppliedAt)),
+      };
+    } catch (e) {
+      console.error('[SqlitePayloadStore] loadStoragePressureState failed:', e);
+      return null;
+    }
+  }
+
+  async saveSyncBackoffState(state: SyncBackoffState): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.UPSERT_SYNC_RUNTIME_STATE);
+      stmt.executeSync([
+        SYNC_BACKOFF_STATE_KEY,
+        JSON.stringify({
+          consecutiveFailures: Math.max(0, Math.floor(state.consecutiveFailures)),
+          nextAllowedSyncAt: Math.max(0, Math.floor(state.nextAllowedSyncAt)),
+        }),
+        Date.now(),
+      ]);
+    } catch (e) {
+      console.error('[SqlitePayloadStore] saveSyncBackoffState failed:', e);
+    }
+  }
+
+  async clearSyncBackoffState(): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.DELETE_SYNC_RUNTIME_STATE);
+      stmt.executeSync([SYNC_BACKOFF_STATE_KEY]);
+    } catch (e) {
+      console.error('[SqlitePayloadStore] clearSyncBackoffState failed:', e);
+    }
+  }
+
+  async clearStoragePressureState(): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.DELETE_SYNC_RUNTIME_STATE);
+      stmt.executeSync([STORAGE_PRESSURE_STATE_KEY]);
+    } catch (e) {
+      console.error('[SqlitePayloadStore] clearStoragePressureState failed:', e);
+    }
+  }
+
+  getDbMaxSizeBytes(): number {
+    const raw = process.env.EXPO_PUBLIC_SYNC_DB_MAX_SIZE_MB;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return DEFAULT_DB_MAX_SIZE_MB * 1024 * 1024;
+    }
+    return Math.max(8, Math.floor(parsed)) * 1024 * 1024;
+  }
+
+  getStoragePressurePolicy(): 'drop_oldest' | 'quarantine_oldest' {
+    // Default to drop_oldest because it is the strongest protection for disk pressure.
+    // quarantine_oldest keeps records for audit, but may reduce DB size more slowly.
+    const policy = String(process.env.EXPO_PUBLIC_SYNC_STORAGE_PRESSURE_POLICY ?? 'drop_oldest')
+      .trim()
+      .toLowerCase();
+
+    if (policy === 'quarantine_oldest') {
+      return 'quarantine_oldest';
+    }
+
+    return 'drop_oldest';
+  }
+
+  async getDatabaseSizeBytes(): Promise<number> {
+    try {
+      const db = this.getDatabase();
+      const pageCountStmt = db.prepareSync('PRAGMA page_count;');
+      const pageSizeStmt = db.prepareSync('PRAGMA page_size;');
+      const pageCountResult = pageCountStmt.executeSync<{ page_count: number }>();
+      const pageSizeResult = pageSizeStmt.executeSync<{ page_size: number }>();
+      const pageCountRows = Array.isArray(pageCountResult) ? pageCountResult : Array.from(pageCountResult);
+      const pageSizeRows = Array.isArray(pageSizeResult) ? pageSizeResult : Array.from(pageSizeResult);
+      const pageCount = Number(pageCountRows[0]?.page_count ?? 0);
+      const pageSize = Number(pageSizeRows[0]?.page_size ?? 0);
+      if (!Number.isFinite(pageCount) || !Number.isFinite(pageSize) || pageCount <= 0 || pageSize <= 0) {
+        return 0;
+      }
+      return Math.floor(pageCount * pageSize);
     } catch {
       return 0;
     }
@@ -365,6 +642,138 @@ export class SqlitePayloadStore {
       stmt.executeSync([cutoffTime]);
     } catch (e) {
       console.error('[SqlitePayloadStore] cleanupOldSynced failed:', e);
+    }
+  }
+
+  private async enforceDatabaseSizeCap(options: {
+    capBytes: number;
+    policy: 'drop_oldest' | 'quarantine_oldest';
+  }): Promise<StoragePressureState | null> {
+    try {
+      const db = this.getDatabase();
+
+      const countStmt = db.prepareSync(QUERIES.COUNT_UNSYNCED);
+      const countBeforeResult = countStmt.executeSync<{ cnt: number }>();
+      const countBeforeRows = Array.isArray(countBeforeResult) ? countBeforeResult : Array.from(countBeforeResult);
+      const unsyncedBefore = Number(countBeforeRows[0]?.cnt ?? 0);
+
+      const dbBytesBefore = await this.getDatabaseSizeBytes();
+      if (dbBytesBefore <= options.capBytes) {
+        return null;
+      }
+
+      // Apply policy in small chunks so we avoid long DB locks and keep UI responsive.
+      // Each loop takes the oldest unsynced rows and either deletes or quarantines them
+      // until the DB drops below the configured MB cap.
+      let affectedCount = 0;
+      let dbBytesAfter = dbBytesBefore;
+
+      while (dbBytesAfter > options.capBytes) {
+        const oldestIds = this.selectOldestUnsyncedIds(STORAGE_PRESSURE_BATCH_SIZE);
+        if (oldestIds.length === 0) {
+          break;
+        }
+
+        if (options.policy === 'quarantine_oldest') {
+          // Quarantine path: preserve records for investigation, remove them from normal sync queue.
+          affectedCount += this.quarantineByIds(oldestIds, STORAGE_PRESSURE_REASON);
+        } else {
+          // drop_oldest path: strongest pressure relief, physically removes oldest unsynced rows.
+          const deleteStmt = db.prepareSync(QUERIES.DELETE_BY_IDS(oldestIds));
+          const deleteResult = deleteStmt.executeSync(oldestIds);
+          affectedCount += Number((deleteResult as any)?.changes ?? 0);
+        }
+
+        dbBytesAfter = await this.getDatabaseSizeBytes();
+      }
+
+      const countAfterResult = countStmt.executeSync<{ cnt: number }>();
+      const countAfterRows = Array.isArray(countAfterResult) ? countAfterResult : Array.from(countAfterResult);
+      const unsyncedAfter = Number(countAfterRows[0]?.cnt ?? 0);
+
+      return {
+        capBytes: options.capBytes,
+        dbBytesBefore: Math.max(0, dbBytesBefore),
+        dbBytesAfter: Math.max(0, dbBytesAfter),
+        action: options.policy,
+        affectedCount: Math.max(0, affectedCount),
+        unsyncedBefore: Math.max(0, unsyncedBefore),
+        unsyncedAfter: Math.max(0, unsyncedAfter),
+        lastAppliedAt: Date.now(),
+      };
+    } catch (e) {
+      console.error('[SqlitePayloadStore] enforceDatabaseSizeCap failed:', e);
+      return null;
+    }
+  }
+
+  private selectOldestUnsyncedIds(limit: number): number[] {
+    // Oldest-first is deliberate: keep freshest data for next successful sync window.
+    const db = this.getDatabase();
+    const stmt = db.prepareSync(`
+      SELECT id
+      FROM payloads
+      WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      ORDER BY timestamp ASC
+      LIMIT ?
+    `);
+    const result = stmt.executeSync<{ id: number }>([limit]);
+    const rows = Array.isArray(result) ? result : Array.from(result);
+    return rows
+      .map((row) => Number(row.id))
+      .filter((id) => Number.isFinite(id) && id > 0)
+      .map((id) => Math.floor(id));
+  }
+
+  private quarantineByIds(ids: number[], reason: string): number {
+    if (ids.length === 0) {
+      return 0;
+    }
+
+    const db = this.getDatabase();
+    const now = Date.now();
+    const stmt = db.prepareSync(`
+      UPDATE payloads
+      SET quarantined_at = ?,
+          quarantine_reason = ?,
+          last_error_code = ?,
+          last_error_message = ?
+      WHERE id IN (${ids.map(() => '?').join(',')})
+        AND synced_at IS NULL
+        AND deleted_at IS NULL
+        AND quarantined_at IS NULL
+    `);
+
+    const result = stmt.executeSync([
+      now,
+      reason,
+      'STORAGE_PRESSURE',
+      'Moved to quarantine due to DB max-size cap policy',
+      ...ids,
+    ]);
+    return Number((result as any)?.changes ?? 0);
+  }
+
+  private async saveStoragePressureState(state: StoragePressureState): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(QUERIES.UPSERT_SYNC_RUNTIME_STATE);
+      stmt.executeSync([
+        STORAGE_PRESSURE_STATE_KEY,
+        JSON.stringify({
+          capBytes: Math.max(1, Math.floor(state.capBytes)),
+          dbBytesBefore: Math.max(0, Math.floor(state.dbBytesBefore)),
+          dbBytesAfter: Math.max(0, Math.floor(state.dbBytesAfter)),
+          action: state.action,
+          affectedCount: Math.max(0, Math.floor(state.affectedCount)),
+          unsyncedBefore: Math.max(0, Math.floor(state.unsyncedBefore)),
+          unsyncedAfter: Math.max(0, Math.floor(state.unsyncedAfter)),
+          lastAppliedAt: Math.max(0, Math.floor(state.lastAppliedAt)),
+        }),
+        Date.now(),
+      ]);
+    } catch (e) {
+      console.error('[SqlitePayloadStore] saveStoragePressureState failed:', e);
     }
   }
 }

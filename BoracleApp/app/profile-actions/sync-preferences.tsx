@@ -1,12 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import Constants from 'expo-constants';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
-import { SyncManager } from '@/shared/storage/SyncManager';
+import { getSharedPayloadStore, getSharedSyncEndpoint, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 
 function formatAgo(ts: number | null) {
   if (!ts) return '-';
@@ -17,6 +15,20 @@ function formatAgo(ts: number | null) {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
+}
+
+function formatDuration(ms: number) {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}m ${seconds}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function formatMb(bytes: number) {
+  return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function SyncPreferencesScreen() {
@@ -35,36 +47,72 @@ export default function SyncPreferencesScreen() {
     [isDark]
   );
 
-  const store = useMemo(() => new SqlitePayloadStore(), []);
+  const store = useMemo(() => getSharedPayloadStore(), []);
   const [pending, setPending] = useState(0);
+  const [quarantined, setQuarantined] = useState(0);
+  const [dbSizeBytes, setDbSizeBytes] = useState(0);
+  const [dbCapBytes, setDbCapBytes] = useState(0);
+  const [lastPolicyAppliedAt, setLastPolicyAppliedAt] = useState<number | null>(null);
+  const [lastPolicyAction, setLastPolicyAction] = useState<'drop_oldest' | 'quarantine_oldest' | null>(null);
+  const [lastPolicyAffected, setLastPolicyAffected] = useState(0);
+  const [backoffUntil, setBackoffUntil] = useState<number>(0);
+  const [clockMs, setClockMs] = useState<number>(Date.now());
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [status, setStatus] = useState('Not synced yet');
 
-  const endpoint =
-    (Constants.expoConfig?.extra as { syncEndpoint?: string } | undefined)?.syncEndpoint ??
-    process.env.EXPO_PUBLIC_SYNC_ENDPOINT ??
-    '';
+  const endpoint = getSharedSyncEndpoint();
 
   const refresh = useCallback(async () => {
     await store.init();
-    setPending(await store.unsyncedCount());
+    const [pendingCount, quarantinedCount, backoffState, pressureState] = await Promise.all([
+      store.unsyncedCount(),
+      store.quarantinedCount(),
+      store.loadSyncBackoffState(),
+      store.loadStoragePressureState(),
+    ]);
+    setPending(pendingCount);
+    setQuarantined(quarantinedCount);
+    setBackoffUntil(backoffState?.nextAllowedSyncAt ?? 0);
+    setDbCapBytes(store.getDbMaxSizeBytes());
+    setDbSizeBytes(await store.getDatabaseSizeBytes());
+    setLastPolicyAppliedAt(pressureState?.lastAppliedAt ?? null);
+    setLastPolicyAction(pressureState?.action ?? null);
+    setLastPolicyAffected(pressureState?.affectedCount ?? 0);
   }, [store]);
 
   useEffect(() => {
     refresh().catch(() => {});
+
+    const refreshTimer = setInterval(() => {
+      void refresh();
+    }, 5000);
+
+    return () => {
+      clearInterval(refreshTimer);
+    };
   }, [refresh]);
 
-  const handleSyncNow = useCallback(async () => {
-    if (!endpoint) {
-      Alert.alert('Sync not configured', 'Set EXPO_PUBLIC_SYNC_ENDPOINT or expo.extra.syncEndpoint first.');
-      return;
-    }
+  useEffect(() => {
+    const clockTimer = setInterval(() => {
+      setClockMs(Date.now());
+    }, 1000);
 
+    return () => {
+      clearInterval(clockTimer);
+    };
+  }, []);
+
+  const backoffRemainingMs = Math.max(0, backoffUntil - clockMs);
+  const backoffActive = backoffRemainingMs > 0;
+  const pressurePercent = dbCapBytes > 0 ? Math.min(100, Math.round((dbSizeBytes / dbCapBytes) * 100)) : 0;
+  const pressureHigh = dbCapBytes > 0 && dbSizeBytes >= Math.floor(dbCapBytes * 0.85);
+
+  const handleSyncNow = useCallback(async () => {
     setSyncing(true);
     setStatus('Syncing...');
     try {
-      const manager = new SyncManager({ endpoint, store, batchSize: 100 });
+      const manager = getSharedSyncManager();
       const ok = await manager.flushOnce();
       await refresh();
       setLastSyncAt(Date.now());
@@ -74,13 +122,25 @@ export default function SyncPreferencesScreen() {
     } finally {
       setSyncing(false);
     }
-  }, [endpoint, refresh, store]);
+  }, [refresh]);
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: ui.pageBackground }} contentContainerStyle={styles.content}>
       <View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
         <Text style={[styles.title, { color: ui.textPrimary }]}>Sync preferences</Text>
         <Text style={[styles.meta, { color: ui.textSecondary }]}>Pending payloads: {pending.toLocaleString('en-US')}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>Quarantined payloads: {quarantined.toLocaleString('en-US')}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>Backoff: {backoffActive ? 'Active' : 'Idle'}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>Retry in: {backoffActive ? formatDuration(backoffRemainingMs) : '-'}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>DB size: {formatMb(dbSizeBytes)}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>DB cap: {dbCapBytes > 0 ? formatMb(dbCapBytes) : '-'}</Text>
+        <Text style={[styles.meta, { color: ui.textSecondary }]}>Storage pressure: {pressurePercent}%</Text>
+        {pressureHigh ? (
+          <Text style={[styles.warning, { color: '#dc2626' }]}>Warning: SQLite DB is near configured size cap.</Text>
+        ) : null}
+        {lastPolicyAppliedAt ? (
+          <Text style={[styles.warning, { color: '#b45309' }]}>Last policy event: {lastPolicyAction ?? 'unknown'} ({lastPolicyAffected.toLocaleString('en-US')} rows), {formatAgo(lastPolicyAppliedAt)}.</Text>
+        ) : null}
         <Text style={[styles.meta, { color: ui.textSecondary }]}>Last sync: {lastSyncAt ? formatAgo(lastSyncAt) : '-'}</Text>
         <Text style={[styles.meta, { color: ui.textSecondary }]}>Status: {status}</Text>
         <Text style={[styles.metaSmall, { color: ui.textMuted }]}>Endpoint: {endpoint || '(not configured)'}</Text>
@@ -118,6 +178,11 @@ const styles = StyleSheet.create({
   metaSmall: {
     marginTop: 4,
     fontSize: 12,
+  },
+  warning: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '600',
   },
   syncButton: {
     marginTop: 10,

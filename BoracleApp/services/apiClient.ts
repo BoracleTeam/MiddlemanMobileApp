@@ -50,7 +50,7 @@ export async function apiCall<T = any>(
 ): Promise<T> {
   const { skipAuth = false, ...fetchOptions } = options;
 
-  const url = `${getApiBaseUrl()}${endpoint}`;
+  const url = /^https?:\/\//i.test(endpoint) ? endpoint : `${getApiBaseUrl()}${endpoint}`;
   const headers = new Headers(fetchOptions.headers || {});
 
   // Thêm access token nếu không skip

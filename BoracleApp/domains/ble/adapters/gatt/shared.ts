@@ -238,9 +238,20 @@ export type BoraclePayload = {
     | 'rpm'
     | 'kcal';
   timestamp: number;
+  serviceUuid?: string;
+  characteristicUuid?: string;
+  sensorType?: string;
+  vendorMetricKey?: string;
 };
 
-export type DecoderContext = { deviceId: string; deviceName: string | null };
+export type DecoderContext = {
+  deviceId: string;
+  deviceName: string | null;
+  serviceUuid?: string;
+  characteristicUuid?: string;
+  sensorType?: string;
+  vendorMetricKey?: string;
+};
 
 export type CharacteristicRule = {
   characteristicUUID: string;
@@ -293,13 +304,25 @@ export function makePayload(
   value: number | string,
   secondaryValues: Record<string, unknown> = {}
 ): BoraclePayload {
+  const metadataSecondaryValues = {
+    ...secondaryValues,
+    ...(ctx.serviceUuid ? { service_uuid: ctx.serviceUuid } : {}),
+    ...(ctx.characteristicUuid ? { characteristic_uuid: ctx.characteristicUuid } : {}),
+    ...(ctx.sensorType ? { sensor_type: ctx.sensorType } : {}),
+    ...(ctx.vendorMetricKey ? { vendor_metric_key: ctx.vendorMetricKey } : {}),
+  };
+
   return {
     device_id: ctx.deviceId,
     device_name: ctx.deviceName ?? 'Unknown',
     metric_type: metricType,
-    payload: { value, secondary_values: sanitizeSecondaryValues(secondaryValues) },
+    payload: { value, secondary_values: sanitizeSecondaryValues(metadataSecondaryValues) },
     unit,
     timestamp: Date.now(),
+    serviceUuid: ctx.serviceUuid,
+    characteristicUuid: ctx.characteristicUuid,
+    sensorType: ctx.sensorType,
+    vendorMetricKey: ctx.vendorMetricKey ?? metricType,
   };
 }
 

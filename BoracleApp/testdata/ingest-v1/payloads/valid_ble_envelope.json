@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "envelopeId": "3f8b3f8a-2a7e-4f72-8b1a-6fc1b0db8b91",
+  "idempotencyKey": "e2e-valid-ble-envelope-001",
+  "source": "BLE",
+  "sourceVersion": "ble-adapter-e2e-1.0.0",
+  "userId": "42",
+  "device": {
+    "deviceId": "e2e-phone-001",
+    "deviceType": "ANDROID_PHONE",
+    "osName": "ANDROID",
+    "deviceName": "E2E Device",
+    "manufacturer": "Google",
+    "model": "Pixel",
+    "osVersion": "14"
+  },
+  "syncContext": {
+    "appVersion": "1.0.0-e2e",
+    "platform": "ANDROID",
+    "syncMode": "BATCH",
+    "timezone": "Asia/Ho_Chi_Minh",
+    "locale": "vi-VN",
+    "syncedAt": "2026-04-12T10:23:02Z",
+    "networkType": "wifi",
+    "retryCount": 0
+  },
+  "observations": [
+    {
+      "observationId": "74f6f905-3c96-4a35-bf8d-61fbb9ce2ca1",
+      "metricKey": "heart_rate",
+      "valueType": "NUMBER",
+      "value": 92,
+      "unit": "BPM",
+      "capturedAt": "2026-04-12T10:22:58Z",
+      "source": "BLE",
+      "valueSource": "device",
+      "measurementMethod": "DEVICE_SYNC",
+      "dataQuality": "HIGH",
+      "confidenceScore": 0.92,
+      "serviceUuid": "0000180d-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "00002a37-0000-1000-8000-00805f9b34fb",
+      "secondaryValues": {
+        "rr_intervals_ms": [820, 810, 830],
+        "service_uuid": "0000180d-0000-1000-8000-00805f9b34fb",
+        "characteristic_uuid": "00002a37-0000-1000-8000-00805f9b34fb"
+      }
+    }
+  ],
+  "sentAt": "2026-04-12T10:23:02Z"
+}

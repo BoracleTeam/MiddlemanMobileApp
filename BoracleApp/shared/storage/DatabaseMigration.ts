@@ -9,6 +9,7 @@ import {
   DATABASE_VERSION,
   CREATE_PAYLOADS_TABLE,
   CREATE_USER_PROFILES_TABLE,
+  CREATE_SYNC_RUNTIME_STATE_TABLE,
   CREATE_INDEXES,
 } from './DatabaseSchema';
 
@@ -32,6 +33,8 @@ export class DatabaseMigration {
       this.db.execSync(CREATE_PAYLOADS_TABLE);
       // Create user profiles table
       this.db.execSync(CREATE_USER_PROFILES_TABLE);
+      // Create sync runtime state table
+      this.db.execSync(CREATE_SYNC_RUNTIME_STATE_TABLE);
 
       // Backfill new columns for existing installations.
       this.execIgnoreDuplicateColumn(
@@ -45,6 +48,21 @@ export class DatabaseMigration {
       );
       this.execIgnoreDuplicateColumn(
         'ALTER TABLE user_profiles ADD COLUMN password_hash TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE payloads ADD COLUMN quarantined_at INTEGER'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE payloads ADD COLUMN quarantine_reason TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE payloads ADD COLUMN last_error_code TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE payloads ADD COLUMN last_error_message TEXT'
       );
 
       // Create indexes
