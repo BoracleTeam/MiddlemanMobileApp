@@ -368,12 +368,14 @@ export default function BleScreen() {
     connectedDeviceId,
     scanList,
     payloadLog,
+    syncLog,
     bufferSize,
     startScan,
     stopScan,
     connectById,
     disconnect,
     clearPayloadLog,
+    clearSyncLog,
   } = useBleEdgeStream();
 
   const availableMetricTypes = useMemo(
@@ -771,6 +773,30 @@ export default function BleScreen() {
       {payloadLog.length > 0 && (
         <Pressable onPress={clearPayloadLog} style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
           <Text style={styles.btnSecondaryText}>{tr(language, 'Xóa nhật ký Payload', 'Clear payload log')}</Text>
+        </Pressable>
+      )}
+
+      <ThemedText type="subtitle" style={styles.sectionTitle} darkColor={ui.textPrimary}>
+        {tr(language, 'Nhat ky dong bo BLE', 'BLE sync log')} ({syncLog.length})
+      </ThemedText>
+      {syncLog.length === 0 ? (
+        <ThemedText darkColor={ui.textSecondary}>{tr(language, 'Chua co su kien dong bo.', 'No sync events yet.')}</ThemedText>
+      ) : (
+        syncLog.slice(0, 30).map((entry) => (
+          <ThemedView key={entry.id} style={[styles.logRow, { borderColor: ui.divider }]} lightColor={ui.cardBackground} darkColor={ui.cardBackground}>
+            <Text style={[styles.logTime, { color: ui.textSecondary }]}>{formatTime(entry.timestamp, language)}</Text>
+            <Text style={[styles.logMain, { color: ui.textPrimary }]}>{entry.message}</Text>
+            {entry.context ? (
+              <Text selectable numberOfLines={4} style={[styles.logHex, { color: ui.textSecondary }]}>
+                {JSON.stringify(entry.context)}
+              </Text>
+            ) : null}
+          </ThemedView>
+        ))
+      )}
+      {syncLog.length > 0 && (
+        <Pressable onPress={clearSyncLog} style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
+          <Text style={styles.btnSecondaryText}>{tr(language, 'Xoa nhat ky dong bo', 'Clear sync log')}</Text>
         </Pressable>
       )}
 

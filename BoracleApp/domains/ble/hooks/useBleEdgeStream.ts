@@ -7,6 +7,7 @@ import { BleManagerService } from '@/domains/ble/core/BleManagerService';
 import { GattDiscoveryServiceUUIDs } from '@/domains/ble/adapters/GattRegistry';
 import { DataBuffer } from '@/shared/storage/DataBuffer';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
 
 export type DiscoveredDevice = {
   id: string;
@@ -17,11 +18,19 @@ export type DiscoveredDevice = {
   lastSeenMs: number;
 };
 
+export type BleSyncLogEntry = {
+  id: string;
+  timestamp: number;
+  message: string;
+  context?: Record<string, unknown>;
+};
+
 export function useBleEdgeStream() {
   const bleService = useMemo(() => new BleManagerService(), []);
   const buffer = useMemo(() => new DataBuffer(5000), []);
   const store = useMemo(() => new SqlitePayloadStore(), []);
   const adapter = useMemo(() => new UniversalGattAdapter(), []);
+  const syncManager = useMemo(() => getSharedSyncManager(), []);
 
   const [status, setStatus] = useState<'idle' | 'scanning' | 'connecting' | 'listening' | 'error'>('idle');
   const [sqliteState, setSqliteState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -31,6 +40,7 @@ export function useBleEdgeStream() {
   const [connectedDeviceId, setConnectedDeviceId] = useState<string | null>(null);
   const [payloadLog, setPayloadLog] = useState<BoraclePayload[]>([]);
   const [scanList, setScanList] = useState<DiscoveredDevice[]>([]);
+  const [syncLog, setSyncLog] = useState<BleSyncLogEntry[]>([]);
 
   const scanMapRef = useRef<Map<string, DiscoveredDevice>>(new Map());
   const connectedRef = useRef<Device | null>(null);
@@ -44,6 +54,19 @@ export function useBleEdgeStream() {
   const dbBatchRef = useRef<BoraclePayload[]>([]);
   const dbBatchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const dbBatchFlushInFlightRef = useRef(false);
+  const syncLogSeqRef = useRef(0);
+
+  const logBleSync = useCallback((message: string, context?: Record<string, unknown>) => {
+    const timestamp = Date.now();
+    const id = `${timestamp}-${syncLogSeqRef.current++}`;
+    setSyncLog((prev) => [{ id, timestamp, message, context }, ...prev].slice(0, 80));
+
+    if (context) {
+      console.info(`[BLE][Dong bo] ${message}`, context);
+      return;
+    }
+    console.info(`[BLE][Dong bo] ${message}`);
+  }, []);
 
   const flushDbBatch = useCallback(
     async (reason: 'timer' | 'size') => {
@@ -57,15 +80,46 @@ export function useBleEdgeStream() {
       dbBatchRef.current = [];
 
       try {
-        await store.batchInsert(batch);
+        logBleSync('Bat dau flush batch vao SQLite', {
+          lyDo: reason,
+          soLuongBatch: batch.length,
+        });
+
+        const insertedCount = await store.batchInsert(batch);
+
+        const unsyncedAfterInsert = await store.unsyncedCount();
+        const quarantinedAfterInsert = await store.quarantinedCount();
+        logBleSync('Da luu batch vao SQLite thanh cong', {
+          soLuongNhan: batch.length,
+          soLuongDaLuu: insertedCount,
+          choDongBo: unsyncedAfterInsert,
+          daCachLy: quarantinedAfterInsert,
+        });
+
+        // Trigger an immediate upload attempt right after durable local persistence.
+        // This avoids waiting for the periodic 60s sync tick when network is already available.
+        logBleSync('Bat dau goi API dong bo ngay sau khi luu SQLite');
+        const syncOk = await syncManager.flushOnce();
+
+        const unsyncedAfterFlush = await store.unsyncedCount();
+        const quarantinedAfterFlush = await store.quarantinedCount();
+        logBleSync(syncOk ? 'Dong bo API thanh cong' : 'Dong bo API chua thanh cong, se retry theo chinh sach', {
+          ketQua: syncOk ? 'thanh_cong' : 'that_bai_tam_thoi',
+          conChoDongBo: unsyncedAfterFlush,
+          daCachLy: quarantinedAfterFlush,
+        });
       } catch (e) {
         dbBatchRef.current = [...batch, ...dbBatchRef.current];
+        logBleSync('Flush batch that bai, da tra batch ve hang doi de retry', {
+          soLuongTraLai: batch.length,
+          loi: e instanceof Error ? e.message : String(e),
+        });
         console.error('Failed to batch insert payloads:', e);
       } finally {
         dbBatchFlushInFlightRef.current = false;
       }
     },
-    [store]
+    [logBleSync, store, syncManager]
   );
 
   const pushPayload = useCallback(
@@ -253,6 +307,7 @@ export function useBleEdgeStream() {
   }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
 
   const clearPayloadLog = useCallback(() => setPayloadLog([]), []);
+  const clearSyncLog = useCallback(() => setSyncLog([]), []);
   const destroy = useCallback(() => {
     adapter.detachAll();
     disconnectSubRef.current?.remove();
@@ -288,11 +343,13 @@ export function useBleEdgeStream() {
     connectedDeviceId,
     scanList,
     payloadLog,
+    syncLog,
     bufferSize: buffer.size(),
     startScan,
     stopScan,
     connectById,
     disconnect,
     clearPayloadLog,
+    clearSyncLog,
   };
 }
