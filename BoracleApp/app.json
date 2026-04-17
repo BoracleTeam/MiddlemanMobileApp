@@ -20,6 +20,7 @@
       "bundleIdentifier": "com.sangquangnqs.BoracleApp"
     },
     "android": {
+      "minSdkVersion": 26,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -34,7 +35,14 @@
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",
-        "android.permission.BLUETOOTH_CONNECT"
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.health.READ_HEART_RATE",
+        "android.permission.health.READ_STEPS",
+        "android.permission.health.READ_BLOOD_PRESSURE",
+        "android.permission.health.READ_OXYGEN_SATURATION",
+        "android.permission.health.READ_EXERCISE",
+        "android.permission.health.READ_DISTANCE",
+        "android.permission.health.READ_CALORIES_BURNED"
       ],
       "package": "com.sangquangnqs.BoracleApp"
     },
@@ -60,6 +68,10 @@
           "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
           "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe."
         }
+      ],
+      [
+        "react-native-health-connect",
+        {}
       ],
       [
         "expo-splash-screen",

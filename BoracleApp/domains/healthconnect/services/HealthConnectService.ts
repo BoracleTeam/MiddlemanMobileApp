@@ -1,0 +1,395 @@
+/**
+ * Health Connect Service for Android
+ * Manages permissions, data fetching, and sync
+ *
+ * Integrated with react-native-health-connect SDK
+ */
+
+import { Platform } from "react-native";
+
+import {
+  SdkAvailabilityStatus,
+  getGrantedPermissions,
+  getSdkStatus,
+  initialize,
+  openHealthConnectSettings,
+  readRecords,
+  requestPermission,
+} from "react-native-health-connect";
+
+const PERMISSION_RECORD_TYPES = [
+  "HeartRate",
+  "BloodPressure",
+  "OxygenSaturation",
+  "Steps",
+  "ActiveCaloriesBurned",
+  "Distance",
+] as const;
+
+export type HealthConnectMetric = {
+  type:
+    | "HEART_RATE"
+    | "BLOOD_PRESSURE"
+    | "SPO2"
+    | "STEPS"
+    | "CALORIES"
+    | "DISTANCE";
+  value: number;
+  unit: string;
+  timestamp: number;
+  source?: string;
+};
+
+export type SyncStatus = "idle" | "syncing" | "success" | "error";
+
+export class HealthConnectService {
+  private syncStatus: SyncStatus = "idle";
+  private lastSyncTime: number | null = null;
+  private metrics: HealthConnectMetric[] = [];
+  private isInitialized = false;
+  private initPromise: Promise<boolean> | null = null;
+
+  private async ensureInitialized(): Promise<boolean> {
+    if (Platform.OS !== "android") return false;
+    if (this.isInitialized) return true;
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      try {
+        const sdkStatus = await getSdkStatus();
+        console.log(
+          "[HealthConnectService] SDK status:",
+          sdkStatus,
+          "(SDK_AVAILABLE=3)",
+        );
+        if (sdkStatus !== SdkAvailabilityStatus.SDK_AVAILABLE) {
+          console.warn(
+            "[HealthConnectService] SDK not available. Status:",
+            sdkStatus,
+          );
+          return false;
+        }
+
+        const initialized = await initialize();
+        this.isInitialized = initialized;
+        console.log("[HealthConnectService] initialize() result:", initialized);
+
+        if (!initialized) {
+          console.warn("[HealthConnectService] SDK initialize returned false");
+        }
+
+        return initialized;
+      } catch (error) {
+        console.error("[HealthConnectService] Initialize failed:", error);
+        return false;
+      } finally {
+        this.initPromise = null;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  /**
+   * Request permission to read health data
+   */
+  async requestPermissions(): Promise<boolean> {
+    try {
+      const ready = await this.ensureInitialized();
+      if (!ready) return false;
+
+      const requestedPermissions = PERMISSION_RECORD_TYPES.map(
+        (recordType) => ({
+          accessType: "read" as const,
+          recordType,
+        }),
+      );
+
+      const grantedPermissions = await requestPermission(requestedPermissions);
+
+      const anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
+        grantedPermissions.some(
+          (p) => p.accessType === "read" && p.recordType === recordType,
+        ),
+      );
+      console.log(
+        "[HealthConnectService] Permission request result:",
+        JSON.stringify(grantedPermissions),
+        "anyGranted:",
+        anyGranted,
+      );
+
+      if (!anyGranted) {
+        // Dialog was blocked (previously denied) or HC didn't recognise this app.
+        // Open HC settings so user can grant manually.
+        console.log(
+          "[HealthConnectService] No permissions granted via dialog — opening HC Settings as fallback.",
+        );
+        openHealthConnectSettings();
+      }
+
+      return anyGranted;
+    } catch (error) {
+      console.error("[HealthConnectService] Permission request failed:", error);
+      return false;
+    }
+  }
+
+  /**
+   * Check if permissions are granted.
+   * Returns true if at least one health read permission is granted.
+   */
+  async hasPermissions(): Promise<boolean> {
+    try {
+      const ready = await this.ensureInitialized();
+      if (!ready) return false;
+
+      const grantedPermissions = await getGrantedPermissions();
+      console.log(
+        "[HealthConnectService] Granted permissions:",
+        JSON.stringify(grantedPermissions),
+      );
+
+      const anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
+        grantedPermissions.some(
+          (p) => p.accessType === "read" && p.recordType === recordType,
+        ),
+      );
+
+      console.log("[HealthConnectService] hasPermissions:", anyGranted);
+      return anyGranted;
+    } catch (err) {
+      console.error("[HealthConnectService] hasPermissions error:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Fetch latest metrics from Health Connect
+   */
+  async fetchLatestMetrics(): Promise<HealthConnectMetric[]> {
+    try {
+      const ready = await this.ensureInitialized();
+      if (!ready) return [];
+
+      const now = Date.now();
+      const oneDayAgo = now - 24 * 60 * 60 * 1000;
+
+      const metrics: HealthConnectMetric[] = [];
+
+      // Fetch Heart Rate
+      try {
+        const heartRateData = await readRecords("HeartRate", {
+          timeRangeFilter: {
+            operator: "between",
+            startTime: new Date(oneDayAgo).toISOString(),
+            endTime: new Date(now).toISOString(),
+          },
+        });
+        if (
+          heartRateData &&
+          heartRateData.records &&
+          heartRateData.records.length > 0
+        ) {
+          const latestHR =
+            heartRateData.records[heartRateData.records.length - 1];
+          metrics.push({
+            type: "HEART_RATE",
+            value: latestHR.samples?.[0]?.beatsPerMinute || 0,
+            unit: "bpm",
+            timestamp: new Date(
+              latestHR.endTime ?? latestHR.startTime,
+            ).getTime(),
+            source: "Health Connect",
+          });
+        }
+      } catch (e) {
+        console.warn("[HealthConnectService] Failed to fetch heart rate:", e);
+      }
+
+      // Fetch Steps
+      try {
+        const stepsData = await readRecords("Steps", {
+          timeRangeFilter: {
+            operator: "between",
+            startTime: new Date(oneDayAgo).toISOString(),
+            endTime: new Date(now).toISOString(),
+          },
+        });
+        if (stepsData && stepsData.records && stepsData.records.length > 0) {
+          const latestSteps = stepsData.records[stepsData.records.length - 1];
+          metrics.push({
+            type: "STEPS",
+            value: latestSteps.count || 0,
+            unit: "steps",
+            timestamp: new Date(
+              latestSteps.endTime ?? latestSteps.startTime,
+            ).getTime(),
+            source: "Health Connect",
+          });
+        }
+      } catch (e) {
+        console.warn("[HealthConnectService] Failed to fetch steps:", e);
+      }
+
+      // Fetch Blood Pressure (if available)
+      try {
+        const bpData = await readRecords("BloodPressure", {
+          timeRangeFilter: {
+            operator: "between",
+            startTime: new Date(oneDayAgo).toISOString(),
+            endTime: new Date(now).toISOString(),
+          },
+        });
+        if (bpData && bpData.records && bpData.records.length > 0) {
+          const latestBP = bpData.records[bpData.records.length - 1];
+          metrics.push({
+            type: "BLOOD_PRESSURE",
+            value: latestBP.systolic?.inMillimetersOfMercury || 0,
+            unit: "mmHg",
+            timestamp: new Date(latestBP.time).getTime(),
+            source: "Health Connect",
+          });
+        }
+      } catch (e) {
+        console.warn(
+          "[HealthConnectService] Failed to fetch blood pressure:",
+          e,
+        );
+      }
+
+      // Fetch SpO2
+      try {
+        const spo2Data = await readRecords("OxygenSaturation", {
+          timeRangeFilter: {
+            operator: "between",
+            startTime: new Date(oneDayAgo).toISOString(),
+            endTime: new Date(now).toISOString(),
+          },
+        });
+        if (spo2Data && spo2Data.records && spo2Data.records.length > 0) {
+          const latestSpo2 = spo2Data.records[spo2Data.records.length - 1];
+          const spo2Value =
+            latestSpo2.percentage <= 1
+              ? latestSpo2.percentage * 100
+              : latestSpo2.percentage;
+          metrics.push({
+            type: "SPO2",
+            value: spo2Value || 0,
+            unit: "%",
+            timestamp: new Date(latestSpo2.time).getTime(),
+            source: "Health Connect",
+          });
+        }
+      } catch (e) {
+        console.warn(
+          "[HealthConnectService] Failed to fetch oxygen saturation:",
+          e,
+        );
+      }
+
+      // Fetch Distance
+      try {
+        const distanceData = await readRecords("Distance", {
+          timeRangeFilter: {
+            operator: "between",
+            startTime: new Date(oneDayAgo).toISOString(),
+            endTime: new Date(now).toISOString(),
+          },
+        });
+        if (
+          distanceData &&
+          distanceData.records &&
+          distanceData.records.length > 0
+        ) {
+          const latestDistance =
+            distanceData.records[distanceData.records.length - 1];
+          metrics.push({
+            type: "DISTANCE",
+            value: latestDistance.distance?.inMeters || 0,
+            unit: "meters",
+            timestamp: new Date(
+              latestDistance.endTime ?? latestDistance.startTime,
+            ).getTime(),
+            source: "Health Connect",
+          });
+        }
+      } catch (e) {
+        console.warn("[HealthConnectService] Failed to fetch distance:", e);
+      }
+
+      this.metrics = metrics;
+      this.lastSyncTime = Date.now();
+      return metrics;
+    } catch (error) {
+      console.error("[HealthConnectService] Fetch metrics failed:", error);
+      return [];
+    }
+  }
+
+  /**
+   * Sync all available health data
+   */
+  async syncData(): Promise<{
+    success: boolean;
+    count: number;
+    error?: string;
+  }> {
+    try {
+      this.syncStatus = "syncing";
+      const metrics = await this.fetchLatestMetrics();
+
+      if (metrics.length === 0) {
+        this.syncStatus = "success";
+        return { success: true, count: 0 };
+      }
+
+      // TODO: Send to backend when ready
+      // try {
+      //   const response = await fetch(
+      //     `${process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:3000'}/api/health/metrics`,
+      //     {
+      //       method: 'POST',
+      //       headers: { 'Content-Type': 'application/json' },
+      //       body: JSON.stringify({ metrics }),
+      //     }
+      //   );
+      //   if (!response.ok) throw new Error(`Backend sync failed: ${response.status}`);
+      // } catch (err) {
+      //   console.warn('[HealthConnectService] Backend sync warning:', err);
+      // }
+
+      this.syncStatus = "success";
+      this.lastSyncTime = Date.now();
+      return { success: true, count: metrics.length };
+    } catch (error) {
+      this.syncStatus = "error";
+      const message = error instanceof Error ? error.message : "Sync failed";
+      console.error("[HealthConnectService] Sync failed:", error);
+      return { success: false, count: 0, error: message };
+    }
+  }
+
+  /**
+   * Get last sync time
+   */
+  getLastSyncTime(): number | null {
+    return this.lastSyncTime;
+  }
+
+  /**
+   * Get current sync status
+   */
+  getSyncStatus(): SyncStatus {
+    return this.syncStatus;
+  }
+
+  /**
+   * Get cached metrics
+   */
+  getMetrics(): HealthConnectMetric[] {
+    return this.metrics;
+  }
+}
+
+export const healthConnectService = new HealthConnectService();
