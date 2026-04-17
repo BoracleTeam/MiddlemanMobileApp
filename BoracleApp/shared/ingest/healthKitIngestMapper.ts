@@ -1,0 +1,292 @@
+import * as Application from 'expo-application';
+import * as Crypto from 'expo-crypto';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+
+import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
+import { getAuthCredentials } from '@/services/tokenManager';
+
+import type {
+  BleSyncMode,
+  UnifiedIngestEnvelopeV1,
+  UnifiedIngestPayloadV1,
+} from './bleIngestMapper';
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | { [key: string]: JsonValue } | JsonValue[];
+type JsonObject = { [key: string]: JsonValue };
+
+type ObservationMapResult = {
+  observation: UnifiedIngestEnvelopeV1['observations'][number];
+  dbId?: number;
+};
+
+const MAX_OBSERVATIONS_PER_ENVELOPE = 500;
+const MAX_ENVELOPE_BODY_CHARS = 1_000_000;
+
+export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
+  batch: Array<BoraclePayload & { db_id?: number }>,
+  options: { syncMode?: BleSyncMode; networkType?: string; retryCount?: number } = {}
+): Promise<UnifiedIngestPayloadV1> {
+  const credentials = await getAuthCredentials();
+  const userId = credentials?.userId?.trim();
+  if (!userId) {
+    throw new Error('Missing signed-in user id for HealthKit ingest');
+  }
+
+  const nowIso = new Date().toISOString();
+  const appVersion = Application.nativeApplicationVersion ?? '0.0.0';
+  const appBuildNumber = Application.nativeBuildVersion ?? undefined;
+  const platform = resolvePlatform();
+  const deviceId = await resolveDeviceId();
+  const deviceName = typeof Constants.deviceName === 'string' && Constants.deviceName.trim().length > 0 ? Constants.deviceName.trim() : undefined;
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+  const observationResults = await Promise.all(batch.map((item) => mapObservation(item)));
+  const observations = observationResults.map((entry) => entry.observation);
+  const observationDbIdByObservationId = observationResults.reduce<Record<string, number>>((acc, entry) => {
+    if (typeof entry.dbId === 'number') {
+      acc[entry.observation.observationId] = entry.dbId;
+    }
+    return acc;
+  }, {});
+
+  const capturedAt = observations
+    .map((observation) => observation.capturedAt)
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1);
+
+  const batchSignature = JSON.stringify(
+    batch.map((item) => ({
+      device_id: item.device_id,
+      metric_type: item.metric_type,
+      unit: item.unit,
+      timestamp: item.timestamp,
+      value: item.payload?.value,
+      secondary_values: item.payload?.secondary_values ?? {},
+    }))
+  );
+
+  const idempotencyDigest = await sha256Hex(batchSignature);
+  const idempotencyKey = `hk-${idempotencyDigest}`;
+  const envelopeDigest = await sha256Hex(`${userId}:${batchSignature}`);
+  const envelopeId = uuidFromHexHash(envelopeDigest);
+
+  const envelope = {
+    schemaVersion: 1 as const,
+    envelopeId,
+    idempotencyKey,
+    source: 'HEALTH_KIT' as any, // Mapped as any to bypass strict type since UnifiedIngestEnvelopeV1 in bleIngestMapper hardcoded BLE
+    sourceVersion: `healthkit-adapter-${appVersion}`,
+    userId,
+    device: {
+      deviceId,
+      deviceType: resolveDeviceType(),
+      osName: platform,
+      deviceName,
+      manufacturer: 'Apple',
+      model: resolveModel(),
+      osVersion: resolveOsVersion(),
+      appInstalledDeviceId: deviceId,
+    },
+    syncContext: {
+      appVersion,
+      platform,
+      syncMode: options.syncMode ?? 'BATCH',
+      timezone,
+      locale,
+      syncedAt: nowIso,
+      appBuildNumber,
+      networkType: normalizeNetworkType(options.networkType),
+      retryCount: Math.max(0, options.retryCount ?? 0),
+    },
+    observations: observations as any,
+    sentAt: nowIso,
+    capturedAt,
+    rawPayload: {
+      sourceRawType: 'HEALTH_KIT_SQLITE_BATCH',
+      sourceRawVersion: '1',
+      payload: {
+        batchSize: batch.length,
+        dbIds: batch.map((item) => item.db_id).filter((value): value is number => typeof value === 'number'),
+      },
+      ingestWarnings: batch.length > 100 ? ['batch_aggregated_for_sync'] : [],
+    },
+    tags: {
+      source: 'HEALTH_KIT',
+    },
+    trace: {
+      platform,
+      syncMode: options.syncMode ?? 'BATCH',
+      networkType: normalizeNetworkType(options.networkType),
+      retryCount: Math.max(0, options.retryCount ?? 0),
+    },
+  };
+
+  assertValidEnvelope(envelope as unknown as UnifiedIngestEnvelopeV1);
+
+  return {
+    envelope: envelope as unknown as UnifiedIngestEnvelopeV1,
+    observationDbIdByObservationId,
+  };
+}
+
+async function mapObservation(item: BoraclePayload & { db_id?: number }): Promise<ObservationMapResult> {
+  const secondaryValues = normalizeObject(item.payload?.secondary_values ?? {});
+  const capturedAt = new Date(item.timestamp).toISOString();
+  const value = item.payload?.value;
+  const valueType = typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
+
+  const observationDigest = await sha256Hex(
+    JSON.stringify({
+      deviceId: item.device_id,
+      metricType: item.metric_type,
+      unit: item.unit,
+      timestamp: item.timestamp,
+      value,
+      dbId: item.db_id ?? null,
+    })
+  );
+
+  return {
+    dbId: item.db_id,
+    observation: {
+      observationId: uuidFromHexHash(observationDigest),
+      metricKey: mapMetricKey(item.metric_type),
+      valueType: valueType as any,
+      value: value as JsonValue,
+      unit: mapUnit(item.unit) as any,
+      capturedAt,
+      source: 'HEALTH_KIT' as any,
+      valueSource: 'system_api' as any,
+      measurementMethod: 'SYSTEM_API' as any,
+      dataQuality: 'HIGH' as any,
+      secondaryValues,
+      rawRef: typeof item.db_id === 'number' ? `raw-${item.db_id}` : undefined,
+      vendorMetricKey: stringValue(secondaryValues.vendor_metric_key) ?? item.metric_type,
+      sensorType: stringValue(secondaryValues.sensor_type) ?? item.metric_type,
+    } as any,
+  };
+}
+
+function mapMetricKey(metricType: string): string {
+  const canonical: Record<string, string> = {
+    HEART_RATE: 'heart_rate',
+    BLOOD_PRESSURE: 'blood_pressure',
+    TEMPERATURE: 'temperature',
+    SPO2: 'spo2',
+    RESPIRATION_RATE: 'respiratory_rate',
+    WEIGHT: 'weight',
+    BLOOD_GLUCOSE: 'blood_glucose',
+    CYCLING_POWER: 'cycling_power',
+    BATTERY: 'battery_level',
+  };
+
+  if (canonical[metricType]) return canonical[metricType];
+
+  const fallback = metricType.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return fallback.length > 0 ? fallback : 'unknown_metric';
+}
+
+function mapUnit(unit: BoraclePayload['unit'] | null | undefined): string {
+  const canonical: Record<string, string> = {
+    bpm: 'BPM',
+    '%': 'PERCENT',
+    mmHg: 'MMHG',
+    kg: 'KG',
+    lbs: 'LBS',
+    Celsius: 'CELSIUS',
+    Fahrenheit: 'FAHRENHEIT',
+    'br/min': 'BR_PER_MIN',
+    W: 'WATT',
+    raw: 'RAW',
+    string: 'STRING',
+    'mg/dL': 'MG_DL',
+    'mmol/L': 'MMOL_L',
+    'm/s': 'MS',
+    rpm: 'COUNT',
+    kcal: 'KCAL',
+  };
+
+  if (!unit) return 'UNKNOWN';
+  return canonical[unit] ?? 'UNKNOWN';
+}
+
+function normalizeObject(value: unknown): JsonObject {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: JsonObject = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = normalizeJsonValue(entry);
+    if (normalized !== undefined) out[key] = normalized;
+  }
+  return out;
+}
+
+function normalizeJsonValue(value: unknown): JsonValue | undefined {
+  if (value === null) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map((item) => normalizeJsonValue(item) ?? null as any) as any;
+  if (value && typeof value === 'object') return normalizeObject(value);
+  return undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function resolvePlatform(): 'ANDROID' | 'IOS' | 'WEB' {
+  if (Platform.OS === 'ios') return 'IOS';
+  if (Platform.OS === 'android') return 'ANDROID';
+  return 'WEB';
+}
+
+function resolveDeviceType(): 'ANDROID_PHONE' | 'IOS_PHONE' | 'WEB_CLIENT' {
+  if (Platform.OS === 'ios') return 'IOS_PHONE';
+  if (Platform.OS === 'android') return 'ANDROID_PHONE';
+  return 'WEB_CLIENT';
+}
+
+function resolveModel(): string | undefined {
+  const appName = Application.applicationName;
+  return typeof appName === 'string' && appName.trim().length > 0 ? appName.trim() : undefined;
+}
+
+function resolveOsVersion(): string | undefined {
+  const version = Platform.Version;
+  return version == null ? undefined : String(version);
+}
+
+async function resolveDeviceId(): Promise<string> {
+  try {
+    if (Platform.OS === 'android') return Application.getAndroidId() || 'android-device';
+    if (Platform.OS === 'ios') return (await Application.getIosIdForVendorAsync()) || 'ios-device';
+  } catch {}
+  return Application.applicationId ?? 'web-device';
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value);
+}
+
+function uuidFromHexHash(value: string): string {
+  let normalized = value.toLowerCase().replace(/[^a-f0-9]/g, '');
+  if (normalized.length < 32) normalized = normalized.padEnd(32, '0');
+  const hex = normalized.slice(0, 32).split('');
+  hex[12] = '4';
+  const variantNibble = Number.parseInt(hex[16], 16);
+  hex[16] = ((variantNibble & 0x3) | 0x8).toString(16);
+  return [hex.slice(0, 8).join(''), hex.slice(8, 12).join(''), hex.slice(12, 16).join(''), hex.slice(16, 20).join(''), hex.slice(20, 32).join('')].join('-');
+}
+
+function normalizeNetworkType(value: string | undefined): string {
+  if (!value) return 'unknown';
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : 'unknown';
+}
+
+function assertValidEnvelope(envelope: any): void {
+  // basic validations bypass typescript for strict enums
+  if (envelope.schemaVersion !== 1) throw new Error('Invalid ingest envelope: schemaVersion must be 1');
+}

@@ -1,47 +1,64 @@
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { apiCall } from '@/services/apiClient';
 import { mapBleBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/bleIngestMapper';
+import { mapHealthKitBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/healthKitIngestMapper';
+import * as Network from 'expo-network';
+import { Platform } from 'react-native';
 
 type SyncManagerOptions = {
   endpoint: string;
   store: SqlitePayloadStore;
   batchSize?: number;
   intervalMs?: number;
+  initialBackoffMs?: number;
+  maxBackoffMs?: number;
+  maxRejectRetryCount?: number;
 };
 
 type IngestErrorItem = {
+  code?: string;
+  message?: string;
   observationId?: string;
 };
 
 type IngestResponse = {
   status?: string;
   acceptedCount?: number;
+  rejectedCount?: number;
   errors?: IngestErrorItem[];
 };
 
-/**
- * Backend sync worker: drains payloads from SQLite and uploads.
- * On HTTP 200, hard-deletes from SQLite.
- * On failure, payload stays in DB for retry next cycle.
- * Default: sync every 60s, batch size 100.
- */
 export class SyncManager {
+  private static globalInFlightFlush: Promise<boolean> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private networkStateSub: { remove: () => void } | null = null;
+  private webOnlineListener: (() => void) | null = null;
+  private lastKnownOnline: boolean | null = null;
   private inFlightFlush: Promise<boolean> | null = null;
+  private backoffStateHydrated = false;
+  private consecutiveFailures = 0;
+  private nextAllowedSyncAt = 0;
   private readonly endpoint: string;
   private readonly store: SqlitePayloadStore;
   private readonly batchSize: number;
   private readonly intervalMs: number;
+  private readonly initialBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly maxRejectRetryCount: number;
 
   constructor(options: SyncManagerOptions) {
     this.endpoint = options.endpoint || '/processing/ingest/v1';
     this.store = options.store;
     this.batchSize = options.batchSize ?? 100;
-    this.intervalMs = options.intervalMs ?? 60000; // 60s default for backend sync
+    this.intervalMs = options.intervalMs ?? 60000;
+    this.initialBackoffMs = options.initialBackoffMs ?? 5000;
+    this.maxBackoffMs = options.maxBackoffMs ?? 5 * 60 * 1000;
+    this.maxRejectRetryCount = options.maxRejectRetryCount ?? 5;
   }
 
   start() {
     if (this.timer) return;
+    this.subscribeNetworkChanges();
     this.timer = setInterval(() => {
       void this.flushOnce();
     }, this.intervalMs);
@@ -51,89 +68,217 @@ export class SyncManager {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
+    this.networkStateSub?.remove();
+    this.networkStateSub = null;
+    if (this.webOnlineListener && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.webOnlineListener);
+    }
+    this.webOnlineListener = null;
+    this.lastKnownOnline = null;
   }
 
-  /**
-   * Drain unsynced payloads from SQLite, POST to backend.
-   * ACCEPTED: hard-delete the full batch.
-   * PARTIAL: delete accepted observations only if response includes rejected observation ids.
-   * Failures: keep remaining rows in DB for retry.
-   */
-  async flushOnce(): Promise<boolean> {
-    if (this.inFlightFlush) {
-      return this.inFlightFlush;
-    }
+  async flushOnce(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
+    if (this.inFlightFlush) return this.inFlightFlush;
+    if (SyncManager.globalInFlightFlush) return SyncManager.globalInFlightFlush;
 
-    this.inFlightFlush = this.flushInternal();
+    const operation = this.flushInternal(options);
+    this.inFlightFlush = operation;
+    SyncManager.globalInFlightFlush = operation;
     try {
-      return await this.inFlightFlush;
+      return await operation;
     } finally {
-      this.inFlightFlush = null;
+      if (this.inFlightFlush === operation) this.inFlightFlush = null;
+      if (SyncManager.globalInFlightFlush === operation) SyncManager.globalInFlightFlush = null;
     }
   }
 
-  private async flushInternal(): Promise<boolean> {
+  private async flushInternal(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
+    await this.hydrateBackoffStateIfNeeded();
+
+    const bypassBackoff = Boolean(options?.ignoreBackoff);
+    if (!bypassBackoff && Date.now() < this.nextAllowedSyncAt) {
+      this.logSyncEvent('BACKOFF_ACTIVE', { waitMs: this.nextAllowedSyncAt - Date.now(), consecutiveFailures: this.consecutiveFailures });
+      return false;
+    }
+
+    const network = await this.getNetworkContext();
+    if (!network.online) {
+      await this.markFailure('OFFLINE', { networkType: network.networkType });
+      return false;
+    }
+
     const batch = await this.store.drainForSync(this.batchSize);
-    if (batch.length === 0) return true;
+    if (batch.length === 0) {
+      this.logSyncEvent('NO_DATA', { batchSize: 0 });
+      return true;
+    }
 
-    const dbIds = batch.map((it) => it.db_id);
+    const bleBatch = batch.filter(item => !item.device_id.startsWith('healthkit:'));
+    const hkBatch = batch.filter(item => item.device_id.startsWith('healthkit:'));
 
-    try {
-      const mapped = await mapBleBatchToUnifiedIngestPayloadV1(batch);
-      const response = await apiCall<IngestResponse>(this.endpoint, {
-        method: 'POST',
-        headers: {
-          'X-Idempotency-Key': mapped.envelope.idempotencyKey,
-        },
-        body: JSON.stringify(mapped.envelope),
-      });
+    const groups = [];
+    if (bleBatch.length > 0) groups.push({ source: 'BLE', data: bleBatch });
+    if (hkBatch.length > 0) groups.push({ source: 'HEALTH_KIT', data: hkBatch });
 
-      if (response.status === 'ACCEPTED') {
-        await this.store.markSyncedAndDelete(dbIds);
-        return true;
-      }
+    let anySuccess = false;
 
-      if (response.status === 'PARTIAL') {
-        const rejectedObservationIds = new Set(
-          (response.errors ?? [])
-            .map((error) => error.observationId)
-            .filter((observationId): observationId is string => typeof observationId === 'string' && observationId.length > 0)
-        );
+    for (const group of groups) {
+      const dbIds = group.data.map((it) => it.db_id).filter((v): v is number => typeof v === 'number');
 
-        if (rejectedObservationIds.size === 0) {
-          if (response.acceptedCount === dbIds.length) {
-            await this.store.markSyncedAndDelete(dbIds);
-            return true;
+      try {
+        const syncOptions = {
+          syncMode: this.consecutiveFailures > 0 ? ('RETRY' as const) : ('BATCH' as const),
+          networkType: network.networkType,
+          retryCount: this.consecutiveFailures,
+        };
+
+        const mapped = group.source === 'BLE'
+          ? await mapBleBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
+          : await mapHealthKitBatchToUnifiedIngestPayloadV1(group.data, syncOptions);
+
+        const response = await apiCall<IngestResponse>(this.endpoint, {
+          method: 'POST',
+          headers: { 'X-Idempotency-Key': mapped.envelope.idempotencyKey },
+          body: JSON.stringify(mapped.envelope),
+        });
+
+        if (response.status === 'ACCEPTED') {
+          await this.store.markSyncedAndDelete(dbIds);
+          await this.markSuccess('ACCEPTED', { batchSize: dbIds.length, deletedCount: dbIds.length, networkType: network.networkType, source: group.source });
+          anySuccess = true;
+          continue;
+        }
+
+        if (response.status === 'PARTIAL') {
+          const rejectedObservationIds = new Set(
+            (response.errors ?? []).map((e) => e.observationId).filter((id): id is string => typeof id === 'string' && id.length > 0)
+          );
+
+          if (rejectedObservationIds.size === 0) {
+            if (response.acceptedCount === dbIds.length) {
+              await this.store.markSyncedAndDelete(dbIds);
+              await this.markSuccess('PARTIAL_ALL_ACCEPTED', { batchSize: dbIds.length, source: group.source });
+              anySuccess = true;
+              continue;
+            }
+            const quarantineResult = await this.store.markRejectedAndMaybeQuarantine(dbIds, {
+              quarantineReason: 'PARTIAL_WITHOUT_OBSERVATION_IDS',
+              maxRetryCount: this.maxRejectRetryCount,
+              errorCode: response.errors?.[0]?.code,
+            });
+            await this.markFailure('PARTIAL_NO_OBSERVATION_IDS', { source: group.source, retriedCount: quarantineResult.retriedCount, quarantinedCount: quarantineResult.quarantinedCount });
+            continue;
           }
 
-          console.warn('[SyncManager] PARTIAL without rejected observation ids. Keeping batch for safe retry.');
-          return false;
+          const acceptedDbIds = mapped.envelope.observations
+            .filter(obs => !rejectedObservationIds.has(obs.observationId))
+            .map(obs => mapped.observationDbIdByObservationId[obs.observationId])
+            .filter((id): id is number => typeof id === 'number');
+            
+          const rejectedDbIds = mapped.envelope.observations
+            .filter(obs => rejectedObservationIds.has(obs.observationId))
+            .map(obs => mapped.observationDbIdByObservationId[obs.observationId])
+            .filter((id): id is number => typeof id === 'number');
+
+          if (acceptedDbIds.length > 0) await this.store.markSyncedAndDelete(Array.from(new Set(acceptedDbIds)));
+
+          if (rejectedDbIds.length > 0) {
+            await this.store.markRejectedAndMaybeQuarantine(Array.from(new Set(rejectedDbIds)), {
+              quarantineReason: 'PARTIAL_REJECTED',
+              maxRetryCount: this.maxRejectRetryCount,
+              errorCode: response.errors?.[0]?.code,
+            });
+          }
+          anySuccess = true;
+          continue;
         }
 
-        const acceptedDbIds = mapped.envelope.observations
-          .map((observation) => ({
-            observationId: observation.observationId,
-            dbId: mapped.observationDbIdByObservationId[observation.observationId],
-          }))
-          .filter(
-            (entry): entry is { observationId: string; dbId: number } =>
-              typeof entry.dbId === 'number' && !rejectedObservationIds.has(entry.observationId)
-          )
-          .map((entry) => entry.dbId);
-
-        const dedupedAcceptedDbIds = Array.from(new Set(acceptedDbIds));
-        if (dedupedAcceptedDbIds.length > 0) {
-          await this.store.markSyncedAndDelete(dedupedAcceptedDbIds);
+        if (response.status === 'REJECTED') {
+          await this.store.markRejectedAndMaybeQuarantine(dbIds, {
+            quarantineReason: 'REJECTED_BY_BACKEND',
+            maxRetryCount: this.maxRejectRetryCount,
+            errorCode: response.errors?.[0]?.code,
+          });
+          await this.markFailure('REJECTED', { source: group.source });
+          continue;
         }
 
-        return dedupedAcceptedDbIds.length > 0;
+        await this.markFailure('UNEXPECTED_STATUS', { source: group.source, status: response.status ?? 'UNKNOWN' });
+      } catch (e) {
+        console.error('[SyncManager] flush group failed:', e);
+        const failureEvent = this.isLikelyNetworkError(e) ? 'NETWORK_FAILED' : 'REQUEST_FAILED';
+        await this.markFailure(failureEvent, { source: group.source, batchSize: dbIds.length, networkType: network.networkType });
       }
+    }
 
-      return false;
-    } catch (e) {
-      console.error('[SyncManager] flushOnce failed:', e);
-      // Leave in SQLite for retry
-      return false;
+    return anySuccess;
+  }
+
+  private async getNetworkContext(): Promise<{ online: boolean; networkType: string }> {
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && 'onLine' in navigator) return { online: Boolean(navigator.onLine), networkType: 'web' };
+    try {
+      const state = await Network.getNetworkStateAsync();
+      return { online: Boolean(state.isConnected && state.isInternetReachable !== false), networkType: String(state.type ?? 'unknown').toLowerCase() };
+    } catch { return { online: true, networkType: 'unknown' }; }
+  }
+
+  private isLikelyNetworkError(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const msg = error.message.toLowerCase();
+    return msg.includes('network request failed') || msg.includes('failed to fetch') || msg.includes('timeout');
+  }
+
+  private async markSuccess(event: string, context: Record<string, unknown>) {
+    this.consecutiveFailures = 0;
+    this.nextAllowedSyncAt = 0;
+    await this.store.clearSyncBackoffState();
+    this.logSyncEvent(event, { ...context, consecutiveFailures: this.consecutiveFailures });
+  }
+
+  private async markFailure(event: string, context: Record<string, unknown> = {}) {
+    this.consecutiveFailures += 1;
+    const baseBackoffMs = Math.min(this.initialBackoffMs * 2 ** (this.consecutiveFailures - 1), this.maxBackoffMs);
+    const backoffMs = Math.min(Math.max(1000, Math.round(baseBackoffMs * (0.85 + Math.random() * 0.3))), this.maxBackoffMs);
+    this.nextAllowedSyncAt = Date.now() + backoffMs;
+    await this.store.saveSyncBackoffState({ consecutiveFailures: this.consecutiveFailures, nextAllowedSyncAt: this.nextAllowedSyncAt });
+    this.logSyncEvent(event, { ...context, consecutiveFailures: this.consecutiveFailures, nextRetryInMs: backoffMs });
+  }
+
+  private async hydrateBackoffStateIfNeeded(): Promise<void> {
+    if (this.backoffStateHydrated) return;
+    this.backoffStateHydrated = true;
+    const persisted = await this.store.loadSyncBackoffState();
+    if (!persisted) return;
+    this.consecutiveFailures = persisted.consecutiveFailures;
+    this.nextAllowedSyncAt = persisted.nextAllowedSyncAt;
+  }
+
+  private logSyncEvent(event: string, context: Record<string, unknown>) {
+    console.info('[SyncManager]', event, context);
+  }
+
+  private subscribeNetworkChanges() {
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined') return;
+      this.lastKnownOnline = typeof navigator !== 'undefined' && 'onLine' in navigator ? Boolean(navigator.onLine) : null;
+      if (!this.webOnlineListener) {
+        this.webOnlineListener = () => this.handleNetworkTransition(true, 'web');
+        window.addEventListener('online', this.webOnlineListener);
+      }
+      return;
+    }
+    if (this.networkStateSub) return;
+    this.networkStateSub = Network.addNetworkStateListener((state) => {
+      this.handleNetworkTransition(Boolean(state.isConnected && state.isInternetReachable !== false), String(state.type ?? 'unknown').toLowerCase());
+    });
+  }
+
+  private handleNetworkTransition(online: boolean, networkType: string) {
+    const wasOnline = this.lastKnownOnline;
+    this.lastKnownOnline = online;
+    if (wasOnline === false && online) {
+      this.nextAllowedSyncAt = 0;
+      void this.flushOnce({ ignoreBackoff: true });
     }
   }
 }

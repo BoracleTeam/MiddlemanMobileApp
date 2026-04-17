@@ -7,10 +7,39 @@ import { IconSymbol } from '@/components/ui/icon-symbol';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const { t } = useAppPreferences();
+  const store = React.useMemo(() => getSharedPayloadStore(), []);
+  const syncManager = React.useMemo(() => getSharedSyncManager(), []);
+
+  React.useEffect(() => {
+    let isMounted = true;
+
+    const startAutoSync = async () => {
+      try {
+        await store.init();
+        if (!isMounted) return;
+
+        // Kick one sync immediately so users do not wait for first interval tick.
+        await syncManager.flushOnce();
+        if (!isMounted) return;
+
+        syncManager.start();
+      } catch (error) {
+        console.error('[TabLayout] Failed to start auto sync:', error);
+      }
+    };
+
+    void startAutoSync();
+
+    return () => {
+      isMounted = false;
+      syncManager.stop();
+    };
+  }, [store, syncManager]);
 
   return (
     <Tabs

@@ -91,9 +91,30 @@ export default function SignUpScreen() {
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      Alert.alert('Success', 'Account created successfully!', [
-        { text: 'Continue', onPress: () => router.replace('/(tabs)') },
-      ]);
+      try {
+        setIsSubmitting(true);
+        await registerUser({
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phoneNumber: phoneNumber.trim(),
+          password,
+        });
+
+        Alert.alert('Success', 'OTP sent to your email. Please verify to continue.', [
+          { 
+            text: 'Continue', 
+            onPress: () => router.push({
+              pathname: '/verify-otp',
+              params: { email: email.trim() }
+            }) 
+          },
+        ]);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Sign Up failed. Please try again.';
+        Alert.alert('Error', message);
+      } finally {
+        setIsSubmitting(false);
+      }
     }
   };
 

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { Platform } from 'react-native';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -6,6 +7,12 @@ import 'react-native-reanimated';
 
 import { AppPreferencesProvider, useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { initHealthKitBackgroundObservers } from '@/domains/healthkit/core/HealthKitBackgroundTask';
+
+// Initialize background observers here so headless JS can trigger them
+if (Platform.OS === 'ios') {
+  initHealthKitBackgroundObservers();
+}
 
 export const unstable_settings = {
   anchor: 'index',
