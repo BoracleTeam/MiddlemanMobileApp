@@ -77,6 +77,13 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="healthconnect"
+        options={{
+          title: t('tab.healthconnect'),
+          tabBarIcon: ({ color }) => <MaterialIcons name="favorite" size={28} color={color} />,
+        }}
+      />
+      <Tabs.Screen
         name="profile"
         options={{
           title: t('tab.profile'),

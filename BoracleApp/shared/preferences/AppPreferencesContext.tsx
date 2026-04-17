@@ -14,6 +14,7 @@ type AppTranslationKey =
   | 'tab.explore'
   | 'tab.ble'
   | 'tab.healthkit'
+  | 'tab.healthconnect'
   | 'tab.profile'
   | 'home.greeting'
   | 'home.userFallback'
@@ -175,6 +176,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.explore': 'Vital',
     'tab.ble': 'BLE',
     'tab.healthkit': 'HealthKit',
+    'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Hồ sơ',
     'home.greeting': 'Xin chào',
     'home.userFallback': 'Người dùng Boracle',
@@ -335,6 +337,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.explore': 'Vital',
     'tab.ble': 'BLE',
     'tab.healthkit': 'HealthKit',
+    'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Profile',
     'home.greeting': 'Hi',
     'home.userFallback': 'Boracle User',

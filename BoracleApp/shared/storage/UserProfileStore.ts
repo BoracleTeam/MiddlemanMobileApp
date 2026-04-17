@@ -39,8 +39,8 @@ async function ensureDatabase() {
 
 async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): Promise<void> {
   const database = await ensureDatabase();
-  const stmt = database.prepareSync(QUERIES.UPSERT_USER_PROFILE);
-  stmt.executeSync([
+  await database.runAsync(
+    QUERIES.UPSERT_USER_PROFILE,
     scope,
     profile.fullName,
     profile.email,
@@ -52,13 +52,12 @@ async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): 
     profile.role,
     profile.lastSignInAt ?? null,
     Date.now(),
-  ]);
+  );
 }
 
 async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | null> {
   const database = await ensureDatabase();
-  const stmt = database.prepareSync(QUERIES.SELECT_USER_PROFILE_BY_SCOPE);
-  const result = stmt.executeSync<{
+  const row = await database.getFirstAsync<{
     full_name: string;
     email: string;
     phone_number: string | null;
@@ -68,9 +67,7 @@ async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | nul
     password_hash: string | null;
     role: string;
     last_sign_in_at: number | null;
-  }>([scope]);
-  const rows = Array.isArray(result) ? result : Array.from(result);
-  const row = rows[0];
+  }>(QUERIES.SELECT_USER_PROFILE_BY_SCOPE, scope);
   if (!row) return null;
 
   return {
@@ -88,8 +85,7 @@ async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | nul
 
 async function deleteProfile(scope: UserProfileScope): Promise<void> {
   const database = await ensureDatabase();
-  const stmt = database.prepareSync(QUERIES.DELETE_USER_PROFILE_BY_SCOPE);
-  stmt.executeSync([scope]);
+  await database.runAsync(QUERIES.DELETE_USER_PROFILE_BY_SCOPE, scope);
 }
 
 export async function setCurrentUserProfile(profile: AppUserProfile): Promise<void> {
