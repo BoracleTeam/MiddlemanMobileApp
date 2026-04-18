@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
@@ -125,6 +125,7 @@ export default function HomeScreen() {
 
   const [unsynced, setUnsynced] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [syncState, setSyncState] = useState<SyncCloudState>('ok');
   const [lastSyncLabelState, setLastSyncLabelState] = useState<'justNow' | 'fewSecAgo'>('justNow');
 
@@ -259,6 +260,15 @@ export default function HomeScreen() {
     }
   }, [refreshHome, store, t]);
 
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      await refreshHome();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [refreshHome]);
+
   const healthScore = useMemo(() => {
     const hr = metrics.heartRate ?? 72;
     const spo2Bonus = metrics.spo2 != null ? Math.max(0, Math.min(8, Math.round(metrics.spo2 - 92))) : 2;
@@ -285,7 +295,10 @@ export default function HomeScreen() {
   const lastSyncLabel = lastSyncLabelState === 'justNow' ? t('home.pipeline.justNow') : t('home.pipeline.fewSecAgo');
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: ui.page }} contentContainerStyle={styles.page}>
+    <ScrollView
+      style={{ flex: 1, backgroundColor: ui.page }}
+      contentContainerStyle={styles.page}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
       <View style={styles.heroWrap}>
         <View style={[styles.heroCard, { backgroundColor: ui.hero }]}> 
           <View style={styles.heroTopRow}>

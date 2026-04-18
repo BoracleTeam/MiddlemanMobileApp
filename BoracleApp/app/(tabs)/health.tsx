@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -47,6 +48,7 @@ export default function HealthKitScreen() {
   const { language } = useAppPreferences();
   const colorScheme = useColorScheme();
   const [selectedMetricType, setSelectedMetricType] = useState<string>('');
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
 
   const {
     isAuthorized,
@@ -142,10 +144,24 @@ export default function HealthKitScreen() {
   const flow3State = isFetching ? 'IN_PROGRESS' : hasStartedSync ? 'DONE' : 'READY';
   const flow4State = isAuthorized ? 'ARMED' : 'READY';
 
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      if (!isAuthorized) {
+        await grantPermission();
+      } else {
+        await fetchLatestData();
+      }
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [fetchLatestData, grantPermission, isAuthorized]);
+
   return (
     <ScrollView
       style={[styles.scroll, { backgroundColor: ui.pageBackground }]}
       contentContainerStyle={styles.scrollContent}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}
       keyboardShouldPersistTaps="handled">
       <View style={[styles.heroCard, { backgroundColor: ui.heroBackground, borderColor: ui.heroBorder }]}>
         <View style={styles.headerRow}>

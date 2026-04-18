@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
@@ -105,6 +105,7 @@ export default function ProfileScreen() {
     lastSignInAt?: number;
   } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [stats, setStats] = useState({
     devicesSeen: 0,
     payloadsToday: 0,
@@ -260,8 +261,22 @@ export default function ProfileScreen() {
     }
   }, [language, refreshStats, store, t]);
 
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      const profile = await getCurrentUserProfile();
+      setUserProfile(profile);
+      await refreshStats();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [refreshStats]);
+
   return (
-    <ScrollView style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.screen, { backgroundColor: ui.pageBackground }]}
+      contentContainerStyle={styles.content}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
       <View style={[styles.heroCard, { backgroundColor: ui.heroBackground, borderColor: ui.heroBorder }]}>
         <View style={[styles.avatarWrap, { backgroundColor: ui.avatarBackground, borderColor: ui.avatarBorder }]}>
           <MaterialIcons name="person" size={36} color="#0a7ea4" />

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
@@ -12,6 +12,8 @@ export default function HealthConnectScreen() {
   const isExpoGo = Constants.appOwnership === 'expo';
   const [Dashboard, setDashboard] = useState<DashboardComponent | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,11 +39,21 @@ export default function HealthConnectScreen() {
     return () => {
       cancelled = true;
     };
-  }, [isExpoGo]);
+  }, [isExpoGo, reloadToken]);
+
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    setLoadError(null);
+    setDashboard(null);
+    setReloadToken((prev) => prev + 1);
+    setTimeout(() => setIsPullRefreshing(false), 350);
+  }, []);
 
   if (isExpoGo) {
     return (
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
         <View style={[styles.card, styles.panel]}>
           <MaterialIcons name="info" size={30} color="#0a7ea4" />
           <Text style={styles.title}>Expo Go Not Supported</Text>
@@ -59,7 +71,9 @@ export default function HealthConnectScreen() {
 
   if (Platform.OS !== 'android') {
     return (
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
         <View style={[styles.card, styles.panel]}>
           <MaterialIcons name="phone-android" size={30} color="#0a7ea4" />
           <Text style={styles.title}>Android Only</Text>
@@ -71,7 +85,9 @@ export default function HealthConnectScreen() {
 
   if (loadError) {
     return (
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
         <View style={[styles.card, styles.panel]}>
           <MaterialIcons name="error" size={30} color="#d32f2f" />
           <Text style={styles.title}>Load Error</Text>
@@ -91,7 +107,16 @@ export default function HealthConnectScreen() {
     );
   }
 
-  return <Dashboard />;
+  return (
+    <ScrollView
+      style={styles.dashboardScroll}
+      contentContainerStyle={styles.dashboardContent}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
+      <View style={styles.dashboardMount}>
+        <Dashboard key={`dashboard-${reloadToken}`} />
+      </View>
+    </ScrollView>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -100,6 +125,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 16,
+  },
+  dashboardScroll: {
+    flex: 1,
+  },
+  dashboardContent: {
+    flexGrow: 1,
+  },
+  dashboardMount: {
+    flex: 1,
   },
   card: {
     backgroundColor: '#fff',

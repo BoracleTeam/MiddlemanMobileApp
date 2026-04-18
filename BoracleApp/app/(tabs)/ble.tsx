@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -357,6 +358,7 @@ export default function BleScreen() {
 
   const colorScheme = useColorScheme();
   const [hasStartedScan, setHasStartedScan] = useState(false);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [selectedMetricType, setSelectedMetricType] = useState<string>('');
 
   const {
@@ -490,10 +492,26 @@ export default function BleScreen() {
     startScan();
   };
 
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      if (isListening || connectedDeviceId) {
+        await disconnect();
+      }
+      clearPayloadLog();
+      clearSyncLog();
+      setHasStartedScan(true);
+      startScan();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [clearPayloadLog, clearSyncLog, connectedDeviceId, disconnect, isListening, startScan]);
+
   return (
     <ScrollView
       style={[styles.scroll, { backgroundColor: ui.pageBackground }]}
       contentContainerStyle={styles.scrollContent}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}
       keyboardShouldPersistTaps="handled">
       <View style={[styles.heroCard, { backgroundColor: ui.heroBackground, borderColor: ui.heroBorder }]}>
         <View style={styles.headerRow}>

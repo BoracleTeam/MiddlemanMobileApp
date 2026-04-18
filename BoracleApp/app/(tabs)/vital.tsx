@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import Svg, { Defs, LinearGradient, Path, Stop, Circle, Line as SvgLine, Rect } from 'react-native-svg';
@@ -264,6 +264,7 @@ export default function TabTwoScreen() {
   const [selectedMetric, setSelectedMetric] = useState<MetricKey>('HEART_RATE');
   const [selectedRange, setSelectedRange] = useState<MetricRange>('1d');
   const [loading, setLoading] = useState(true);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [latestByMetric, setLatestByMetric] = useState<Record<MetricKey, BoraclePayload | null>>({
@@ -279,7 +280,7 @@ export default function TabTwoScreen() {
     TEMPERATURE: [],
   });
 
-  const loadVitals = async () => {
+  const loadVitals = useCallback(async () => {
     try {
       setLoadError(null);
       await store.init();
@@ -336,7 +337,7 @@ export default function TabTwoScreen() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [language, selectedRange, store, t]);
 
   useEffect(() => {
     void loadVitals();
@@ -346,7 +347,16 @@ export default function TabTwoScreen() {
     }, 15000);
 
     return () => clearInterval(timer);
-  }, [selectedRange]);
+  }, [loadVitals]);
+
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      await loadVitals();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [loadVitals]);
 
   const selectedConfig = METRICS.find((metric) => metric.key === selectedMetric) ?? METRICS[0];
   const selectedSeries = seriesByMetric[selectedMetric];
@@ -379,7 +389,10 @@ export default function TabTwoScreen() {
   };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: ui.page }} contentContainerStyle={styles.page}>
+    <ScrollView
+      style={{ flex: 1, backgroundColor: ui.page }}
+      contentContainerStyle={styles.page}
+      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
       <View style={[styles.heroCard, { backgroundColor: ui.card, borderColor: ui.border }]}>
         <View style={styles.heroTopRow}>
           <View style={{ flex: 1 }}>
