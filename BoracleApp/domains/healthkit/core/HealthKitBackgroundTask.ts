@@ -1,6 +1,7 @@
 import { subscribeToChanges, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '@/domains/healthkit/adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getAuthCredentials } from '@/services/tokenManager';
 
 export function initHealthKitBackgroundObservers() {
   console.log('[HealthKitBackgroundTask] Registering background observers for foreground and headless delivery...');
@@ -10,6 +11,13 @@ export function initHealthKitBackgroundObservers() {
       subscribeToChanges(typeId as any, async () => {
         console.log(`[HealthKitBackgroundTask] OS trigger received for ${typeId}`);
         try {
+          const credentials = await getAuthCredentials();
+          const userId = credentials?.userId?.trim();
+          if (!userId) {
+            console.log(`[HealthKitBackgroundTask] Skip ${typeId}: no signed-in user`);
+            return;
+          }
+
           const store = getSharedPayloadStore();
           // Ensure store is ready in case app awoke in background
           await store.init();

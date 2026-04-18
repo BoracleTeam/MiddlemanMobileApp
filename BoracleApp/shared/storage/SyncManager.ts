@@ -2,6 +2,7 @@ import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { apiCall } from '@/services/apiClient';
 import { mapBleBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/bleIngestMapper';
 import { mapHealthKitBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/healthKitIngestMapper';
+import { getAuthCredentials } from '@/services/tokenManager';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
@@ -126,6 +127,19 @@ export class SyncManager {
       const dbIds = group.data.map((it) => it.db_id).filter((v): v is number => typeof v === 'number');
 
       try {
+        if (group.source === 'HEALTH_KIT') {
+          const credentials = await getAuthCredentials();
+          const userId = credentials?.userId?.trim();
+          if (!userId) {
+            await this.store.markSyncedAndDelete(dbIds);
+            this.logSyncEvent('SKIP_HEALTHKIT_UNAUTHENTICATED', {
+              source: group.source,
+              droppedCount: dbIds.length,
+            });
+            continue;
+          }
+        }
+
         const syncOptions = {
           syncMode: this.consecutiveFailures > 0 ? ('RETRY' as const) : ('BATCH' as const),
           networkType: network.networkType,
