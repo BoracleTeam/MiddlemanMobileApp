@@ -9,7 +9,7 @@ type ProfileSnapshot = {
   email?: string;
   phoneNumber?: string;
   avatarUri?: string;
-  birthYear?: number;
+  birthDate?: string; // ISO date string "yyyy-MM-dd"
   gender?: string;
   height?: number;
   weight?: number;
@@ -36,10 +36,13 @@ function isValidEmail(email?: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
-function isValidBirthYear(value?: number) {
+function isValidBirthYear(value?: string) {
   if (!value) return false;
-  const currentYear = new Date().getFullYear();
-  return value >= 1900 && value <= currentYear;
+  const parts = value.split('-');
+  if (parts.length !== 3) return false;
+  const year = parseInt(parts[0], 10);
+  if (isNaN(year) || year < 1900 || year > new Date().getFullYear()) return false;
+  return true;
 }
 
 function toProgressTone(percent: number) {
@@ -94,7 +97,7 @@ export function ProfileCompletionSection({
         labelVi: 'Năm sinh',
         labelEn: 'Birth year',
         icon: 'cake',
-        done: isValidBirthYear(userProfile?.birthYear),
+        done: isValidBirthYear(userProfile?.birthDate),
       },
       {
         key: 'gender',

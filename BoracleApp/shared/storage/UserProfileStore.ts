@@ -7,7 +7,8 @@ export type AppUserProfile = {
   phoneNumber?: string;
   avatarUri?: string;
   gender?: 'male' | 'female' | 'other';
-  dateOfBirth?: string;
+  dateOfBirth?: string; // ISO date string "yyyy-MM-dd" — matches backend birthDate field
+  birthDate?: string; // alias for dateOfBirth (API response uses birthDate)
   passwordHash?: string;
   role: string;
   lastSignInAt?: number;
@@ -39,6 +40,8 @@ async function ensureDatabase() {
 
 async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): Promise<void> {
   const database = await ensureDatabase();
+  // Support both dateOfBirth (local) and birthDate (API alias)
+  const dateOfBirth = profile.dateOfBirth ?? profile.birthDate ?? null;
   await database.runAsync(
     QUERIES.UPSERT_USER_PROFILE,
     scope,
@@ -47,7 +50,7 @@ async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): 
     profile.phoneNumber ?? null,
     profile.avatarUri ?? null,
     profile.gender ?? null,
-    profile.dateOfBirth ?? null,
+    dateOfBirth,
     profile.passwordHash ?? null,
     profile.role,
     profile.lastSignInAt ?? null,
@@ -77,6 +80,7 @@ async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | nul
     avatarUri: row.avatar_uri ?? undefined,
     gender: row.gender ?? undefined,
     dateOfBirth: row.date_of_birth ?? undefined,
+    birthDate: row.date_of_birth ?? undefined, // alias for API compatibility
     passwordHash: row.password_hash ?? undefined,
     role: row.role,
     lastSignInAt: row.last_sign_in_at ?? undefined,

@@ -11,7 +11,7 @@ type UserHeaderProps = {
     role: string;
     avatarUri?: string;
     phoneNumber?: string;
-    birthYear?: number;
+    birthDate?: string; // ISO date string "yyyy-MM-dd" from backend
     gender?: string;
     height?: number;
     weight?: number;
@@ -22,197 +22,253 @@ type UserHeaderProps = {
   onEditProfile: () => void;
 };
 
+function calcAge(birthDate: string | undefined): number | '--' {
+  if (!birthDate) return '--';
+  const parts = birthDate.split('-');
+  if (parts.length !== 3) return '--';
+  const birthYear = parseInt(parts[0], 10);
+  if (isNaN(birthYear) || birthYear < 1900 || birthYear > new Date().getFullYear()) return '--';
+  return new Date().getFullYear() - birthYear;
+}
+
+function calcBmi(height: number | undefined, weight: number | undefined): { value: string; label: string } {
+  if (!height || !weight || height <= 0 || weight <= 0) return { value: '--', label: '' };
+  const bmi = weight / ((height / 100) ** 2);
+  const bmiStr = bmi.toFixed(1);
+  const label =
+    bmi < 18.5
+      ? 'Thiếu cân'
+      : bmi < 25
+        ? 'Bình thường'
+        : bmi < 30
+          ? 'Thừa cân'
+          : 'Béo phì';
+  return { value: bmiStr, label };
+}
+
+const genderLabel = (gender: string | undefined, lang: 'vi' | 'en') => {
+  if (!gender) return '';
+  if (gender.toLowerCase() === 'male') return lang === 'vi' ? 'Nam' : 'Male';
+  if (gender.toLowerCase() === 'female') return lang === 'vi' ? 'Nữ' : 'Female';
+  return lang === 'vi' ? 'Khác' : 'Other';
+};
+
 export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar, onEditProfile }: UserHeaderProps) {
   const ui = useProfileTheme();
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
-  const avatarInitial = (userProfile?.fullName?.trim()?.charAt(0) || 'B').toUpperCase();
-  const heroPalette = ui.isDark
-    ? {
-        heroBg: '#0d1b28',
-        heroBorder: '#1e3f52',
-        accentMain: '#06b6d4',
-        accentSoft: '#0d2e3d',
-        textMain: '#ecf0f1',
-        textSub: '#7dd3fc',
-        infoBg: 'rgba(6, 182, 212, 0.08)',
-      }
-    : {
-        heroBg: '#0f4c81',
-        heroBorder: '#0f4c81',
-        accentMain: '#dbeafe',
-        accentSoft: '#0b3150',
-        buttonBg: '#154a75',
-        buttonText: '#dbeafe',
-        iconMain: '#dbeafe',
-        textMain: '#ffffff',
-        textSub: '#dbeafe',
-        infoBg: 'rgba(255, 255, 255, 0.12)',
-      };
 
-  const currentYear = new Date().getFullYear();
-  const age = userProfile?.birthYear ? currentYear - userProfile.birthYear : '--';
+  const avatarInitial = (userProfile?.fullName?.trim()?.charAt(0) || 'B').toUpperCase();
+  const age = calcAge(userProfile?.birthDate);
   const height = userProfile?.height || '--';
   const weight = userProfile?.weight || '--';
-  const bmi = userProfile?.height && userProfile?.weight
-    ? (userProfile.weight / ((userProfile.height / 100) ** 2)).toFixed(1)
-    : '--';
+  const bmiResult = calcBmi(userProfile?.height, userProfile?.weight);
+  const gender = genderLabel(userProfile?.gender, language);
 
-  const bmiNumeric = typeof bmi === 'string' ? Number(bmi) : NaN;
-  const bmiLabel = Number.isNaN(bmiNumeric)
-    ? '--'
-    : bmiNumeric < 18.5
-      ? uiString('Thiếu cân', 'Under')
-      : bmiNumeric < 25
-        ? uiString('Bình thường', 'Normal')
-        : bmiNumeric < 30
-          ? uiString('Thừa cân', 'Over')
-          : uiString('Béo phì', 'Obese');
+  // Deep blue navy palette — matches original design intent
+  const glass = ui.isDark
+    ? {
+        cardBg: '#0d1b28',
+        cardBorder: '#1e3f52',
+        topAccent: '#06b6d4',
+        avatarRing: '#06b6d4',
+        avatarInner: '#0f172a',
+        textPrimary: '#ecf0f1',
+        textSecondary: '#7dd3fc',
+        textMuted: '#64748b',
+        chipBg: 'rgba(6, 182, 212, 0.08)',
+        chipBorder: 'rgba(6, 182, 212, 0.20)',
+        chipText: '#7dd3fc',
+        infoBg: 'rgba(6, 182, 212, 0.06)',
+        infoBorder: 'rgba(6, 182, 212, 0.15)',
+        btnBg: '#0ea5e9',
+        btnText: '#ffffff',
+        iconColor: '#7dd3fc',
+      }
+    : {
+        cardBg: '#0f4c81',
+        cardBorder: '#0f4c81',
+        topAccent: '#38bdf8',
+        avatarRing: '#38bdf8',
+        avatarInner: '#ffffff',
+        textPrimary: '#ffffff',
+        textSecondary: '#dbeafe',
+        textMuted: '#bfdbfe',
+        chipBg: 'rgba(255, 255, 255, 0.12)',
+        chipBorder: 'rgba(255, 255, 255, 0.20)',
+        chipText: '#dbeafe',
+        infoBg: 'rgba(255, 255, 255, 0.10)',
+        infoBorder: 'rgba(255, 255, 255, 0.15)',
+        btnBg: '#38bdf8',
+        btnText: '#0f4c81',
+        iconColor: '#dbeafe',
+      };
 
-  const statCards = [
+  const vitalsCards = [
     {
       key: 'age',
-      icon: 'cake',
+      icon: 'cake' as const,
       label: uiString('Tuổi', 'Age'),
-      value: String(age),
+      value: typeof age === 'number' ? String(age) : '--',
       unit: '',
       accent: '#f59e0b',
     },
     {
       key: 'height',
-      icon: 'straighten',
+      icon: 'straighten' as const,
       label: uiString('Chiều cao', 'Height'),
-      value: String(height),
+      value: typeof height === 'number' ? String(Math.round(height)) : '--',
       unit: 'cm',
       accent: '#0ea5e9',
     },
     {
       key: 'weight',
-      icon: 'monitor-weight',
+      icon: 'monitor-weight' as const,
       label: uiString('Cân nặng', 'Weight'),
-      value: String(weight),
+      value: typeof weight === 'number' ? String(Math.round(weight)) : '--',
       unit: 'kg',
       accent: '#a855f7',
     },
     {
       key: 'bmi',
-      icon: 'favorite',
-      label: `BMI${bmiLabel !== '--' ? ` • ${bmiLabel}` : ''}`,
-      value: String(bmi),
+      icon: 'favorite' as const,
+      label: `BMI${bmiResult.label ? ` · ${bmiResult.label}` : ''}`,
+      value: bmiResult.value,
       unit: '',
       accent: '#10b981',
     },
-  ] as const;
+  ];
 
   return (
     <View style={styles.container}>
-      <View style={[styles.heroCard, { backgroundColor: heroPalette.heroBg, borderColor: heroPalette.heroBorder }]}> 
-        <View style={[styles.heroStripe, { backgroundColor: heroPalette.accentMain }]} />
-
-        <View style={styles.heroTopRow}>
+      {/* Hero Card */}
+      <View style={[styles.heroCard, { backgroundColor: glass.cardBg, borderColor: glass.cardBorder }]}>
+        {/* Content */}
+        <View style={styles.heroContent}>
+          {/* Left: Avatar */}
           <Pressable style={styles.avatarContainer} onPress={onEditAvatar}>
-            <View
-              style={[
-                styles.avatarHalo,
-                {
-                  borderColor: 'rgba(255, 255, 255, 0.95)',
-                  backgroundColor: 'rgba(255, 255, 255, 0.95)',
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.avatarWrap,
-                  {
-                    backgroundColor: ui.avatarBackground,
-                    borderColor: 'rgba(255, 255, 255, 0.95)',
-                  },
-                ]}
-              >
+            <View style={[styles.avatarRing, { borderColor: glass.avatarRing }]}>
+              <View style={[styles.avatarCircle, { backgroundColor: glass.avatarInner }]}>
                 {userProfile?.avatarUri ? (
                   <Image source={{ uri: userProfile.avatarUri }} style={styles.avatarImage} contentFit="cover" />
                 ) : (
-                  <Text style={[styles.avatarInitial, { color: heroPalette.iconMain ?? heroPalette.accentMain }]}>{avatarInitial}</Text>
+                  <Text style={[styles.avatarInitial, { color: glass.avatarRing }]}>{avatarInitial}</Text>
                 )}
-                <View style={[styles.statusBadge, { backgroundColor: ui.successColor, borderColor: heroPalette.heroBg }]}>
-                  <View style={styles.statusBadgeInner} />
+              </View>
+              <View style={[styles.editAvatarBadge, { backgroundColor: glass.topAccent }]}>
+                <MaterialIcons name="camera-alt" size={11} color="#fff" />
+              </View>
+            </View>
+          </Pressable>
+
+          {/* Right: Info */}
+          <View style={styles.infoColumn}>
+            {/* Name */}
+            <View style={styles.nameRow}>
+              <Text style={[styles.userName, { color: glass.textPrimary }]} numberOfLines={1}>
+                {userProfile?.fullName || 'Boracle User'}
+              </Text>
+              {/* Inline edit button */}
+              <Pressable
+                style={[styles.editIconBtn, { backgroundColor: glass.chipBg, borderColor: glass.chipBorder }]}
+                onPress={onEditProfile}
+                hitSlop={8}
+              >
+                <MaterialIcons name="edit" size={13} color={glass.chipText} />
+              </Pressable>
+            </View>
+
+            {/* Role badge */}
+            <View style={[styles.roleBadge, { backgroundColor: glass.chipBg, borderColor: glass.chipBorder }]}>
+              <MaterialIcons name="verified-user" size={12} color={glass.chipText} />
+              <Text style={[styles.roleText, { color: glass.chipText }]}>{userProfile?.role || 'USER'}</Text>
+            </View>
+
+            {/* Email */}
+            <View style={styles.contactRow}>
+              <MaterialIcons name="mail" size={13} color={glass.iconColor} />
+              <Text style={[styles.contactText, { color: glass.textSecondary }]} numberOfLines={1}>
+                {userProfile?.email || 'user@boracle.app'}
+              </Text>
+            </View>
+
+            {/* Phone */}
+            <View style={styles.contactRow}>
+              <MaterialIcons name="call" size={13} color={glass.iconColor} />
+              <Text style={[styles.contactText, { color: glass.textSecondary }]} numberOfLines={1}>
+                {userProfile?.phoneNumber || uiString('Chưa cập nhật', 'Not set')}
+              </Text>
+            </View>
+
+            {/* Gender + Sync row */}
+            <View style={styles.metaRow}>
+              {gender ? (
+                <View style={[styles.metaBadge, { backgroundColor: glass.chipBg, borderColor: glass.chipBorder }]}>
+                  <MaterialIcons name="wc" size={12} color={glass.chipText} />
+                  <Text style={[styles.metaBadgeText, { color: glass.chipText }]}>{gender}</Text>
                 </View>
+              ) : null}
+              <View style={[styles.metaBadge, { backgroundColor: glass.infoBg, borderColor: glass.infoBorder }]}>
+                <MaterialIcons name="cloud-done" size={12} color={glass.iconColor} />
+                <Text style={[styles.metaBadgeText, { color: glass.iconColor }]} numberOfLines={1}>
+                  {syncStatusText}
+                </Text>
               </View>
             </View>
-          </Pressable>
-
-          <View style={[styles.heroInfoPanel, { backgroundColor: heroPalette.infoBg, borderColor: `${heroPalette.accentMain}33` }]}>
-            <Text style={[styles.label, { color: heroPalette.textSub }]}>{uiString('Hồ sơ cá nhân', 'Personal Profile')}</Text>
-            <Text style={[styles.name, { color: heroPalette.textMain }]} numberOfLines={1}>
-              {userProfile?.fullName ?? 'Boracle User'}
-            </Text>
-
-            <View style={styles.contactRow}>
-              <View style={[styles.contactIconWrap, { backgroundColor: `${heroPalette.accentMain}1f` }]}>
-                <MaterialIcons name="mail" size={13} color={heroPalette.iconMain ?? heroPalette.accentMain} />
-              </View>
-              <Text style={[styles.email, { color: heroPalette.textSub }]} numberOfLines={1}>
-                {userProfile?.email ?? 'user@boracle.app'}
-              </Text>
-            </View>
-
-            <View style={styles.contactRow}>
-              <View style={[styles.contactIconWrap, { backgroundColor: `${heroPalette.accentMain}1f` }]}>
-                <MaterialIcons name="call" size={13} color={heroPalette.iconMain ?? heroPalette.accentMain} />
-              </View>
-              <Text style={[styles.phone, { color: heroPalette.textSub }]} numberOfLines={1}>
-                {userProfile?.phoneNumber ?? uiString('Chưa cập nhật số điện thoại', 'Phone number not set')}
-              </Text>
-            </View>
           </View>
-
-        </View>
-
-        <View style={styles.heroMetaRow}>
-          <View style={[styles.syncBadge, { backgroundColor: heroPalette.infoBg, borderColor: `${heroPalette.accentMain}33` }]}>
-            <MaterialIcons name="cloud-done" size={15} color={heroPalette.iconMain ?? heroPalette.accentMain} />
-            <Text style={[styles.syncBadgeText, { color: heroPalette.textSub }]} numberOfLines={1}>
-              {syncStatusText}
-            </Text>
-          </View>
-
-          <View style={[styles.roleBadge, { backgroundColor: heroPalette.infoBg, borderColor: `${heroPalette.accentMain}33` }]}>
-            <MaterialIcons name="verified-user" size={14} color={heroPalette.iconMain ?? heroPalette.accentMain} />
-            <Text style={[styles.roleBadgeText, { color: heroPalette.textSub }]}>{userProfile?.role ?? 'USER'}</Text>
-          </View>
-
-          <Pressable
-            style={({ pressed }) => [
-              styles.editCompactBtn,
-              { backgroundColor: heroPalette.buttonBg ?? heroPalette.accentMain, borderColor: `${heroPalette.accentMain}22` },
-              pressed && { opacity: 0.88 },
-            ]}
-            onPress={onEditProfile}
-            accessibilityRole="button"
-            accessibilityLabel={uiString('Chỉnh sửa hồ sơ', 'Edit Profile')}
-          >
-            <MaterialIcons name="edit" size={14} color={heroPalette.buttonText ?? '#fff'} />
-            <Text style={[styles.editCompactText, { color: heroPalette.buttonText ?? '#fff' }]}>{uiString('Sửa', 'Edit')}</Text>
-          </Pressable>
         </View>
       </View>
 
-      <View style={[styles.vitalsGrid, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
-        {statCards.map((item) => (
-          <View key={item.key} style={[styles.vitalItem, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}>
-            <View style={styles.vitalHead}>
-              <View style={[styles.vitalIconWrap, { backgroundColor: `${item.accent}22` }]}>
-                <MaterialIcons name={item.icon} size={15} color={item.accent} />
+      {/* Vitals Grid */}
+      <View style={[styles.vitalsCard, { backgroundColor: glass.cardBg, borderColor: glass.cardBorder }]}>
+        <Text style={[styles.vitalsSectionTitle, { color: glass.textPrimary }]}>
+          {uiString('Chỉ số cơ thể', 'Body Metrics')}
+        </Text>
+        <View style={styles.vitalsGrid}>
+          {vitalsCards.map((item) => {
+            const isBmi = item.key === 'bmi';
+            const isAge = item.key === 'age';
+            const showLabel = isBmi && bmiResult.label;
+            return (
+              <View
+                key={item.key}
+                style={[styles.vitalItem, { backgroundColor: glass.infoBg, borderColor: glass.infoBorder }]}
+              >
+                <View style={[styles.vitalIconWrap, { backgroundColor: `${item.accent}18` }]}>
+                  <MaterialIcons name={item.icon} size={15} color={item.accent} />
+                </View>
+                <View style={styles.vitalTextStack}>
+                  <Text style={[styles.vitalLabel, { color: glass.textMuted }]} numberOfLines={1}>
+                    {item.label}
+                  </Text>
+                  <View style={styles.vitalValueRow}>
+                    <Text
+                      style={[
+                        styles.vitalValue,
+                        {
+                          color: isBmi
+                            ? item.accent
+                            : isAge
+                              ? '#f59e0b'
+                              : glass.textPrimary,
+                        },
+                      ]}
+                    >
+                      {item.value}
+                    </Text>
+                    {!!item.unit && (
+                      <Text style={[styles.vitalUnit, { color: glass.textMuted }]}>{item.unit}</Text>
+                    )}
+                  </View>
+                  {showLabel ? (
+                    <Text style={[styles.bmiCategoryLabel, { color: item.accent }]}>
+                      {bmiResult.label}
+                    </Text>
+                  ) : null}
+                </View>
               </View>
-              <Text style={[styles.vitalLabel, { color: ui.textMuted }]} numberOfLines={1}>
-                {item.label}
-              </Text>
-            </View>
-            <Text style={[styles.vitalValue, { color: item.key === 'bmi' ? ui.primaryButton : ui.textPrimary }]}>
-              {item.value}
-              {!!item.unit && <Text style={[styles.vitalUnit, { color: ui.textMuted }]}> {item.unit}</Text>}
-            </Text>
-          </View>
-        ))}
+            );
+          })}
+        </View>
       </View>
     </View>
   );
@@ -220,60 +276,38 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
 
 const styles = StyleSheet.create({
   container: {
-    gap: 16,
+    gap: 14,
   },
   heroCard: {
-    position: 'relative',
-    padding: 20,
-    borderRadius: 24,
+    borderRadius: 22,
     borderWidth: 1.5,
+    padding: 20,
     gap: 14,
-    overflow: 'hidden',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.05,
     shadowRadius: 14,
   },
-  heroAccentLarge: {
-    display: 'none',
-  },
-  heroAccentSmall: {
-    display: 'none',
-  },
-  heroStripe: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 6,
-    opacity: 1,
-  },
-  heroTopRow: {
+  heroContent: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 14,
-    minHeight: 104,
   },
   avatarContainer: {
-    position: 'relative',
-    width: 100,
-    height: 100,
+    flexShrink: 0,
   },
-  avatarHalo: {
-    borderWidth: 1,
-    borderRadius: 999,
-    padding: 2,
-    width: '100%',
-    height: '100%',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
+  avatarRing: {
+    width: 86,
+    height: 86,
+    borderRadius: 43,
+    borderWidth: 2,
+    padding: 2.5,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  avatarWrap: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 999,
-    borderWidth: 1,
+  avatarCircle: {
+    width: 77,
+    height: 77,
+    borderRadius: 39,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -281,171 +315,160 @@ const styles = StyleSheet.create({
   avatarImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 999,
   },
   avatarInitial: {
-    fontSize: 38,
+    fontSize: 32,
     fontWeight: '800',
   },
-  statusBadge: {
+  editAvatarBadge: {
     position: 'absolute',
-    right: 1,
     bottom: 1,
-    width: 18,
-    height: 18,
-    borderRadius: 999,
+    right: 1,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
+    borderColor: '#fff',
   },
-  statusBadgeInner: {
-    width: 6,
-    height: 6,
-    borderRadius: 999,
-    backgroundColor: '#ffffff',
-  },
-  heroInfo: {
+  infoColumn: {
     flex: 1,
-    gap: 2,
+    gap: 6,
   },
-  heroInfoPanel: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 5,
-    justifyContent: 'center',
-  },
-  contactRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  contactIconWrap: {
-    width: 22,
-    height: 22,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  label: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 1,
-    textTransform: 'uppercase',
-  },
-  name: {
-    fontSize: 21,
-    fontWeight: '800',
-  },
-  email: {
-    fontSize: 13,
-    fontWeight: '600',
-    flex: 1,
-  },
-  phone: {
-    fontSize: 13,
-    fontWeight: '600',
-    flex: 1,
-  },
-  heroMetaRow: {
+  nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flexWrap: 'wrap',
   },
-  syncBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 14,
-    borderWidth: 1,
-    gap: 6,
+  userName: {
+    fontSize: 21,
+    fontWeight: '800',
+    letterSpacing: 0.2,
     flex: 1,
   },
-  syncBadgeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    flex: 1,
-  },
-  roleBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  roleBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-  },
-  editCompactBtn: {
-    flexDirection: 'row',
+  editIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 12,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  roleBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
     borderWidth: 1,
   },
-  editCompactText: {
-    fontSize: 12,
+  roleText: {
+    fontSize: 10,
     fontWeight: '800',
     textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  contactText: {
+    fontSize: 13,
+    fontWeight: '500',
+    flex: 1,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flexWrap: 'wrap',
+    marginTop: 2,
+  },
+  metaBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+    maxWidth: '60%',
+  },
+  metaBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  vitalsCard: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    gap: 14,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+  },
+  vitalsSectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
     letterSpacing: 0.3,
   },
   vitalsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    padding: 10,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    gap: 8,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.03,
-    shadowRadius: 10,
+    gap: 10,
   },
   vitalItem: {
-    width: '48%',
-    alignItems: 'flex-start',
-    gap: 8,
+    width: '47.5%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     borderWidth: 1,
     borderRadius: 14,
     paddingVertical: 11,
-    paddingHorizontal: 11,
-  },
-  vitalHead: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    paddingHorizontal: 12,
   },
   vitalIconWrap: {
-    width: 23,
-    height: 23,
-    borderRadius: 8,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
+  },
+  vitalTextStack: {
+    flex: 1,
+    gap: 1,
+  },
+  vitalLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  vitalValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 3,
   },
   vitalValue: {
     fontSize: 20,
     fontWeight: '800',
+    letterSpacing: -0.3,
   },
   vitalUnit: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
   },
-  vitalLabel: {
-    flex: 1,
-    fontSize: 11,
+  bmiCategoryLabel: {
+    fontSize: 10,
     fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 0.4,
+    letterSpacing: 0.3,
   },
 });

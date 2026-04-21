@@ -3,7 +3,7 @@ import { UserResponse } from './authService';
 
 export type UpdateProfilePayload = {
   fullName?: string;
-  birthYear?: number;
+  birthDate?: string; // ISO date string "yyyy-MM-dd" — maps to backend LocalDate field
   gender?: string; // 'male' | 'female' | 'other'
   height?: number;
   weight?: number;

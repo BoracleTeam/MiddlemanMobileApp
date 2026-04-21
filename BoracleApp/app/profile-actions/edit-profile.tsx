@@ -204,7 +204,8 @@ export default function EditProfileScreen() {
 		setWeightValue(data.weight ? String(Math.round(data.weight)) : '');
 		setGoal(data.goal || '');
 		setAvatarUrl(data.avatarUrl || '');
-		setBirthDate(data.birthYear ? new Date(data.birthYear, 0, 1) : null);
+		// Parse ISO date string "yyyy-MM-dd" from backend
+		setBirthDate(data.birthDate ? new Date(data.birthDate + 'T00:00:00') : null);
 	}, []);
 
 	const fetchProfile = useCallback(
@@ -305,14 +306,14 @@ export default function EditProfileScreen() {
 				finalAvatarUrl = avatarRes.avatarUrl;
 			}
 
-			const updatedUser = await updateProfile({
-				fullName: cleanedName,
-				birthYear: birthDate ? birthDate.getFullYear() : undefined,
-				gender: gender || undefined,
-				height: heightValue ? parseFloat(heightValue) : undefined,
-				weight: weightValue ? parseFloat(weightValue) : undefined,
-				goal: goal || undefined,
-			});
+		const updatedUser = await updateProfile({
+			fullName: cleanedName,
+			birthDate: birthDate ? birthDate.toISOString().split('T')[0] : undefined,
+			gender: gender || undefined,
+			height: heightValue ? parseFloat(heightValue) : undefined,
+			weight: weightValue ? parseFloat(weightValue) : undefined,
+			goal: goal || undefined,
+		});
 
 			const localProfile = await getCurrentUserProfile();
 			if (localProfile) {

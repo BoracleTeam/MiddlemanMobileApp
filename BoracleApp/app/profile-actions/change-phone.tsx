@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
 import { MaterialIcons } from '@expo/vector-icons';
 import { getApp } from '@react-native-firebase/app';
 import { FirebaseAuthTypes, getAuth, signInWithPhoneNumber, signOut } from '@react-native-firebase/auth';
@@ -10,25 +11,31 @@ import { changePhoneNumber } from '@/services/userService';
 import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 
 function normalizePhoneToE164(rawInput: string) {
-  const compact = rawInput.trim().replace(/[\s().-]/g, '');
+  const input = rawInput.trim();
 
-  if (!compact) {
+  if (!input) {
     return '';
   }
 
-  if (compact.startsWith('+')) {
-    return compact;
+  if (input.startsWith('+')) {
+    const digits = input.slice(1).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
   }
 
-  if (compact.startsWith('0')) {
-    return `+84${compact.slice(1)}`;
+  const digitsOnly = input.replace(/\D/g, '');
+  if (!digitsOnly) {
+    return '';
   }
 
-  if (compact.startsWith('84')) {
-    return `+${compact}`;
+  if (digitsOnly.startsWith('0')) {
+    return `+84${digitsOnly.slice(1)}`;
   }
 
-  return `+${compact}`;
+  if (digitsOnly.startsWith('84')) {
+    return `+${digitsOnly}`;
+  }
+
+  return `+${digitsOnly}`;
 }
 
 export default function ChangePhoneScreen() {
@@ -86,18 +93,13 @@ export default function ChangePhoneScreen() {
   }
 
   const validatePhone = () => {
-    if (normalizedPhone.length < 10 || normalizedPhone.length > 20) {
+    if (!/^\+[1-9]\d{7,14}$/.test(normalizedPhone)) {
       Alert.alert(
         tr('Số điện thoại không hợp lệ', 'Invalid phone number'),
-        tr('Số điện thoại phải từ 10 đến 20 ký tự.', 'Phone number must be between 10 and 20 characters.')
-      );
-      return false;
-    }
-
-    if (!normalizedPhone.startsWith('+')) {
-      Alert.alert(
-        tr('Sai định dạng số', 'Invalid format'),
-        tr('Số điện thoại cần ở định dạng quốc tế, ví dụ +84901234567.', 'Phone number must be in international format, e.g. +84901234567.')
+        tr(
+          'Số điện thoại cần ở định dạng quốc tế E.164, ví dụ +84901234567.',
+          'Phone number must be in E.164 format, for example +84901234567.'
+        )
       );
       return false;
     }
@@ -106,6 +108,39 @@ export default function ChangePhoneScreen() {
   };
 
   const handleSendOtp = async () => {
+    if (Platform.OS === 'web') {
+      Alert.alert(
+        tr('Không hỗ trợ trên Web', 'Not supported on web'),
+        tr(
+          'Luồng OTP SMS đổi số hiện chạy bằng Firebase native. Hãy dùng iOS/Android dev client.',
+          'This phone OTP flow uses native Firebase. Use iOS/Android dev client.'
+        )
+      );
+      return;
+    }
+
+    if ((Constants as any).appOwnership === 'expo') {
+      Alert.alert(
+        tr('Không hỗ trợ trong Expo Go', 'Not supported in Expo Go'),
+        tr(
+          'Firebase Phone Auth cần native module. Hãy chạy development build trên máy thật.',
+          'Firebase Phone Auth requires native modules. Run a development build on a real device.'
+        )
+      );
+      return;
+    }
+
+    if ((Constants as any).isDevice === false) {
+      Alert.alert(
+        tr('Cần máy thật', 'Real device required'),
+        tr(
+          'SMS OTP Firebase thường không ổn định trên simulator/emulator. Hãy test bằng máy thật.',
+          'Firebase SMS OTP is often unreliable on simulators/emulators. Test on a real device.'
+        )
+      );
+      return;
+    }
+
     if (!validatePhone()) {
       return;
     }
@@ -117,6 +152,7 @@ export default function ChangePhoneScreen() {
 
     setSendingOtp(true);
     try {
+      await signOut(authInstance).catch(() => undefined);
       const result = await signInWithPhoneNumber(authInstance, normalizedPhone);
       setConfirmation(result);
       setFirebaseIdToken(null);
@@ -269,7 +305,7 @@ export default function ChangePhoneScreen() {
             placeholder={tr('Ví dụ: +84901234567 hoặc 0901234567', 'Example: +84901234567 or 0901234567')}
             placeholderTextColor={ui.textMuted}
             value={newPhoneNumber}
-            onChangeText={(value) => {
+            onChangeText={(value: string) => {
               setNewPhoneNumber(value);
               setFirebaseIdToken(null);
               setVerifiedPhoneNumber(null);
