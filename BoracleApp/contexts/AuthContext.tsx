@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { getAuthCredentials, isUserLoggedIn, clearAuthCredentials, StoredAuthCredentials } from '../services/tokenManager';
 import { clearCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { logoutCurrentSession } from '@/services/userService';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -54,6 +55,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const handleLogout = async () => {
     try {
+      try {
+        await logoutCurrentSession();
+      } catch (error) {
+        // Continue local logout even if server-side logout fails.
+        console.warn('Backend logout failed, continuing local logout.', error);
+      }
+
       await clearCurrentUserProfile();
       await clearAuthCredentials();
       setIsLoggedIn(false);

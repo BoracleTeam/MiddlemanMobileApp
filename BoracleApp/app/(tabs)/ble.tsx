@@ -446,19 +446,21 @@ export default function BleScreen() {
   const flow2State = isConnecting ? 'IN_PROGRESS' : !!connectedDeviceId ? 'DONE' : 'READY';
   const flow3State = isListening ? 'IN_PROGRESS' : payloadLog.length > 0 || bufferSize > 0 ? 'DONE' : 'READY';
   const flow4State = isListening || isConnecting ? 'ARMED' : 'READY';
+  
+  const isDark = colorScheme === 'dark';
   const ui = useMemo(
     () => ({
-      pageBackground: '#eef3f9',
-      cardBackground: '#ffffff',
-      cardBorder: '#d8e2ee',
-      heroBackground: '#e5f2fa',
-      heroBorder: '#b8d8ea',
-      textPrimary: '#0f172a',
-      textSecondary: '#475569',
-      monoBackground: '#f8fafc',
-      divider: '#d8e2ee',
+      pageBackground: isDark ? '#0b1220' : '#eef3f9',
+      cardBackground: isDark ? 'rgba(30, 41, 59, 0.6)' : '#ffffff',
+      cardBorder: isDark ? 'rgba(255, 255, 255, 0.08)' : '#d8e2ee',
+      heroBackground: isDark ? 'rgba(16, 35, 58, 0.7)' : '#e5f2fa',
+      heroBorder: isDark ? 'rgba(31, 59, 88, 0.8)' : '#b8d8ea',
+      textPrimary: isDark ? '#f8fafc' : '#0f172a',
+      textSecondary: isDark ? '#94a3b8' : '#475569',
+      monoBackground: isDark ? 'rgba(15, 23, 42, 0.6)' : '#f8fafc',
+      divider: isDark ? 'rgba(255, 255, 255, 0.06)' : '#d8e2ee',
     }),
-    [colorScheme]
+    [isDark]
   );
 
   const deviceKinds = useMemo(() => {
@@ -649,9 +651,9 @@ export default function BleScreen() {
         </ThemedText>
         <View style={styles.supportedWrap}>
           {supportedDeviceTypes.map((item) => (
-            <View key={item.label} style={styles.supportedItem}>
-              <Text style={styles.supportedTitle}>{item.label}</Text>
-              <Text style={styles.supportedPurpose}>{item.purpose}</Text>
+            <View key={item.label} style={[styles.supportedItem, { backgroundColor: ui.cardBackground, borderColor: ui.divider }]}>
+              <Text style={[styles.supportedTitle, { color: ui.textPrimary }]}>{item.label}</Text>
+              <Text style={[styles.supportedPurpose, { color: ui.textSecondary }]}>{item.purpose}</Text>
             </View>
           ))}
         </View>
@@ -666,10 +668,10 @@ export default function BleScreen() {
         </ThemedText>
         <View style={styles.supportedWrap}>
           {capabilityLegend.map((tag) => (
-            <View key={tag.id} style={styles.supportedItem}>
-              <Text style={styles.supportedTitle}>{tag.group} · {tag.label}</Text>
-              <Text style={styles.supportedPurpose}>{translateCapabilityDescription(tag.description, language)}</Text>
-              <Text style={styles.capabilitySignals}>{tr(language, 'Tín hiệu', 'Signals')}: {tag.signals.join(', ')}</Text>
+            <View key={tag.id} style={[styles.supportedItem, { backgroundColor: ui.cardBackground, borderColor: ui.divider }]}>
+              <Text style={[styles.supportedTitle, { color: ui.textPrimary }]}>{tag.group} · {tag.label}</Text>
+              <Text style={[styles.supportedPurpose, { color: ui.textSecondary }]}>{translateCapabilityDescription(tag.description, language)}</Text>
+              <Text style={[styles.capabilitySignals, { color: ui.textSecondary }]}>{tr(language, 'Tín hiệu', 'Signals')}: {tag.signals.join(', ')}</Text>
             </View>
           ))}
         </View>
@@ -685,8 +687,8 @@ export default function BleScreen() {
           {deviceKinds.length > 0 && (
             <View style={styles.kindWrap}>
               {deviceKinds.map((item) => (
-                <View key={item.label} style={styles.kindPill}>
-                  <Text style={styles.kindPillText}>
+                <View key={item.label} style={[styles.kindPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15, 23, 42, 0.08)' }]}>
+                  <Text style={[styles.kindPillText, { color: ui.textPrimary }]}>
                     {item.label}: {item.count}
                   </Text>
                 </View>
@@ -881,8 +883,8 @@ function BleDeviceRow({
         {capabilityTags.length > 0 ? (
           <View style={styles.capabilityWrap}>
             {capabilityTags.map((tag) => (
-              <View key={tag.id} style={styles.capabilityChip}>
-                <Text style={styles.capabilityChipText}>{tag.label}</Text>
+              <View key={tag.id} style={[styles.capabilityChip, { backgroundColor: ui.divider }]}>
+                <Text style={[styles.capabilityChipText, { color: ui.textPrimary }]}>{tag.label}</Text>
               </View>
             ))}
           </View>
@@ -903,20 +905,26 @@ function BleDeviceRow({
 }
 
 function Row({ label, value }: { label: string; value: string }) {
+  const isDark = useColorScheme() === 'dark';
+  const color1 = isDark ? '#94a3b8' : '#475569';
+  const color2 = isDark ? '#f8fafc' : '#0f172a';
   return (
     <View style={styles.row}>
-      <ThemedText style={styles.rowLabel} darkColor="#475569">{label}</ThemedText>
-      <ThemedText style={styles.rowValue} darkColor="#0f172a">{value}</ThemedText>
+      <Text style={[styles.rowLabel, { color: color1 }]}>{label}</Text>
+      <Text style={[styles.rowValue, { color: color2 }]}>{value}</Text>
     </View>
   );
 }
 
 function MiniKpi({ label, value, tone }: { label: string; value: string; tone: 'ok' | 'warn' | 'idle' }) {
+  const isDark = useColorScheme() === 'dark';
+  const text1 = isDark ? '#cbd5e1' : '#475569';
+  const text2 = isDark ? '#ffffff' : '#0f172a';
   return (
-    <View style={styles.kpiItem}>
+    <View style={[styles.kpiItem, { backgroundColor: isDark ? 'rgba(30,30,40,0.6)' : 'rgba(255,255,255,0.65)' }]}>
       <View style={[styles.kpiDot, tone === 'ok' ? styles.dotOk : tone === 'warn' ? styles.dotWarn : styles.dotIdle]} />
-      <Text style={styles.kpiLabel}>{label}</Text>
-      <Text style={styles.kpiValue}>{value}</Text>
+      <Text style={[styles.kpiLabel, { color: text1 }]}>{label}</Text>
+      <Text style={[styles.kpiValue, { color: text2 }]}>{value}</Text>
     </View>
   );
 }
@@ -934,6 +942,10 @@ function FlowStepCard({
   state: 'DONE' | 'IN_PROGRESS' | 'READY' | 'ARMED';
   detail: string;
 }) {
+  const isDark = useColorScheme() === 'dark';
+  const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+  const textSecondary = isDark ? '#94a3b8' : '#475569';
+  const borderCol = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(120,120,120,0.35)';
   const stateLabel =
     state === 'DONE'
       ? tr(language, 'Hoàn tất', 'Done')
@@ -943,10 +955,10 @@ function FlowStepCard({
           ? tr(language, 'Sẵn sàng', 'Armed')
           : tr(language, 'Chờ', 'Ready');
   return (
-    <View style={styles.flowItem}>
+    <View style={[styles.flowItem, { borderColor: borderCol }]}>
       <View style={styles.flowTop}>
         <Text style={styles.flowStep}>{step}</Text>
-        <Text style={styles.flowTitle}>{title}</Text>
+        <Text style={[styles.flowTitle, { color: textPrimary }]}>{title}</Text>
         <View style={[
           styles.flowStatePill,
           state === 'DONE' ? styles.pillOk : state === 'IN_PROGRESS' ? styles.pillWarn : state === 'ARMED' ? styles.pillInfo : styles.pillIdle,
@@ -954,7 +966,7 @@ function FlowStepCard({
           <Text style={styles.pillText}>{stateLabel}</Text>
         </View>
       </View>
-      <Text style={styles.flowDetail}>{detail}</Text>
+      <Text style={[styles.flowDetail, { color: textSecondary }]}>{detail}</Text>
     </View>
   );
 }

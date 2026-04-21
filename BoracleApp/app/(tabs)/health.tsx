@@ -128,17 +128,18 @@ export default function HealthKitScreen() {
 
   const isFetching = status === 'fetching';
   
+  const isDark = colorScheme === 'dark';
   const ui = useMemo(() => ({
-      pageBackground: '#eef3f9',
-      cardBackground: '#ffffff',
-      cardBorder: '#d8e2ee',
-      heroBackground: '#fae5e6',
-      heroBorder: '#eab8bf',
-      textPrimary: '#0f172a',
-      textSecondary: '#475569',
-      monoBackground: '#f8fafc',
-      divider: '#d8e2ee',
-  }), [colorScheme]);
+      pageBackground: isDark ? '#0b1220' : '#eef3f9',
+      cardBackground: isDark ? 'rgba(30, 41, 59, 0.6)' : '#ffffff',
+      cardBorder: isDark ? 'rgba(255, 255, 255, 0.08)' : '#d8e2ee',
+      heroBackground: isDark ? 'rgba(76, 5, 25, 0.6)' : '#fae5e6',
+      heroBorder: isDark ? 'rgba(136, 19, 55, 0.8)' : '#eab8bf',
+      textPrimary: isDark ? '#f8fafc' : '#0f172a',
+      textSecondary: isDark ? '#94a3b8' : '#475569',
+      monoBackground: isDark ? 'rgba(15, 23, 42, 0.6)' : '#f8fafc',
+      divider: isDark ? 'rgba(255, 255, 255, 0.06)' : '#d8e2ee',
+  }), [isDark]);
 
   const flow1State = isAuthorized ? 'DONE' : 'READY';
   const flow3State = isFetching ? 'IN_PROGRESS' : hasStartedSync ? 'DONE' : 'READY';
@@ -403,20 +404,25 @@ function MetricCard({ metricType, metric, language }: { metricType: string, metr
        : metric?.payload.value !== undefined ? String(metric.payload.value) : '--';
   const unitStr = metric?.unit || '';
 
+  const isDark = useColorScheme() === 'dark';
+  const bg = isDark ? meta.iconColor + '20' : meta.bg;
+  const border = isDark ? meta.iconColor + '40' : meta.border;
+  const text = isDark ? '#f8fafc' : meta.text;
+
   return (
-    <View style={[styles.miniMetricCard, { backgroundColor: meta.bg, borderColor: meta.border }]}>
+    <View style={[styles.miniMetricCard, { backgroundColor: bg, borderColor: border }]}>
        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
          <View style={[styles.miniMetricIcon, { backgroundColor: meta.iconBg }]}>
             <MaterialIcons name={meta.icon as any} size={18} color={meta.iconColor} />
          </View>
-         {metric && <Text style={{ fontSize: 10, opacity: 0.6, color: meta.text, fontWeight: '500' }}>{formatTime(metric.timestamp, language)}</Text>}
+         {metric && <Text style={{ fontSize: 10, opacity: 0.6, color: text, fontWeight: '500' }}>{formatTime(metric.timestamp, language)}</Text>}
        </View>
        <View style={{ marginTop: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
-             <Text style={[{ fontSize: 24, fontWeight: '800', color: meta.text }]}>{valStr}</Text>
-             {!!unitStr && <Text style={[{ fontSize: 13, fontWeight: '600', color: meta.text, opacity: 0.7 }]}>{unitStr}</Text>}
+             <Text style={[{ fontSize: 24, fontWeight: '800', color: text }]}>{valStr}</Text>
+             {!!unitStr && <Text style={[{ fontSize: 13, fontWeight: '600', color: text, opacity: 0.7 }]}>{unitStr}</Text>}
           </View>
-          <Text style={[{ fontSize: 12, fontWeight: '600', color: meta.text, opacity: 0.7, marginTop: 2 }]}>
+          <Text style={[{ fontSize: 12, fontWeight: '600', color: text, opacity: 0.7, marginTop: 2 }]}>
              {tr(language, meta.vi, meta.en)}
           </Text>
        </View>
@@ -460,25 +466,35 @@ function getMetricMetadata(metricType: string) {
 // ---- Shared Render Components ----
 
 function Row({ label, value }: { label: string; value: string }) {
+  const isDark = useColorScheme() === 'dark';
+  const color1 = isDark ? '#94a3b8' : '#475569';
+  const color2 = isDark ? '#f8fafc' : '#0f172a';
   return (
     <View style={styles.row}>
-      <ThemedText style={styles.rowLabel} darkColor="#475569">{label}</ThemedText>
-      <ThemedText style={styles.rowValue} darkColor="#0f172a">{value}</ThemedText>
+      <Text style={[styles.rowLabel, { color: color1 }]}>{label}</Text>
+      <Text style={[styles.rowValue, { color: color2 }]}>{value}</Text>
     </View>
   );
 }
 
 function MiniKpi({ label, value, tone }: { label: string; value: string; tone: 'ok' | 'warn' | 'idle' }) {
+  const isDark = useColorScheme() === 'dark';
+  const text1 = isDark ? '#cbd5e1' : '#475569';
+  const text2 = isDark ? '#ffffff' : '#0f172a';
   return (
-    <View style={styles.kpiItem}>
+    <View style={[styles.kpiItem, { backgroundColor: isDark ? 'rgba(30,30,40,0.6)' : 'rgba(255,255,255,0.65)' }]}>
       <View style={[styles.kpiDot, tone === 'ok' ? styles.dotOk : tone === 'warn' ? styles.dotWarn : styles.dotIdle]} />
-      <Text style={styles.kpiLabel}>{label}</Text>
-      <Text style={styles.kpiValue}>{value}</Text>
+      <Text style={[styles.kpiLabel, { color: text1 }]}>{label}</Text>
+      <Text style={[styles.kpiValue, { color: text2 }]}>{value}</Text>
     </View>
   );
 }
 
 function FlowStepCard({ language, step, title, state, detail }: { language: Language; step: string; title: string; state: 'DONE' | 'IN_PROGRESS' | 'READY' | 'ARMED'; detail: string; }) {
+  const isDark = useColorScheme() === 'dark';
+  const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+  const textSecondary = isDark ? '#94a3b8' : '#475569';
+  const borderCol = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(120,120,120,0.35)';
   const stateLabel =
     state === 'DONE'
       ? tr(language, 'Hoàn tất', 'Done')
@@ -488,10 +504,10 @@ function FlowStepCard({ language, step, title, state, detail }: { language: Lang
           ? tr(language, 'Sẵn lòng', 'Armed')
           : tr(language, 'Chờ', 'Ready');
   return (
-    <View style={styles.flowItem}>
+    <View style={[styles.flowItem, { borderColor: borderCol }]}>
       <View style={styles.flowTop}>
         <Text style={styles.flowStep}>{step}</Text>
-        <Text style={styles.flowTitle}>{title}</Text>
+        <Text style={[styles.flowTitle, { color: textPrimary }]}>{title}</Text>
         <View style={[
           styles.flowStatePill,
           state === 'DONE' ? styles.pillOk : state === 'IN_PROGRESS' ? styles.pillWarn : state === 'ARMED' ? styles.pillInfo : styles.pillIdle,
@@ -499,7 +515,7 @@ function FlowStepCard({ language, step, title, state, detail }: { language: Lang
           <Text style={styles.pillText}>{stateLabel}</Text>
         </View>
       </View>
-      <Text style={styles.flowDetail}>{detail}</Text>
+      <Text style={[styles.flowDetail, { color: textSecondary }]}>{detail}</Text>
     </View>
   );
 }

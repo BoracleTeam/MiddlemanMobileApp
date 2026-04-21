@@ -171,6 +171,13 @@ cp .env.example .env
 
 Chỉnh `EXPO_PUBLIC_API_BASE_URL` về đúng backend của bạn trước khi chạy app.
 
+Neu ban muon dong bo avatar profile len backend bang URL public, cau hinh them:
+
+```bash
+EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME=<your-cloud-name>
+EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET=<unsigned-upload-preset>
+```
+
 3. Chạy Metro
 
 ```bash
@@ -243,6 +250,20 @@ npx expo run:ios --device
 ```bash
 npx expo start --dev-client --lan
 ```
+
+## 10.4) Firebase Phone Auth (SMS OTP) cho tính năng Change Phone
+
+Tính năng `app/profile-actions/change-phone.tsx` dùng **Firebase Phone Auth (native)** qua `@react-native-firebase/auth`.
+
+- **Yêu cầu bắt buộc trong workspace khi build** (2 file này đang bị ignore trong `.gitignore`):
+  - `BoracleApp/GoogleService-Info.plist` (iOS)
+  - `BoracleApp/google-services.json` (Android)
+- **Yêu cầu trên Firebase Console**:
+  - Bật **Authentication → Sign-in method → Phone**
+  - **iOS**: cấu hình **APNs** (upload APNs key/cert) để Phone Auth hoạt động ổn định trên máy thật
+  - **Android**: thêm **SHA-1/SHA-256** của keystore/app signing vào project Firebase, và cấu hình các tuỳ chọn integrity/attestation theo yêu cầu của Firebase
+- **Lưu ý dev**:
+  - Expo Go / simulator thường không chạy được SMS OTP với RNFirebase; hãy test bằng **development build (dev client) trên máy thật** (`expo run:ios --device` hoặc EAS development build).
 
 ### 11.3 iOS troubleshooting
 

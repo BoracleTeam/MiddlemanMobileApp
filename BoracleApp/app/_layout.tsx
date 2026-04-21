@@ -98,6 +98,24 @@ function RootNavigator() {
             headerBackButtonDisplayMode: 'minimal',
           }}
         />
+        <Stack.Screen
+          name="profile-actions/edit-profile"
+          options={{
+            headerShown: false,
+            title: 'Edit profile',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
+        <Stack.Screen
+          name="profile-actions/change-phone"
+          options={{
+            headerShown: true,
+            title: 'Change phone',
+            headerBackTitle: '',
+            headerBackButtonDisplayMode: 'minimal',
+          }}
+        />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
         <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
       </Stack>

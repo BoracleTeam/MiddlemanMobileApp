@@ -10,6 +10,7 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
+      "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "Cho phép app kết nối thiết bị BLE như Polar H10.",
         "NSBluetoothPeripheralUsageDescription": "Cho phép app nhận dữ liệu từ thiết bị BLE như Polar H10.",
@@ -21,6 +22,7 @@
     },
     "android": {
       "minSdkVersion": 26,
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -52,6 +54,9 @@
     },
     "plugins": [
       "expo-router",
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      "./plugins/withFirebaseModularHeaders",
       [
         "react-native-ble-plx",
         {

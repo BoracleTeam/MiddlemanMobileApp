@@ -1,0 +1,1023 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TextInput,
+  ScrollView,
+  Pressable,
+  ActivityIndicator,
+  Alert,
+  LayoutChangeEvent,
+  Platform,
+  Modal,
+  FlatList,
+} from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect } from '@react-navigation/native';
+import { Image } from 'expo-image';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
+import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { apiCall } from '@/services/apiClient';
+import { updateProfile, updateAvatar } from '@/services/userService';
+import {
+	canUploadAvatarToCloudinary,
+	uploadAvatarToCloudinary,
+	validateAvatarFileOrThrow,
+} from '@/services/avatarUploadService';
+import { UserResponse } from '@/services/authService';
+import { useProfileTheme } from '@/components/profile/useProfileTheme';
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+
+const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
+
+type SelectorKind = 'gender' | 'height' | 'weight' | 'goal' | null;
+
+type OptionItem = {
+	value: string;
+	labelVi: string;
+	labelEn: string;
+};
+
+function formatDateLabel(date: Date | null, language: 'vi' | 'en') {
+	if (!date) return language === 'vi' ? 'Chọn ngày sinh' : 'Select date of birth';
+	return date.toLocaleDateString(language === 'vi' ? 'vi-VN' : 'en-US', {
+		day: '2-digit',
+		month: '2-digit',
+		year: 'numeric',
+	});
+}
+
+export default function EditProfileScreen() {
+	const router = useRouter();
+	const params = useLocalSearchParams<{ focus?: string }>();
+	const ui = useProfileTheme();
+	const { language } = useAppPreferences();
+	const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
+
+	const scrollRef = React.useRef<ScrollView | null>(null);
+	const sectionOffsetsRef = React.useRef<Record<string, number>>({});
+	const focusHandledRef = React.useRef<string | null>(null);
+	const fullNameRef = React.useRef<TextInput | null>(null);
+
+	const [loadingInitial, setLoadingInitial] = useState(true);
+	const [saving, setSaving] = useState(false);
+	const [user, setUser] = useState<UserResponse | null>(null);
+
+	const [fullName, setFullName] = useState('');
+	const [email, setEmail] = useState('');
+	const [phoneNumber, setPhoneNumber] = useState('');
+	const [birthDate, setBirthDate] = useState<Date | null>(null);
+	const [showDatePicker, setShowDatePicker] = useState(false);
+
+	const [gender, setGender] = useState('');
+	const [heightValue, setHeightValue] = useState('');
+	const [weightValue, setWeightValue] = useState('');
+	const [goal, setGoal] = useState('');
+
+	const [avatarUrl, setAvatarUrl] = useState('');
+	const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+	const [activeSelector, setActiveSelector] = useState<SelectorKind>(null);
+
+	const genderOptions: OptionItem[] = useMemo(
+		() => [
+			{ value: 'male', labelVi: 'Nam', labelEn: 'Male' },
+			{ value: 'female', labelVi: 'Nữ', labelEn: 'Female' },
+			{ value: 'other', labelVi: 'Khác', labelEn: 'Other' },
+		],
+		[]
+	);
+
+	const goalOptions: OptionItem[] = useMemo(
+		() => [
+			{ value: 'LOSE_WEIGHT', labelVi: 'Giảm cân', labelEn: 'Lose weight' },
+			{ value: 'MAINTAIN_WEIGHT', labelVi: 'Giữ cân', labelEn: 'Maintain weight' },
+			{ value: 'GAIN_MUSCLE', labelVi: 'Tăng cơ', labelEn: 'Gain muscle' },
+			{ value: 'IMPROVE_ENDURANCE', labelVi: 'Tăng sức bền', labelEn: 'Improve endurance' },
+			{ value: 'IMPROVE_SLEEP', labelVi: 'Ngủ tốt hơn', labelEn: 'Improve sleep' },
+			{ value: 'REDUCE_STRESS', labelVi: 'Giảm căng thẳng', labelEn: 'Reduce stress' },
+			{ value: 'OVERALL_HEALTH', labelVi: 'Cải thiện sức khỏe tổng thể', labelEn: 'Overall health' },
+		],
+		[]
+	);
+
+	const heightOptions: OptionItem[] = useMemo(
+		() =>
+			Array.from({ length: 101 }, (_, idx) => 120 + idx).map((v) => ({
+				value: String(v),
+				labelVi: `${v} cm`,
+				labelEn: `${v} cm`,
+			})),
+		[]
+	);
+
+	const weightOptions: OptionItem[] = useMemo(
+		() =>
+			Array.from({ length: 151 }, (_, idx) => 30 + idx).map((v) => ({
+				value: String(v),
+				labelVi: `${v} kg`,
+				labelEn: `${v} kg`,
+			})),
+		[]
+	);
+
+	const optionLabel = useCallback(
+		(options: OptionItem[], value: string, fallback: string) => {
+			const found = options.find((o) => o.value === value);
+			if (!found) return fallback;
+			return language === 'vi' ? found.labelVi : found.labelEn;
+		},
+		[language]
+	);
+
+	const setSectionOffset = useCallback(
+		(key: string) => (event: LayoutChangeEvent) => {
+			sectionOffsetsRef.current[key] = event.nativeEvent.layout.y;
+		},
+		[]
+	);
+
+	const scrollToSection = useCallback((key: string) => {
+		const y = sectionOffsetsRef.current[key];
+		if (typeof y === 'number') {
+			scrollRef.current?.scrollTo({ y: Math.max(0, y - 20), animated: true });
+		}
+	}, []);
+
+	const openSelector = useCallback((selector: Exclude<SelectorKind, null>) => {
+		setActiveSelector(selector);
+	}, []);
+
+	const focusByKey = useCallback(
+		(key: string) => {
+			switch (key) {
+				case 'avatar':
+					scrollToSection('avatar');
+					return;
+				case 'full-name':
+					scrollToSection('full-name');
+					setTimeout(() => fullNameRef.current?.focus(), 240);
+					return;
+				case 'email':
+					scrollToSection('email');
+					return;
+				case 'phone':
+					scrollToSection('phone');
+					return;
+				case 'birth-year':
+					scrollToSection('birth-year');
+					setTimeout(() => setShowDatePicker(true), 280);
+					return;
+				case 'gender':
+					scrollToSection('gender');
+					setTimeout(() => openSelector('gender'), 280);
+					return;
+				case 'height':
+					scrollToSection('height');
+					setTimeout(() => openSelector('height'), 280);
+					return;
+				case 'weight':
+					scrollToSection('weight');
+					setTimeout(() => openSelector('weight'), 280);
+					return;
+				case 'goal':
+					scrollToSection('goal');
+					setTimeout(() => openSelector('goal'), 280);
+					return;
+				default:
+					return;
+			}
+		},
+		[openSelector, scrollToSection]
+	);
+
+	const applyProfileData = useCallback((data: UserResponse) => {
+		setUser(data);
+		setFullName(data.fullName || '');
+		setEmail(data.email || '');
+		setPhoneNumber(data.phoneNumber || '');
+		setGender(data.gender || '');
+		setHeightValue(data.height ? String(Math.round(data.height)) : '');
+		setWeightValue(data.weight ? String(Math.round(data.weight)) : '');
+		setGoal(data.goal || '');
+		setAvatarUrl(data.avatarUrl || '');
+		setBirthDate(data.birthYear ? new Date(data.birthYear, 0, 1) : null);
+	}, []);
+
+	const fetchProfile = useCallback(
+		async (silent = false) => {
+			try {
+				const data = await apiCall<UserResponse>('/users/me');
+				applyProfileData(data);
+			} catch (err: any) {
+				if (!silent) Alert.alert(tr('Lỗi tải', 'Load Error'), err.message);
+				throw err;
+			}
+		},
+		[applyProfileData, language]
+	);
+
+	const optimizeAvatar = useCallback(async (uri: string) => {
+		const optimized = await ImageManipulator.manipulateAsync(
+			uri,
+			[{ resize: { width: 512 } }],
+			{ compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
+		);
+		return optimized.uri;
+	}, []);
+
+	useEffect(() => {
+		let active = true;
+		fetchProfile()
+			.catch(() => {
+				if (!active) return;
+			})
+			.finally(() => {
+				if (active) setLoadingInitial(false);
+			});
+		return () => {
+			active = false;
+		};
+	}, [fetchProfile]);
+
+	useFocusEffect(
+		useCallback(() => {
+			if (loadingInitial) return;
+			void fetchProfile(true);
+		}, [fetchProfile, loadingInitial])
+	);
+
+	useEffect(() => {
+		if (loadingInitial) return;
+		const focus = typeof params.focus === 'string' ? params.focus : null;
+		if (!focus || focusHandledRef.current === focus) return;
+		focusHandledRef.current = focus;
+		setTimeout(() => focusByKey(focus), 260);
+	}, [focusByKey, loadingInitial, params.focus]);
+
+	const handleDateChange = useCallback((event: DateTimePickerEvent, date?: Date) => {
+		if (event.type === 'dismissed' || !date) {
+			if (Platform.OS === 'android') setShowDatePicker(false);
+			return;
+		}
+		setBirthDate(date);
+		if (Platform.OS === 'android') setShowDatePicker(false);
+	}, []);
+
+	const handleSave = useCallback(async () => {
+		const cleanedName = fullName.trim();
+		if (!cleanedName) {
+			Alert.alert(tr('Thiếu thông tin', 'Missing Information'), tr('Vui lòng nhập họ và tên.', 'Please enter your full name.'));
+			return;
+		}
+
+		setSaving(true);
+		setUploadProgress(null);
+		try {
+			const avatarChanged = avatarUrl !== (user?.avatarUrl || '');
+			const isRemoteAvatarUrl = /^https?:\/\//i.test(avatarUrl);
+			let finalAvatarUrl = avatarUrl || user?.avatarUrl;
+
+			if (avatarChanged && avatarUrl && !isRemoteAvatarUrl) {
+				if (canUploadAvatarToCloudinary()) {
+					setUploadProgress(0);
+					const uploaded = await uploadAvatarToCloudinary(avatarUrl, {
+						maxSizeBytes: MAX_AVATAR_SIZE_BYTES,
+						onProgress: (percent) => setUploadProgress(percent),
+					});
+					finalAvatarUrl = uploaded.secureUrl;
+				} else {
+					Alert.alert(
+						tr('Thiếu cấu hình upload', 'Missing Upload Config'),
+						tr(
+							'Bạn chưa cấu hình Cloudinary nên ảnh chỉ lưu cục bộ. Hãy thêm EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME và EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET vào .env để đồng bộ avatar lên backend.',
+							'Cloudinary is not configured, so avatar is only saved locally. Add EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME and EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET to .env to sync avatar to backend.'
+						)
+					);
+				}
+			}
+
+			if (avatarChanged && finalAvatarUrl && /^https?:\/\//i.test(finalAvatarUrl)) {
+				const avatarRes = await updateAvatar({ avatarUrl: finalAvatarUrl });
+				finalAvatarUrl = avatarRes.avatarUrl;
+			}
+
+			const updatedUser = await updateProfile({
+				fullName: cleanedName,
+				birthYear: birthDate ? birthDate.getFullYear() : undefined,
+				gender: gender || undefined,
+				height: heightValue ? parseFloat(heightValue) : undefined,
+				weight: weightValue ? parseFloat(weightValue) : undefined,
+				goal: goal || undefined,
+			});
+
+			const localProfile = await getCurrentUserProfile();
+			if (localProfile) {
+				await setCurrentUserProfile({
+					...localProfile,
+					fullName: updatedUser.fullName,
+					phoneNumber: phoneNumber || updatedUser.phoneNumber,
+					avatarUri: finalAvatarUrl || updatedUser.avatarUrl,
+					gender: updatedUser.gender as any,
+				});
+			}
+
+			Alert.alert(tr('Thành công', 'Success'), tr('Lưu hồ sơ thành công!', 'Profile saved successfully!'));
+			router.back();
+		} catch (err: any) {
+			Alert.alert(tr('Lỗi', 'Error'), err.message);
+		} finally {
+			setUploadProgress(null);
+			setSaving(false);
+		}
+	}, [
+		avatarUrl,
+		birthDate,
+		fullName,
+		gender,
+		goal,
+		heightValue,
+		phoneNumber,
+		router,
+		tr,
+		user?.avatarUrl,
+		weightValue,
+	]);
+
+	const pickAvatarFromLibrary = useCallback(async () => {
+		const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+		if (!permission.granted) {
+			Alert.alert(
+				tr('Quyền truy cập bị từ chối', 'Permission Denied'),
+				tr('Vui lòng cấp quyền thư viện ảnh để chọn avatar.', 'Please allow photo library access to select an avatar.')
+			);
+			return;
+		}
+
+		const result = await ImagePicker.launchImageLibraryAsync({
+			mediaTypes: ImagePicker.MediaTypeOptions.Images,
+			allowsEditing: true,
+			aspect: [1, 1],
+			quality: 0.8,
+		});
+
+		if (!result.canceled && result.assets[0]?.uri) {
+			try {
+				const optimizedUri = await optimizeAvatar(result.assets[0].uri);
+				await validateAvatarFileOrThrow(optimizedUri, MAX_AVATAR_SIZE_BYTES);
+				setAvatarUrl(optimizedUri);
+			} catch {
+				try {
+					await validateAvatarFileOrThrow(result.assets[0].uri, MAX_AVATAR_SIZE_BYTES);
+					setAvatarUrl(result.assets[0].uri);
+				} catch (validationErr: any) {
+					Alert.alert(tr('Avatar không hợp lệ', 'Invalid Avatar'), validationErr?.message || 'Invalid avatar file.');
+				}
+			}
+		}
+	}, [optimizeAvatar, tr]);
+
+	const takeAvatarPhoto = useCallback(async () => {
+		const permission = await ImagePicker.requestCameraPermissionsAsync();
+		if (!permission.granted) {
+			Alert.alert(
+				tr('Quyền truy cập bị từ chối', 'Permission Denied'),
+				tr('Vui lòng cấp quyền camera để chụp avatar.', 'Please allow camera access to take an avatar photo.')
+			);
+			return;
+		}
+
+		const result = await ImagePicker.launchCameraAsync({ allowsEditing: true, aspect: [1, 1], quality: 0.8 });
+		if (!result.canceled && result.assets[0]?.uri) {
+			try {
+				const optimizedUri = await optimizeAvatar(result.assets[0].uri);
+				await validateAvatarFileOrThrow(optimizedUri, MAX_AVATAR_SIZE_BYTES);
+				setAvatarUrl(optimizedUri);
+			} catch {
+				try {
+					await validateAvatarFileOrThrow(result.assets[0].uri, MAX_AVATAR_SIZE_BYTES);
+					setAvatarUrl(result.assets[0].uri);
+				} catch (validationErr: any) {
+					Alert.alert(tr('Avatar không hợp lệ', 'Invalid Avatar'), validationErr?.message || 'Invalid avatar file.');
+				}
+			}
+		}
+	}, [optimizeAvatar, tr]);
+
+	const handleSelectAvatar = useCallback(() => {
+		Alert.alert(tr('Đổi Avatar', 'Change Avatar'), tr('Chọn nguồn ảnh', 'Choose image source'), [
+			{ text: tr('Thư viện ảnh', 'Photo Library'), onPress: () => void pickAvatarFromLibrary() },
+			{ text: tr('Chụp ảnh', 'Take Photo'), onPress: () => void takeAvatarPhoto() },
+			...(avatarUrl
+				? [
+						{
+							text: tr('Xóa ảnh hiện tại', 'Remove current image'),
+							style: 'destructive' as const,
+							onPress: () => setAvatarUrl(''),
+						},
+					]
+				: []),
+			{ text: tr('Hủy', 'Cancel'), style: 'cancel' },
+		]);
+	}, [avatarUrl, pickAvatarFromLibrary, takeAvatarPhoto, tr]);
+
+	const activeOptions = useMemo(() => {
+		if (activeSelector === 'gender') return genderOptions;
+		if (activeSelector === 'height') return heightOptions;
+		if (activeSelector === 'weight') return weightOptions;
+		if (activeSelector === 'goal') return goalOptions;
+		return [];
+	}, [activeSelector, genderOptions, goalOptions, heightOptions, weightOptions]);
+
+	const activeSelectorTitle = useMemo(() => {
+		switch (activeSelector) {
+			case 'gender':
+				return tr('Chọn giới tính', 'Select gender');
+			case 'height':
+				return tr('Chọn chiều cao', 'Select height');
+			case 'weight':
+				return tr('Chọn cân nặng', 'Select weight');
+			case 'goal':
+				return tr('Chọn mục tiêu', 'Select goal');
+			default:
+				return '';
+		}
+	}, [activeSelector, tr]);
+
+	const activeValue = useMemo(() => {
+		if (activeSelector === 'gender') return gender;
+		if (activeSelector === 'height') return heightValue;
+		if (activeSelector === 'weight') return weightValue;
+		if (activeSelector === 'goal') return goal;
+		return '';
+	}, [activeSelector, gender, goal, heightValue, weightValue]);
+
+	const handleSelectOption = useCallback(
+		(value: string) => {
+			if (activeSelector === 'gender') setGender(value);
+			if (activeSelector === 'height') setHeightValue(value);
+			if (activeSelector === 'weight') setWeightValue(value);
+			if (activeSelector === 'goal') setGoal(value);
+			setActiveSelector(null);
+		},
+		[activeSelector]
+	);
+
+	if (loadingInitial) {
+		return (
+			<View style={[styles.screen, { backgroundColor: ui.pageBackground, justifyContent: 'center', alignItems: 'center' }]}>
+				<ActivityIndicator size="large" color={ui.primaryButton} />
+			</View>
+		);
+	}
+
+	return (
+		<>
+			<ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
+				<View style={styles.header}>
+					<Pressable onPress={() => router.back()} style={styles.backButton}>
+						<MaterialIcons name="arrow-back-ios" size={18} color={ui.textPrimary} />
+					</Pressable>
+					<View style={styles.headerCenter}>
+						<Text style={[styles.title, { color: ui.textPrimary }]}>{tr('Chỉnh sửa hồ sơ', 'Edit Profile')}</Text>
+						<Text style={[styles.subtitle, { color: ui.textSecondary }]}>
+							{tr('Cập nhật thông tin cá nhân chuyên nghiệp', 'Update your personal profile information')}
+						</Text>
+					</View>
+					<View style={{ width: 30 }} />
+				</View>
+
+				<View style={[styles.heroCard, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]} onLayout={setSectionOffset('avatar')}>
+					<View style={styles.heroAccent} />
+					<View style={styles.avatarRow}>
+						<View
+							style={[
+								styles.avatarShell,
+								{
+									borderColor: 'rgba(255, 255, 255, 0.95)',
+									backgroundColor: 'rgba(255, 255, 255, 0.95)',
+								},
+							]}
+						> 
+							{avatarUrl ? (
+								<Image source={{ uri: avatarUrl }} style={styles.avatarImage} contentFit="cover" />
+							) : (
+								<View style={[styles.avatarCircle, { backgroundColor: ui.inputBackground, borderColor: ui.divider }]}> 
+									<MaterialIcons name="person" size={34} color={ui.textSecondary} />
+								</View>
+							)}
+						</View>
+						<View style={styles.avatarMeta}>
+							<Text style={[styles.avatarName, { color: ui.textPrimary }]} numberOfLines={1}>
+								{fullName || tr('Người dùng Boracle', 'Boracle User')}
+							</Text>
+							<Text style={[styles.avatarEmail, { color: ui.textSecondary }]} numberOfLines={1}>
+								{email || 'user@boracle.app'}
+							</Text>
+							<Pressable onPress={handleSelectAvatar} style={[styles.uploadBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}> 
+								<MaterialIcons name="photo-camera" size={16} color={ui.primaryButton} />
+								<Text style={[styles.uploadText, { color: ui.textPrimary }]}>{tr('Đổi ảnh đại diện', 'Change avatar')}</Text>
+							</Pressable>
+						</View>
+					</View>
+
+					{uploadProgress !== null && (
+						<View style={styles.uploadProgressWrap}>
+							<Text style={[styles.uploadProgressText, { color: ui.textSecondary }]}>
+								{tr('Đang upload avatar', 'Uploading avatar')}: {uploadProgress}%
+							</Text>
+							<View style={[styles.uploadProgressTrack, { backgroundColor: ui.divider }]}>
+								<View
+									style={[
+										styles.uploadProgressFill,
+										{
+											width: `${Math.max(0, Math.min(100, uploadProgress))}%`,
+											backgroundColor: ui.successColor,
+										},
+									]}
+								/>
+							</View>
+						</View>
+					)}
+				</View>
+
+				<View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
+					<Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{tr('Thông tin cơ bản', 'Basic Information')}</Text>
+
+					<View style={styles.inputWrap} onLayout={setSectionOffset('full-name')}>
+						<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{tr('Họ và tên', 'Full name')}</Text>
+						<TextInput
+							ref={fullNameRef}
+							style={[styles.inputField, { backgroundColor: ui.inputBackground, borderColor: ui.divider, color: ui.textPrimary }]}
+							value={fullName}
+							onChangeText={setFullName}
+							placeholder={tr('Nhập họ và tên', 'Enter full name')}
+							placeholderTextColor={ui.textMuted}
+						/>
+					</View>
+
+					<ReadonlyField
+						label={tr('Email', 'Email')}
+						value={email || '--'}
+						icon="mail"
+						ui={ui}
+						onLayout={setSectionOffset('email')}
+					/>
+
+					<View style={styles.inputWrap} onLayout={setSectionOffset('phone')}>
+						<ReadonlyField
+							label={tr('Số điện thoại', 'Phone number')}
+							value={phoneNumber || '--'}
+							icon="call"
+							ui={ui}
+						/>
+						<Pressable
+							onPress={() => router.push('/profile-actions/change-phone' as any)}
+							style={[styles.linkBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}
+						>
+							<MaterialIcons name="edit" size={14} color={ui.primaryButton} />
+							<Text style={[styles.linkBtnText, { color: ui.textPrimary }]}>
+								{tr('Đổi số điện thoại (xác thực mật khẩu)', 'Change phone number (verify password)')}
+							</Text>
+						</Pressable>
+					</View>
+				</View>
+
+				<View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
+					<Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{tr('Thông tin sức khỏe & mục tiêu', 'Health & Goals')}</Text>
+
+					<SelectField
+						label={tr('Ngày sinh', 'Date of birth')}
+						value={formatDateLabel(birthDate, language)}
+						icon="cake"
+						ui={ui}
+						onPress={() => setShowDatePicker((prev) => !prev)}
+						onLayout={setSectionOffset('birth-year')}
+					/>
+
+					{showDatePicker && (
+						<View style={[styles.datePickerWrap, { backgroundColor: ui.cardBackground, borderColor: ui.divider }]}> 
+							<View style={[styles.datePickerHeader, { borderBottomColor: ui.divider }]}> 
+								<MaterialIcons name="event" size={16} color={ui.primaryButton} />
+								<Text style={[styles.datePickerTitle, { color: ui.textPrimary }]}>{tr('Chọn ngày sinh', 'Pick date of birth')}</Text>
+							</View>
+
+							<DateTimePicker
+								value={birthDate || new Date(2000, 0, 1)}
+								mode="date"
+								display={Platform.OS === 'ios' ? 'inline' : 'default'}
+								themeVariant={ui.isDark ? 'dark' : 'light'}
+								textColor={ui.textPrimary}
+								accentColor={ui.primaryButton}
+								maximumDate={new Date()}
+								onChange={handleDateChange}
+							/>
+							{Platform.OS === 'ios' && (
+								<View style={styles.iosDateActions}>
+									<Pressable onPress={() => setShowDatePicker(false)} style={[styles.iosDateBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}> 
+										<Text style={[styles.iosDateBtnText, { color: ui.textPrimary }]}>{tr('Xong', 'Done')}</Text>
+									</Pressable>
+								</View>
+							)}
+						</View>
+					)}
+
+					<SelectField
+						label={tr('Giới tính', 'Gender')}
+						value={optionLabel(genderOptions, gender, tr('Chọn giới tính', 'Select gender'))}
+						icon="wc"
+						ui={ui}
+						onPress={() => openSelector('gender')}
+						onLayout={setSectionOffset('gender')}
+					/>
+
+					<View style={styles.rowGrid}>
+						<SelectField
+							label={tr('Chiều cao', 'Height')}
+							value={heightValue ? `${heightValue} cm` : tr('Chọn chiều cao', 'Select height')}
+							icon="straighten"
+							ui={ui}
+							onPress={() => openSelector('height')}
+							onLayout={setSectionOffset('height')}
+							compact
+						/>
+
+						<SelectField
+							label={tr('Cân nặng', 'Weight')}
+							value={weightValue ? `${weightValue} kg` : tr('Chọn cân nặng', 'Select weight')}
+							icon="monitor-weight"
+							ui={ui}
+							onPress={() => openSelector('weight')}
+							onLayout={setSectionOffset('weight')}
+							compact
+						/>
+					</View>
+
+					<SelectField
+						label={tr('Mục tiêu', 'Goal')}
+						value={optionLabel(goalOptions, goal, tr('Chọn mục tiêu', 'Select goal'))}
+						icon="flag"
+						ui={ui}
+						onPress={() => openSelector('goal')}
+						onLayout={setSectionOffset('goal')}
+					/>
+				</View>
+
+				<Pressable onPress={handleSave} disabled={saving} style={[styles.saveBtn, { backgroundColor: saving ? ui.textMuted : ui.primaryButton }]}> 
+					{saving ? (
+						<View style={styles.saveLoadingWrap}>
+							<ActivityIndicator color="#fff" />
+							<Text style={styles.saveText}>
+								{uploadProgress !== null ? `${tr('Đang upload', 'Uploading')} ${uploadProgress}%` : tr('Đang lưu...', 'Saving...')}
+							</Text>
+						</View>
+					) : (
+						<Text style={styles.saveText}>{tr('Lưu thay đổi', 'Save changes')}</Text>
+					)}
+				</Pressable>
+			</ScrollView>
+
+			<Modal visible={activeSelector !== null} transparent animationType="slide" onRequestClose={() => setActiveSelector(null)}>
+				<Pressable style={styles.modalOverlay} onPress={() => setActiveSelector(null)}>
+					<Pressable style={[styles.modalCard, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]} onPress={() => {}}>
+						<View style={styles.modalHeader}>
+							<Text style={[styles.modalTitle, { color: ui.textPrimary }]}>{activeSelectorTitle}</Text>
+							<Pressable onPress={() => setActiveSelector(null)}>
+								<MaterialIcons name="close" size={20} color={ui.textSecondary} />
+							</Pressable>
+						</View>
+
+						<FlatList
+							data={activeOptions}
+							keyExtractor={(item) => item.value}
+							showsVerticalScrollIndicator={false}
+							renderItem={({ item }) => {
+								const selected = item.value === activeValue;
+								return (
+									<Pressable
+										onPress={() => handleSelectOption(item.value)}
+										style={[
+											styles.optionRow,
+											{
+												backgroundColor: selected ? ui.chipActiveBackground : ui.chipBackground,
+												borderColor: selected ? ui.chipActiveBorder : ui.chipBorder,
+											},
+										]}
+									>
+										<Text style={[styles.optionText, { color: ui.textPrimary }]}>{language === 'vi' ? item.labelVi : item.labelEn}</Text>
+										{selected && <MaterialIcons name="check-circle" size={18} color={ui.successColor} />}
+									</Pressable>
+								);
+							}}
+							contentContainerStyle={styles.optionList}
+						/>
+					</Pressable>
+				</Pressable>
+			</Modal>
+		</>
+	);
+}
+
+function ReadonlyField({ label, value, icon, ui, onLayout }: any) {
+	return (
+		<View style={styles.inputWrap} onLayout={onLayout}>
+			<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+			<View style={[styles.readonlyField, { backgroundColor: ui.inputBackground, borderColor: ui.divider }]}> 
+				<MaterialIcons name={icon} size={15} color={ui.textMuted} />
+				<Text style={[styles.readonlyText, { color: ui.textPrimary }]} numberOfLines={1}>
+					{value}
+				</Text>
+			</View>
+		</View>
+	);
+}
+
+function SelectField({ label, value, icon, ui, onPress, onLayout, compact }: any) {
+	return (
+		<View style={[styles.inputWrap, compact && { flex: 1 }]} onLayout={onLayout}>
+			<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+			<Pressable
+				onPress={onPress}
+				style={({ pressed }) => [
+					styles.selectField,
+					{ backgroundColor: ui.inputBackground, borderColor: ui.divider },
+					pressed && { opacity: 0.86 },
+				]}
+			>
+				<View style={styles.selectLeft}>
+					<MaterialIcons name={icon} size={15} color={ui.textMuted} />
+					<Text style={[styles.selectValue, { color: ui.textPrimary }]} numberOfLines={1}>
+						{value}
+					</Text>
+				</View>
+				<MaterialIcons name="keyboard-arrow-down" size={20} color={ui.textSecondary} />
+			</Pressable>
+		</View>
+	);
+}
+
+const styles = StyleSheet.create({
+	screen: { flex: 1 },
+	content: { padding: 16, paddingBottom: 40, gap: 14 },
+	header: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		marginBottom: 4,
+	},
+	backButton: {
+		width: 30,
+		height: 30,
+		alignItems: 'center',
+		justifyContent: 'center',
+	},
+	headerCenter: {
+		flex: 1,
+		alignItems: 'center',
+		gap: 2,
+	},
+	title: { fontSize: 20, fontWeight: '800' },
+	subtitle: { fontSize: 12, fontWeight: '500' },
+	heroCard: {
+		borderRadius: 20,
+		borderWidth: 1,
+		padding: 14,
+		gap: 12,
+		overflow: 'hidden',
+	},
+	heroAccent: {
+		position: 'absolute',
+		top: 0,
+		left: 0,
+		right: 0,
+		height: 4,
+		backgroundColor: '#0ea5e9',
+	},
+	avatarRow: {
+		flexDirection: 'row',
+		gap: 12,
+		alignItems: 'center',
+	},
+	avatarCircle: {
+		width: 78,
+		height: 78,
+		borderRadius: 39,
+		borderWidth: 1,
+		alignItems: 'center',
+		justifyContent: 'center',
+	},
+	avatarShell: {
+		width: 86,
+		height: 86,
+		borderRadius: 43,
+		borderWidth: 1,
+		padding: 2,
+		shadowColor: '#0f172a',
+		shadowOffset: { width: 0, height: 4 },
+		shadowOpacity: 0.18,
+		shadowRadius: 8,
+	},
+	avatarImage: {
+		width: '100%',
+		height: '100%',
+		borderRadius: 39,
+	},
+	avatarMeta: {
+		flex: 1,
+		gap: 4,
+	},
+	avatarName: {
+		fontSize: 17,
+		fontWeight: '800',
+	},
+	avatarEmail: {
+		fontSize: 12,
+		fontWeight: '500',
+	},
+	uploadBtn: {
+		marginTop: 6,
+		alignSelf: 'flex-start',
+		paddingHorizontal: 12,
+		paddingVertical: 8,
+		borderRadius: 10,
+		borderWidth: 1,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 6,
+	},
+	uploadText: { fontSize: 12, fontWeight: '700' },
+	uploadProgressWrap: { gap: 6 },
+	uploadProgressText: { fontSize: 12, fontWeight: '600' },
+	uploadProgressTrack: { height: 7, borderRadius: 999, overflow: 'hidden' },
+	uploadProgressFill: { height: '100%', borderRadius: 999 },
+	card: {
+		borderRadius: 20,
+		borderWidth: 1,
+		padding: 14,
+		gap: 12,
+	},
+	sectionTitle: {
+		fontSize: 16,
+		fontWeight: '800',
+		marginBottom: 2,
+	},
+	inputWrap: { gap: 6 },
+	inputLabel: { fontSize: 12, fontWeight: '700' },
+	inputField: {
+		borderWidth: 1,
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		paddingVertical: 12,
+		fontSize: 15,
+		fontWeight: '600',
+	},
+	readonlyField: {
+		borderWidth: 1,
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		paddingVertical: 12,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+	},
+	readonlyText: {
+		flex: 1,
+		fontSize: 14,
+		fontWeight: '600',
+	},
+	linkBtn: {
+		marginTop: 8,
+		borderWidth: 1,
+		borderRadius: 10,
+		paddingHorizontal: 12,
+		paddingVertical: 9,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 6,
+	},
+	linkBtnText: {
+		fontSize: 12,
+		fontWeight: '700',
+		flex: 1,
+	},
+	selectField: {
+		borderWidth: 1,
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		paddingVertical: 12,
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 8,
+	},
+	selectLeft: {
+		flex: 1,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+	},
+	selectValue: {
+		flex: 1,
+		fontSize: 14,
+		fontWeight: '600',
+	},
+	rowGrid: {
+		flexDirection: 'row',
+		gap: 10,
+	},
+	datePickerWrap: {
+		borderWidth: 1,
+		borderRadius: 12,
+		overflow: 'hidden',
+	},
+	datePickerHeader: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 6,
+		paddingHorizontal: 12,
+		paddingTop: 12,
+		paddingBottom: 10,
+		borderBottomWidth: 1,
+	},
+	datePickerTitle: {
+		fontSize: 13,
+		fontWeight: '700',
+	},
+	iosDateActions: {
+		flexDirection: 'row',
+		justifyContent: 'flex-end',
+		paddingHorizontal: 12,
+		paddingBottom: 10,
+	},
+	iosDateBtn: {
+		borderWidth: 1,
+		borderRadius: 10,
+		paddingHorizontal: 12,
+		paddingVertical: 6,
+	},
+	iosDateBtnText: {
+		fontSize: 12,
+		fontWeight: '700',
+	},
+	saveBtn: {
+		marginTop: 6,
+		borderRadius: 14,
+		alignItems: 'center',
+		justifyContent: 'center',
+		paddingVertical: 14,
+	},
+	saveLoadingWrap: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+	},
+	saveText: {
+		color: '#ffffff',
+		fontSize: 15,
+		fontWeight: '800',
+	},
+	modalOverlay: {
+		flex: 1,
+		backgroundColor: 'rgba(2, 6, 23, 0.45)',
+		justifyContent: 'flex-end',
+	},
+	modalCard: {
+		borderTopLeftRadius: 18,
+		borderTopRightRadius: 18,
+		borderWidth: 1,
+		maxHeight: '65%',
+		paddingTop: 12,
+	},
+	modalHeader: {
+		paddingHorizontal: 14,
+		paddingBottom: 10,
+		flexDirection: 'row',
+		justifyContent: 'space-between',
+		alignItems: 'center',
+	},
+	modalTitle: {
+		fontSize: 16,
+		fontWeight: '800',
+	},
+	optionList: {
+		paddingHorizontal: 12,
+		paddingBottom: 24,
+		gap: 8,
+	},
+	optionRow: {
+		borderWidth: 1,
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		paddingVertical: 12,
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+	},
+	optionText: {
+		fontSize: 14,
+		fontWeight: '700',
+	},
+});

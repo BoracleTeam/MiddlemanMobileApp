@@ -19,10 +19,18 @@ export type VerifyOtpPayload = {
 };
 
 export type UserResponse = {
-  id: string;
+  id: string; // usually number from backend, but mapped as string in some TS contexts, better keep as defined
   email: string;
   fullName: string;
-  phoneNumber: string;
+  phoneNumber?: string;
+  birthYear?: number;
+  gender?: string;
+  height?: number;
+  weight?: number;
+  goal?: string;
+  avatarUrl?: string;
+  active?: boolean;
+  createdAt?: string;
 };
 
 export type AuthResponse = {

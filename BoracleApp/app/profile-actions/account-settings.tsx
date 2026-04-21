@@ -9,12 +9,12 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import {
-  changeCurrentUserPassword,
   getCurrentUserProfile,
   setCurrentUserProfile,
   setRegisteredUserProfile,
   type AppUserProfile,
 } from '@/shared/storage/UserProfileStore';
+import { changePassword } from '@/services/userService';
 
 export default function AccountSettingsScreen() {
   const { t } = useAppPreferences();
@@ -139,13 +139,14 @@ export default function AccountSettingsScreen() {
       return;
     }
 
-    const result = await changeCurrentUserPassword(currentPassword, newPassword);
-    if (!result.success) {
-      if (result.reason === 'invalid-current') {
-        Alert.alert('Change Password', 'Current password is incorrect.');
-        return;
-      }
-      Alert.alert('Change Password', 'Unable to change password. Please sign in again.');
+    try {
+      await changePassword({
+        currentPassword,
+        newPassword,
+        confirmPassword: confirmNewPassword,
+      });
+    } catch (error: any) {
+      Alert.alert('Change Password', error?.message || 'Unable to change password. Please try again.');
       return;
     }
 
