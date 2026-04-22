@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { getAuthCredentials, isUserLoggedIn, clearAuthCredentials, StoredAuthCredentials } from '../services/tokenManager';
 import { clearCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { logoutCurrentSession } from '@/services/userService';
+import { registerCachedTokenWithBackend, deregisterTokenFromBackend } from '@/services/pushNotificationService';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -62,6 +63,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.warn('Backend logout failed, continuing local logout.', error);
       }
 
+      // Try to deregister FCM token from backend before clearing local credentials
+      try {
+        await deregisterTokenFromBackend();
+      } catch (err) {
+        console.warn('Failed to deregister FCM token during logout', err);
+      }
+
       await clearCurrentUserProfile();
       await clearAuthCredentials();
       setIsLoggedIn(false);
@@ -75,6 +83,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const handleSetUser = (newUser: StoredAuthCredentials | null) => {
     setUser(newUser);
     setIsLoggedIn(newUser !== null);
+
+    // If user just logged in, attempt to register any cached FCM token.
+    if (newUser) {
+      void registerCachedTokenWithBackend();
+    }
   };
 
   return (

@@ -58,7 +58,7 @@ export type HealthConnectStreamState = {
   syncStatus: SyncStatus;
   isLoading: boolean;
   error: string | null;
-  requestSync: () => Promise<void>;
+  requestSync: (options?: { daysBack?: number; forceUploadAll?: boolean }) => Promise<void>;
   syncLog: SyncLogEntry[];
   // BE upload
   beUploadStatus: "idle" | "uploading" | "success" | "error";
@@ -381,8 +381,13 @@ export function useHealthConnectStream({
 
   // ─── Manual sync (user-triggered) ─────────────────────────────────────────
 
-  const requestSync = async () => {
+  const requestSync = async (options?: {
+    daysBack?: number;
+    forceUploadAll?: boolean;
+  }) => {
     try {
+      const daysBack = options?.daysBack ?? 1;
+      const forceUploadAll = options?.forceUploadAll ?? false;
       setSyncStatus("syncing");
       setError(null);
 
@@ -411,11 +416,11 @@ export function useHealthConnectStream({
       }
 
       // Manual sync: always fetch + always push all current metrics (bypass dedup)
-      const result = await healthConnectService.syncData();
+      const result = await healthConnectService.syncData(daysBack);
       setSyncStatus(result.success ? "success" : "error");
       if (!result.success && result.error) setError(result.error);
 
-      const newMetrics = await healthConnectService.fetchLatestMetrics();
+      const newMetrics = await healthConnectService.fetchLatestMetrics(daysBack);
       lastHcFetchAtRef.current = Date.now();
       setMetrics(newMetrics);
       setLastSyncTime(healthConnectService.getLastSyncTime());
@@ -435,7 +440,7 @@ export function useHealthConnectStream({
       );
 
       // Force BE upload of all metrics (reset dedup refs for this call)
-      if (newMetrics.length > 0) {
+      if (newMetrics.length > 0 && forceUploadAll) {
         // Reset lastUploaded temporarily so all metrics are considered "new"
         const savedUploaded = new Map(lastUploadedRef.current);
         lastUploadedRef.current = new Map();

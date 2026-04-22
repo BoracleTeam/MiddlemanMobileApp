@@ -16,6 +16,12 @@ import { Platform } from "react-native";
 import type { HealthConnectMetric } from "@/domains/healthconnect/services/HealthConnectService";
 import { getAuthCredentials } from "@/services/tokenManager";
 
+// ─── JSON helpers ────────────────────────────────────────────────────────────
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+type JsonObject = { [key: string]: JsonValue };
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 type UnitValue =
@@ -49,7 +55,7 @@ export type HCIngestEnvelopeV1 = {
   userId: string;
   device: {
     deviceId: string;
-    deviceType: "ANDROID_PHONE" | "IOS_PHONE" | "WEB_CLIENT";
+    deviceType: string;
     osName: "ANDROID" | "IOS" | "WEB";
     deviceName?: string;
     manufacturer?: string;
@@ -82,12 +88,17 @@ export type HCIngestEnvelopeV1 = {
     measurementMethod: "SYSTEM_API";
     dataQuality: "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
     confidenceScore?: number;
+    secondaryValues?: JsonObject;
+    rawRef?: string;
+    flags?: JsonObject;
+    derivedFrom?: string[];
     notes?: string;
   }>;
   sentAt: string;
   capturedAt?: string;
+  rawPayload?: JsonObject;
   tags?: Record<string, string>;
-  trace?: Record<string, unknown>;
+  trace?: JsonObject;
 };
 
 export type HCIngestPayloadV1 = {
@@ -152,7 +163,7 @@ export async function mapHCMetricsToIngestPayloadV1(
         unit: mapHCUnit(m.unit),
         capturedAt,
         source: "HEALTH_CONNECT" as const,
-        valueSource: "system_api" as const,
+        valueSource: "health_connect_sdk" as const,
         measurementMethod: "SYSTEM_API" as const,
         dataQuality: "HIGH" as const,
         notes: m.source ? `source:${m.source}` : undefined,
@@ -185,7 +196,13 @@ export async function mapHCMetricsToIngestPayloadV1(
       ? new Date(Math.max(...timestamps)).toISOString()
       : undefined;
 
-  const capturedAt = ingestionWindowEnd;
+  // Clamp capturedAt so it never exceeds sentAt (nowIso).
+  // Health Connect records can carry future-dated timestamps when the device
+  // clock was previously skewed; the BE rejects payloads where capturedAt > sentAt.
+  const capturedAt =
+    ingestionWindowEnd && ingestionWindowEnd > nowIso
+      ? nowIso
+      : ingestionWindowEnd;
 
   const envelope: HCIngestEnvelopeV1 = {
     schemaVersion: 1,
@@ -293,9 +310,9 @@ function resolvePlatform(): "ANDROID" | "IOS" | "WEB" {
   return "WEB";
 }
 
-function resolveDeviceType(): "ANDROID_PHONE" | "IOS_PHONE" | "WEB_CLIENT" {
-  if (Platform.OS === "ios") return "IOS_PHONE";
-  if (Platform.OS === "android") return "ANDROID_PHONE";
+function resolveDeviceType(): "APPLE_HEALTH" | "HEALTH_CONNECT" | "WEB_CLIENT" {
+  if (Platform.OS === "ios") return "APPLE_HEALTH";
+  if (Platform.OS === "android") return "HEALTH_CONNECT";
   return "WEB_CLIENT";
 }
 

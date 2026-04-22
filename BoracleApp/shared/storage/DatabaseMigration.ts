@@ -3,90 +3,103 @@
  * Handles schema versioning, table creation, and index setup.
  */
 
-import { openDatabaseSync } from 'expo-sqlite';
+import { openDatabaseAsync } from "expo-sqlite";
 import {
-  DATABASE_NAME,
-  DATABASE_VERSION,
-  CREATE_PAYLOADS_TABLE,
-  CREATE_USER_PROFILES_TABLE,
-  CREATE_SYNC_RUNTIME_STATE_TABLE,
   CREATE_INDEXES,
-} from './DatabaseSchema';
+  CREATE_PAYLOADS_TABLE,
+  CREATE_SYNC_RUNTIME_STATE_TABLE,
+  CREATE_USER_PROFILES_TABLE,
+  DATABASE_NAME,
+} from "./DatabaseSchema";
 
 export class DatabaseMigration {
-  private db: ReturnType<typeof openDatabaseSync>;
-  private initialized = false;
-
-  constructor() {
-    this.db = openDatabaseSync(DATABASE_NAME);
-  }
+  private static sharedDb: Awaited<
+    ReturnType<typeof openDatabaseAsync>
+  > | null = null;
+  private static sharedInitPromise: Promise<void> | null = null;
+  private static sharedInitialized = false;
 
   /**
    * Initialize database with schema.
    * Safe to call multiple times (idempotent).
    */
   async init(): Promise<void> {
-    if (this.initialized) return;
-
-    try {
-      // Create payloads table
-      this.db.execSync(CREATE_PAYLOADS_TABLE);
-      // Create user profiles table
-      this.db.execSync(CREATE_USER_PROFILES_TABLE);
-      // Create sync runtime state table
-      this.db.execSync(CREATE_SYNC_RUNTIME_STATE_TABLE);
-
-      // Backfill new columns for existing installations.
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN gender TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN date_of_birth TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN password_hash TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN height REAL'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN weight REAL'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE user_profiles ADD COLUMN goal TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE payloads ADD COLUMN quarantined_at INTEGER'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE payloads ADD COLUMN quarantine_reason TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE payloads ADD COLUMN last_error_code TEXT'
-      );
-      this.execIgnoreDuplicateColumn(
-        'ALTER TABLE payloads ADD COLUMN last_error_message TEXT'
-      );
-
-      // Create indexes
-      for (const indexQuery of CREATE_INDEXES) {
-        this.db.execSync(indexQuery);
-      }
-
-      await this.seedDemoPayloadsIfEmpty();
-
-      this.initialized = true;
-      console.log('[DatabaseMigration] Schema initialized successfully');
-    } catch (e) {
-      console.error('[DatabaseMigration] Failed to initialize schema:', e);
-      throw e;
+    if (DatabaseMigration.sharedInitialized) return;
+    if (DatabaseMigration.sharedInitPromise) {
+      await DatabaseMigration.sharedInitPromise;
+      return;
     }
+
+    DatabaseMigration.sharedInitPromise = (async () => {
+      try {
+        if (!DatabaseMigration.sharedDb) {
+          DatabaseMigration.sharedDb = await openDatabaseAsync(DATABASE_NAME);
+        }
+
+        const db = this.getDatabase();
+        // Create payloads table
+        await db.execAsync(CREATE_PAYLOADS_TABLE);
+        // Create user profiles table
+        await db.execAsync(CREATE_USER_PROFILES_TABLE);
+        // Create sync runtime state table
+        await db.execAsync(CREATE_SYNC_RUNTIME_STATE_TABLE);
+
+        // Backfill new columns for existing installations.
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN gender TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN date_of_birth TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN password_hash TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN height REAL",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN weight REAL",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE user_profiles ADD COLUMN goal TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN quarantined_at INTEGER",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN quarantine_reason TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN last_error_code TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN last_error_message TEXT",
+        );
+
+        // Create indexes
+        for (const indexQuery of CREATE_INDEXES) {
+          await db.execAsync(indexQuery);
+        }
+
+        await this.seedDemoPayloadsIfEmpty();
+
+        DatabaseMigration.sharedInitialized = true;
+        console.log("[DatabaseMigration] Schema initialized successfully");
+      } catch (e) {
+        console.error("[DatabaseMigration] Failed to initialize schema:", e);
+        throw e;
+      } finally {
+        DatabaseMigration.sharedInitPromise = null;
+      }
+    })();
+
+    await DatabaseMigration.sharedInitPromise;
   }
 
   /**
@@ -94,43 +107,63 @@ export class DatabaseMigration {
    * Use sparingly - prefer using repository classes instead.
    */
   getDatabase() {
-    return this.db;
+    if (!DatabaseMigration.sharedDb) {
+      throw new Error(
+        "[DatabaseMigration] Database has not been opened. Call init() first.",
+      );
+    }
+    return DatabaseMigration.sharedDb;
   }
 
   /**
    * Check if database is initialized.
    */
   isInitialized(): boolean {
-    return this.initialized;
+    return DatabaseMigration.sharedInitialized;
   }
 
-  private execIgnoreDuplicateColumn(sql: string): void {
+  private async execIgnoreDuplicateColumn(sql: string): Promise<void> {
     try {
-      this.db.execSync(sql);
+      const db = DatabaseMigration.sharedDb;
+      if (!db) {
+        throw new Error(
+          "[DatabaseMigration] Database has not been opened. Call init() first.",
+        );
+      }
+      await db.execAsync(sql);
     } catch (e) {
       const message = String(e);
-      if (!message.includes('duplicate column name')) {
+      if (!message.includes("duplicate column name")) {
         throw e;
       }
     }
   }
 
   private async seedDemoPayloadsIfEmpty(): Promise<void> {
-    const countResult = this.db.prepareSync(`
+    const db = DatabaseMigration.sharedDb;
+    if (!db) {
+      throw new Error(
+        "[DatabaseMigration] Database has not been opened. Call init() first.",
+      );
+    }
+
+    const countRow = await db.getFirstAsync<{ cnt: number }>(`
       SELECT COUNT(*) as cnt
       FROM payloads
       WHERE deleted_at IS NULL
-    `).executeSync<{ cnt: number }>();
-    const rows = Array.isArray(countResult) ? countResult : Array.from(countResult);
-    const existingCount = rows[0]?.cnt ?? 0;
+    `);
+    const existingCount = countRow?.cnt ?? 0;
 
     if (existingCount > 0) return;
 
     const now = Date.now();
-    const deviceId = 'demo-health-device-001';
-    const deviceName = 'Boracle Demo Watch';
+    const deviceId = "demo-health-device-001";
+    const deviceName = "Boracle Demo Watch";
 
-    const heartRateSamples = [68, 70, 72, 74, 71, 76, 79, 81, 78, 75, 73, 69, 67, 72, 77, 80, 84, 82, 79, 76, 74, 71, 69, 73, 78, 81, 85, 83, 80, 77, 75, 72];
+    const heartRateSamples = [
+      68, 70, 72, 74, 71, 76, 79, 81, 78, 75, 73, 69, 67, 72, 77, 80, 84, 82,
+      79, 76, 74, 71, 69, 73, 78, 81, 85, 83, 80, 77, 75, 72,
+    ];
     const bloodPressureSamples = [
       { sys: 118, dia: 76, map: 90 },
       { sys: 120, dia: 78, map: 92 },
@@ -149,18 +182,38 @@ export class DatabaseMigration {
       { sys: 124, dia: 81, map: 96 },
       { sys: 122, dia: 79, map: 93 },
     ];
-    const spo2Samples = [98, 99, 98, 97, 98, 99, 99, 98, 97, 98, 99, 98, 99, 97, 98, 99, 98, 97, 98, 99];
-    const temperatureSamples = [36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6];
+    const spo2Samples = [
+      98, 99, 98, 97, 98, 99, 99, 98, 97, 98, 99, 98, 99, 97, 98, 99, 98, 97,
+      98, 99,
+    ];
+    const temperatureSamples = [
+      36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6, 36.7, 36.8,
+      36.7, 36.6, 36.5, 36.4, 36.5, 36.6,
+    ];
 
-    const rowsToInsert: Array<[string, string, string, string, string, number, number]> = [];
+    const rowsToInsert: [
+      string,
+      string,
+      string,
+      string,
+      string,
+      number,
+      number,
+    ][] = [];
 
     heartRateSamples.forEach((value, index) => {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'HEART_RATE',
-        JSON.stringify({ value, secondary_values: { flags: 0, backend_derivation_hints: ['DEMO_SEED'] } }),
-        'bpm',
+        "HEART_RATE",
+        JSON.stringify({
+          value,
+          secondary_values: {
+            flags: 0,
+            backend_derivation_hints: ["DEMO_SEED"],
+          },
+        }),
+        "bpm",
         now - index * 2 * 60 * 60 * 1000,
         now - index * 2 * 60 * 60 * 1000,
       ]);
@@ -171,7 +224,7 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'BLOOD_PRESSURE',
+        "BLOOD_PRESSURE",
         JSON.stringify({
           value: sample.sys,
           secondary_values: {
@@ -179,10 +232,10 @@ export class DatabaseMigration {
             systolic_mmHg: sample.sys,
             diastolic_mmHg: sample.dia,
             map_mmHg: sample.map,
-            note: 'DEMO_SEED',
+            note: "DEMO_SEED",
           },
         }),
-        'mmHg',
+        "mmHg",
         ts,
         ts,
       ]);
@@ -193,16 +246,16 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'SPO2',
+        "SPO2",
         JSON.stringify({
           value,
           secondary_values: {
             flags: 0,
             pulse_rate_bpm: 64 + (index % 5),
-            note: 'DEMO_SEED',
+            note: "DEMO_SEED",
           },
         }),
-        '%',
+        "%",
         ts,
         ts,
       ]);
@@ -213,18 +266,18 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'TEMPERATURE',
+        "TEMPERATURE",
         JSON.stringify({
           value,
-          secondary_values: { flags: 0, note: 'DEMO_SEED' },
+          secondary_values: { flags: 0, note: "DEMO_SEED" },
         }),
-        'Celsius',
+        "Celsius",
         ts,
         ts,
       ]);
     });
 
-    const insertStmt = this.db.prepareSync(`
+    const insertSql = `
       INSERT INTO payloads (
         device_id,
         device_name,
@@ -234,14 +287,25 @@ export class DatabaseMigration {
         timestamp,
         synced_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
-    this.db.withTransactionSync(() => {
+    await db.withTransactionAsync(async () => {
       for (const row of rowsToInsert) {
-        insertStmt.executeSync(row);
+        await db.runAsync(
+          insertSql,
+          row[0],
+          row[1],
+          row[2],
+          row[3],
+          row[4],
+          row[5],
+          row[6],
+        );
       }
     });
 
-    console.log(`[DatabaseMigration] Seeded ${rowsToInsert.length} demo payloads`);
+    console.log(
+      `[DatabaseMigration] Seeded ${rowsToInsert.length} demo payloads`,
+    );
   }
 }

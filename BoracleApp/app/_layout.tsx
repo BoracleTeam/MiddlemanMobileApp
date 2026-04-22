@@ -1,22 +1,33 @@
-import { useEffect } from 'react';
-import { Platform } from 'react-native';
-import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import 'react-native-reanimated';
+import {
+  DarkTheme,
+  DefaultTheme,
+  ThemeProvider,
+} from "@react-navigation/native";
+import { Stack, usePathname, useRouter, useSegments } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
+import { Platform } from "react-native";
+import "react-native-reanimated";
 
-import { AppPreferencesProvider, useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { AuthProvider, useAuth } from '@/contexts/AuthContext';
-import { initHealthKitBackgroundObservers } from '@/domains/healthkit/core/HealthKitBackgroundTask';
-import { getOnboardingCompleted } from '@/shared/preferences/AppPreferencesStore';
+import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { initHealthKitBackgroundObservers } from "@/domains/healthkit/core/HealthKitBackgroundTask";
+import {
+  cleanupPushNotifications,
+  initPushNotifications,
+} from "@/services/pushNotificationService";
+import {
+  AppPreferencesProvider,
+  useAppPreferences,
+} from "@/shared/preferences/AppPreferencesContext";
+import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
 
 // Initialize background observers here so headless JS can trigger them
-if (Platform.OS === 'ios') {
+if (Platform.OS === "ios") {
   initHealthKitBackgroundObservers();
 }
 
 export const unstable_settings = {
-  anchor: 'index',
+  anchor: "index",
 };
 
 export default function RootLayout() {
@@ -40,40 +51,47 @@ function RootNavigator() {
   // Reads onboarding status from AsyncStorage, then decides where to send the
   // user based on isLoggedIn and which route they're currently on.
   useEffect(() => {
-    if (isLoading) return;
+    void initPushNotifications();
+    return () => cleanupPushNotifications();
+  }, []);
+
+  useEffect(() => {
+    if (isLoading) {
+      return;
+    }
 
     // Load onboarding status fresh each time (not cached in state to avoid stale data)
     const checkAndRoute = async () => {
       const onboardingDone = await getOnboardingCompleted();
 
-      const currentRoute = segments[0] ?? 'index';
+      const currentRoute = segments[0] ?? "index";
       const isAuthRoute =
-        currentRoute === 'signin' ||
-        currentRoute === 'signup' ||
-        currentRoute === 'verify-otp' ||
-        currentRoute === 'setup' ||
-        pathname === '/';
+        currentRoute === "signin" ||
+        currentRoute === "signup" ||
+        currentRoute === "verify-otp" ||
+        currentRoute === "setup" ||
+        pathname === "/";
 
       // Brand-new user (just signed up) → go to setup to collect profile data
       if (isLoggedIn && isAuthRoute && !onboardingDone) {
-        router.replace('/setup');
+        router.replace("/setup");
         return;
       }
 
       const isPrivateRoute =
-        currentRoute === '(tabs)' ||
-        pathname.startsWith('/profile-actions') ||
-        currentRoute === 'setup';
+        currentRoute === "(tabs)" ||
+        pathname.startsWith("/profile-actions") ||
+        currentRoute === "setup";
 
       // Not logged in but trying to access private route → go to signin
       if (!isLoggedIn && isPrivateRoute) {
-        router.replace('/signin');
+        router.replace("/signin");
         return;
       }
 
       // Logged in, auth route, setup already done → go to app
       if (isLoggedIn && isAuthRoute && onboardingDone) {
-        router.replace('/(tabs)');
+        router.replace("/(tabs)");
       }
     };
 
@@ -81,7 +99,9 @@ function RootNavigator() {
   }, [isLoading, isLoggedIn, pathname, router, segments]);
 
   return (
-    <ThemeProvider value={resolvedColorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+    <ThemeProvider
+      value={resolvedColorScheme === "dark" ? DarkTheme : DefaultTheme}
+    >
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="signin" options={{ headerShown: false }} />
@@ -91,57 +111,60 @@ function RootNavigator() {
           name="profile-actions/account-settings"
           options={{
             headerShown: true,
-            title: 'Account settings',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Account settings",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
         <Stack.Screen
           name="profile-actions/connected-devices"
           options={{
             headerShown: true,
-            title: 'Connected devices',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Connected devices",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
         <Stack.Screen
           name="profile-actions/sync-preferences"
           options={{
             headerShown: true,
-            title: 'Sync preferences',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Sync preferences",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
         <Stack.Screen
           name="profile-actions/privacy-consent"
           options={{
             headerShown: true,
-            title: 'Privacy and consent',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Privacy and consent",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
         <Stack.Screen
           name="profile-actions/edit-profile"
           options={{
             headerShown: false,
-            title: 'Edit profile',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Edit profile",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
         <Stack.Screen
           name="profile-actions/change-phone"
           options={{
             headerShown: true,
-            title: 'Change phone',
-            headerBackTitle: '',
-            headerBackButtonDisplayMode: 'minimal',
+            title: "Change phone",
+            headerBackTitle: "",
+            headerBackButtonDisplayMode: "minimal",
           }}
         />
-        <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
+        <Stack.Screen
+          name="modal"
+          options={{ presentation: "modal", title: "Modal" }}
+        />
         <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
         <Stack.Screen name="setup" options={{ headerShown: false }} />
       </Stack>

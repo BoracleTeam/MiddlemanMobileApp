@@ -16,13 +16,6 @@
         "NSBluetoothPeripheralUsageDescription": "Cho phép app nhận dữ liệu từ thiết bị BLE như Polar H10.",
         "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
         "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
-        "CFBundleURLTypes": [
-          {
-            "CFBundleURLSchemes": [
-              "com.googleusercontent.apps.890578569952-5cpni62m1g41lebd3ju49b8vh2cgjeu5"
-            ]
-          }
-        ],
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.sangquangnqs.BoracleApp"
@@ -42,6 +35,7 @@
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",
         "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.POST_NOTIFICATIONS",
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",
         "android.permission.BLUETOOTH_CONNECT",
@@ -60,9 +54,8 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
-      "expo-router",
       "@react-native-firebase/app",
-      "@react-native-firebase/auth",
+      "expo-router",
       "./plugins/withFirebaseModularHeaders",
       [
         "react-native-ble-plx",
