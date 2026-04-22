@@ -8,6 +8,7 @@ import 'react-native-reanimated';
 import { AppPreferencesProvider, useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { initHealthKitBackgroundObservers } from '@/domains/healthkit/core/HealthKitBackgroundTask';
+import { initPushNotifications, cleanupPushNotifications } from '@/services/pushNotificationService';
 
 // Initialize background observers here so headless JS can trigger them
 if (Platform.OS === 'ios') {
@@ -34,6 +35,11 @@ function RootNavigator() {
   const router = useRouter();
   const pathname = usePathname();
   const segments = useSegments();
+
+  useEffect(() => {
+    void initPushNotifications();
+    return () => cleanupPushNotifications();
+  }, []);
 
   useEffect(() => {
     if (isLoading) {
