@@ -7,6 +7,8 @@ import {
   getThemeModePreference,
   setLanguagePreference,
   setThemeModePreference,
+  getOnboardingCompleted,
+  setOnboardingCompleted as persistOnboardingCompleted,
 } from './AppPreferencesStore';
 
 type AppTranslationKey =
@@ -502,6 +504,8 @@ type AppPreferencesContextValue = {
   setThemeMode: (mode: AppThemeMode) => Promise<void>;
   resolvedColorScheme: NonNullable<ColorSchemeName>;
   t: (key: AppTranslationKey) => string;
+  onboardingCompleted: boolean;
+  setOnboardingCompleted: (completed: boolean) => Promise<void>;
 };
 
 const defaultContext: AppPreferencesContextValue = {
@@ -511,6 +515,8 @@ const defaultContext: AppPreferencesContextValue = {
   setThemeMode: async () => {},
   resolvedColorScheme: 'light',
   t: (key) => MESSAGES.vi[key] ?? key,
+  onboardingCompleted: false,
+  setOnboardingCompleted: async () => {},
 };
 
 const AppPreferencesContext = createContext<AppPreferencesContextValue>(defaultContext);
@@ -519,17 +525,20 @@ export function AppPreferencesProvider({ children }: PropsWithChildren) {
   const nativeColorScheme = useNativeColorScheme() ?? 'light';
   const [language, setLanguageState] = useState<AppLanguage>('vi');
   const [themeMode, setThemeModeState] = useState<AppThemeMode>('system');
+  const [onboardingCompleted, setOnboardingCompletedState] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const loadPreferences = async () => {
-      const [savedLanguage, savedThemeMode] = await Promise.all([
+      const [savedLanguage, savedThemeMode, savedOnboarding] = await Promise.all([
         getLanguagePreference(),
         getThemeModePreference(),
+        getOnboardingCompleted(),
       ]);
       if (cancelled) return;
       setLanguageState(savedLanguage);
       setThemeModeState(savedThemeMode);
+      setOnboardingCompletedState(savedOnboarding);
     };
 
     loadPreferences().catch(() => {});
@@ -549,6 +558,11 @@ export function AppPreferencesProvider({ children }: PropsWithChildren) {
     await setThemeModePreference(nextMode);
   }, []);
 
+  const setOnboardingCompleted = useCallback(async (completed: boolean) => {
+    setOnboardingCompletedState(completed);
+    await persistOnboardingCompleted(completed);
+  }, []);
+
   const resolvedColorScheme: NonNullable<ColorSchemeName> =
     themeMode === 'system' ? nativeColorScheme : themeMode;
 
@@ -565,8 +579,10 @@ export function AppPreferencesProvider({ children }: PropsWithChildren) {
       setThemeMode,
       resolvedColorScheme,
       t,
+      onboardingCompleted,
+      setOnboardingCompleted,
     }),
-    [language, resolvedColorScheme, setLanguage, setThemeMode, t, themeMode]
+    [language, resolvedColorScheme, setLanguage, setThemeMode, t, themeMode, onboardingCompleted, setOnboardingCompleted]
   );
 
   return <AppPreferencesContext.Provider value={value}>{children}</AppPreferencesContext.Provider>;

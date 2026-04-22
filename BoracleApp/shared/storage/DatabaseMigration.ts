@@ -50,6 +50,15 @@ export class DatabaseMigration {
         'ALTER TABLE user_profiles ADD COLUMN password_hash TEXT'
       );
       this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN height REAL'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN weight REAL'
+      );
+      this.execIgnoreDuplicateColumn(
+        'ALTER TABLE user_profiles ADD COLUMN goal TEXT'
+      );
+      this.execIgnoreDuplicateColumn(
         'ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0'
       );
       this.execIgnoreDuplicateColumn(

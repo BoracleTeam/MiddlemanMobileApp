@@ -90,18 +90,12 @@ export default function VerifyOtpScreen() {
       // Save credentials securely (access token + refresh token)
       await saveAuthCredentials(credentials);
 
-      // Update auth context
+      // Update auth context — this triggers RootNavigator to redirect to /setup
       setUser(credentials);
 
-      Alert.alert('Success', 'Email verified! Logging you in...', [
-        {
-          text: 'OK',
-          onPress: () => {
-            // Auto-login: navigate directly to home (tabs)
-            router.replace('/(tabs)');
-          },
-        },
-      ]);
+      // Navigate directly to setup (no Alert). RootNavigator's useEffect
+      // detects isLoggedIn=true + onboardingDone=false and sends the user here.
+      router.replace('/setup');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to verify OTP. Please try again.';
       setError(message);

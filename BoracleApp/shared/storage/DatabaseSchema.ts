@@ -40,6 +40,9 @@ export const CREATE_USER_PROFILES_TABLE = `
     avatar_uri TEXT,
     gender TEXT,
     date_of_birth TEXT,
+    height REAL,
+    weight REAL,
+    goal TEXT,
     password_hash TEXT,
     role TEXT NOT NULL,
     last_sign_in_at INTEGER,
@@ -149,12 +152,15 @@ export const QUERIES = {
       avatar_uri,
       gender,
       date_of_birth,
+      height,
+      weight,
+      goal,
       password_hash,
       role,
       last_sign_in_at,
       updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET
       full_name = excluded.full_name,
       email = excluded.email,
@@ -162,6 +168,9 @@ export const QUERIES = {
       avatar_uri = excluded.avatar_uri,
       gender = excluded.gender,
       date_of_birth = excluded.date_of_birth,
+      height = excluded.height,
+      weight = excluded.weight,
+      goal = excluded.goal,
       password_hash = excluded.password_hash,
       role = excluded.role,
       last_sign_in_at = excluded.last_sign_in_at,
@@ -169,7 +178,7 @@ export const QUERIES = {
   `,
 
   SELECT_USER_PROFILE_BY_SCOPE: `
-    SELECT full_name, email, phone_number, avatar_uri, gender, date_of_birth, password_hash, role, last_sign_in_at
+    SELECT full_name, email, phone_number, avatar_uri, gender, date_of_birth, height, weight, goal, password_hash, role, last_sign_in_at
     FROM ${USER_PROFILES_TABLE}
     WHERE scope = ?
     LIMIT 1
