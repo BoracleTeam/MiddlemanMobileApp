@@ -62,6 +62,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
 
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { useAuth } from '@/contexts/AuthContext';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import {
   PermissionKey,
@@ -73,7 +74,7 @@ import {
   getBiometricHardwareSupport,
   isPinCodeSet,
 } from '@/services/securityService';
-import { deleteAccount, logoutCurrentSession } from '@/services/userService';
+import { deleteAccount } from '@/services/userService';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -329,6 +330,7 @@ function ActionRow({
 
 export function PermissionsPrivacySection() {
   const { language } = useAppPreferences();
+  const { logout } = useAuth();
   const ui = useProfileTheme();
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
@@ -767,10 +769,13 @@ export function PermissionsPrivacySection() {
                 {
                   text: uiString('Đăng xuất', 'Sign Out'),
                   style: 'destructive',
-                  onPress: () => {
-                    // Call backend to revoke the current session
-                    logoutCurrentSession().catch(() => {}); // Best-effort
-                    router.replace('/signin');
+                  onPress: async () => {
+                    try {
+                      await logout();
+                      router.replace('/signin');
+                    } catch {
+                      router.replace('/signin');
+                    }
                   },
                 },
               ],
