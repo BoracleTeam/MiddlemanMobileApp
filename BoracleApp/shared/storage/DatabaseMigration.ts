@@ -3,17 +3,19 @@
  * Handles schema versioning, table creation, and index setup.
  */
 
-import { openDatabaseAsync } from 'expo-sqlite';
+import { openDatabaseAsync } from "expo-sqlite";
 import {
-  DATABASE_NAME,
-  CREATE_PAYLOADS_TABLE,
-  CREATE_USER_PROFILES_TABLE,
-  CREATE_SYNC_RUNTIME_STATE_TABLE,
   CREATE_INDEXES,
-} from './DatabaseSchema';
+  CREATE_PAYLOADS_TABLE,
+  CREATE_SYNC_RUNTIME_STATE_TABLE,
+  CREATE_USER_PROFILES_TABLE,
+  DATABASE_NAME,
+} from "./DatabaseSchema";
 
 export class DatabaseMigration {
-  private static sharedDb: Awaited<ReturnType<typeof openDatabaseAsync>> | null = null;
+  private static sharedDb: Awaited<
+    ReturnType<typeof openDatabaseAsync>
+  > | null = null;
   private static sharedInitPromise: Promise<void> | null = null;
   private static sharedInitialized = false;
 
@@ -44,31 +46,40 @@ export class DatabaseMigration {
 
         // Backfill new columns for existing installations.
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT'
+          "ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE user_profiles ADD COLUMN gender TEXT'
+          "ALTER TABLE user_profiles ADD COLUMN gender TEXT",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE user_profiles ADD COLUMN date_of_birth TEXT'
+          "ALTER TABLE user_profiles ADD COLUMN date_of_birth TEXT",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE user_profiles ADD COLUMN password_hash TEXT'
+          "ALTER TABLE user_profiles ADD COLUMN password_hash TEXT",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0'
+          "ALTER TABLE user_profiles ADD COLUMN height REAL",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE payloads ADD COLUMN quarantined_at INTEGER'
+          "ALTER TABLE user_profiles ADD COLUMN weight REAL",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE payloads ADD COLUMN quarantine_reason TEXT'
+          "ALTER TABLE user_profiles ADD COLUMN goal TEXT",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE payloads ADD COLUMN last_error_code TEXT'
+          "ALTER TABLE payloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0",
         );
         await this.execIgnoreDuplicateColumn(
-          'ALTER TABLE payloads ADD COLUMN last_error_message TEXT'
+          "ALTER TABLE payloads ADD COLUMN quarantined_at INTEGER",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN quarantine_reason TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN last_error_code TEXT",
+        );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN last_error_message TEXT",
         );
 
         // Create indexes
@@ -79,9 +90,9 @@ export class DatabaseMigration {
         await this.seedDemoPayloadsIfEmpty();
 
         DatabaseMigration.sharedInitialized = true;
-        console.log('[DatabaseMigration] Schema initialized successfully');
+        console.log("[DatabaseMigration] Schema initialized successfully");
       } catch (e) {
-        console.error('[DatabaseMigration] Failed to initialize schema:', e);
+        console.error("[DatabaseMigration] Failed to initialize schema:", e);
         throw e;
       } finally {
         DatabaseMigration.sharedInitPromise = null;
@@ -97,7 +108,9 @@ export class DatabaseMigration {
    */
   getDatabase() {
     if (!DatabaseMigration.sharedDb) {
-      throw new Error('[DatabaseMigration] Database has not been opened. Call init() first.');
+      throw new Error(
+        "[DatabaseMigration] Database has not been opened. Call init() first.",
+      );
     }
     return DatabaseMigration.sharedDb;
   }
@@ -113,12 +126,14 @@ export class DatabaseMigration {
     try {
       const db = DatabaseMigration.sharedDb;
       if (!db) {
-        throw new Error('[DatabaseMigration] Database has not been opened. Call init() first.');
+        throw new Error(
+          "[DatabaseMigration] Database has not been opened. Call init() first.",
+        );
       }
       await db.execAsync(sql);
     } catch (e) {
       const message = String(e);
-      if (!message.includes('duplicate column name')) {
+      if (!message.includes("duplicate column name")) {
         throw e;
       }
     }
@@ -127,7 +142,9 @@ export class DatabaseMigration {
   private async seedDemoPayloadsIfEmpty(): Promise<void> {
     const db = DatabaseMigration.sharedDb;
     if (!db) {
-      throw new Error('[DatabaseMigration] Database has not been opened. Call init() first.');
+      throw new Error(
+        "[DatabaseMigration] Database has not been opened. Call init() first.",
+      );
     }
 
     const countRow = await db.getFirstAsync<{ cnt: number }>(`
@@ -140,10 +157,13 @@ export class DatabaseMigration {
     if (existingCount > 0) return;
 
     const now = Date.now();
-    const deviceId = 'demo-health-device-001';
-    const deviceName = 'Boracle Demo Watch';
+    const deviceId = "demo-health-device-001";
+    const deviceName = "Boracle Demo Watch";
 
-    const heartRateSamples = [68, 70, 72, 74, 71, 76, 79, 81, 78, 75, 73, 69, 67, 72, 77, 80, 84, 82, 79, 76, 74, 71, 69, 73, 78, 81, 85, 83, 80, 77, 75, 72];
+    const heartRateSamples = [
+      68, 70, 72, 74, 71, 76, 79, 81, 78, 75, 73, 69, 67, 72, 77, 80, 84, 82,
+      79, 76, 74, 71, 69, 73, 78, 81, 85, 83, 80, 77, 75, 72,
+    ];
     const bloodPressureSamples = [
       { sys: 118, dia: 76, map: 90 },
       { sys: 120, dia: 78, map: 92 },
@@ -162,18 +182,38 @@ export class DatabaseMigration {
       { sys: 124, dia: 81, map: 96 },
       { sys: 122, dia: 79, map: 93 },
     ];
-    const spo2Samples = [98, 99, 98, 97, 98, 99, 99, 98, 97, 98, 99, 98, 99, 97, 98, 99, 98, 97, 98, 99];
-    const temperatureSamples = [36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6];
+    const spo2Samples = [
+      98, 99, 98, 97, 98, 99, 99, 98, 97, 98, 99, 98, 99, 97, 98, 99, 98, 97,
+      98, 99,
+    ];
+    const temperatureSamples = [
+      36.5, 36.6, 36.7, 36.8, 36.7, 36.6, 36.5, 36.4, 36.5, 36.6, 36.7, 36.8,
+      36.7, 36.6, 36.5, 36.4, 36.5, 36.6,
+    ];
 
-    const rowsToInsert: [string, string, string, string, string, number, number][] = [];
+    const rowsToInsert: [
+      string,
+      string,
+      string,
+      string,
+      string,
+      number,
+      number,
+    ][] = [];
 
     heartRateSamples.forEach((value, index) => {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'HEART_RATE',
-        JSON.stringify({ value, secondary_values: { flags: 0, backend_derivation_hints: ['DEMO_SEED'] } }),
-        'bpm',
+        "HEART_RATE",
+        JSON.stringify({
+          value,
+          secondary_values: {
+            flags: 0,
+            backend_derivation_hints: ["DEMO_SEED"],
+          },
+        }),
+        "bpm",
         now - index * 2 * 60 * 60 * 1000,
         now - index * 2 * 60 * 60 * 1000,
       ]);
@@ -184,7 +224,7 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'BLOOD_PRESSURE',
+        "BLOOD_PRESSURE",
         JSON.stringify({
           value: sample.sys,
           secondary_values: {
@@ -192,10 +232,10 @@ export class DatabaseMigration {
             systolic_mmHg: sample.sys,
             diastolic_mmHg: sample.dia,
             map_mmHg: sample.map,
-            note: 'DEMO_SEED',
+            note: "DEMO_SEED",
           },
         }),
-        'mmHg',
+        "mmHg",
         ts,
         ts,
       ]);
@@ -206,16 +246,16 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'SPO2',
+        "SPO2",
         JSON.stringify({
           value,
           secondary_values: {
             flags: 0,
             pulse_rate_bpm: 64 + (index % 5),
-            note: 'DEMO_SEED',
+            note: "DEMO_SEED",
           },
         }),
-        '%',
+        "%",
         ts,
         ts,
       ]);
@@ -226,12 +266,12 @@ export class DatabaseMigration {
       rowsToInsert.push([
         deviceId,
         deviceName,
-        'TEMPERATURE',
+        "TEMPERATURE",
         JSON.stringify({
           value,
-          secondary_values: { flags: 0, note: 'DEMO_SEED' },
+          secondary_values: { flags: 0, note: "DEMO_SEED" },
         }),
-        'Celsius',
+        "Celsius",
         ts,
         ts,
       ]);
@@ -251,10 +291,21 @@ export class DatabaseMigration {
 
     await db.withTransactionAsync(async () => {
       for (const row of rowsToInsert) {
-        await db.runAsync(insertSql, row[0], row[1], row[2], row[3], row[4], row[5], row[6]);
+        await db.runAsync(
+          insertSql,
+          row[0],
+          row[1],
+          row[2],
+          row[3],
+          row[4],
+          row[5],
+          row[6],
+        );
       }
     });
 
-    console.log(`[DatabaseMigration] Seeded ${rowsToInsert.length} demo payloads`);
+    console.log(
+      `[DatabaseMigration] Seeded ${rowsToInsert.length} demo payloads`,
+    );
   }
 }
