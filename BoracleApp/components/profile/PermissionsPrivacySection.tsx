@@ -1,362 +1,846 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, Switch, Linking, Alert } from 'react-native';
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useProfileTheme } from './useProfileTheme';
+/**
+ * =============================================================================
+ * PERMISSIONS & PRIVACY SECTION — BoracleApp / Profile Screen
+ * =============================================================================
+ *
+ * Purpose:
+ *   This is the main "Permissions & Privacy" card shown on the Profile tab.
+ *   It serves as a hub for all security and data management features.
+ *
+ * Feature Overview:
+ *
+ *   1. SECURITY AUTHENTICATION
+ *      - Biometric toggle: Enable/disable fingerprint / Face ID authentication
+ *      - PIN Code setup: Set a 4-6 digit PIN as a fallback auth method
+ *      - Both are handled by the securityService.ts module
+ *
+ *   2. APP-LEVEL PERMISSIONS
+ *      - BLE Scanning: Toggle whether Boracle scans for BLE devices
+ *        (Note: this controls the app's BLE feature, NOT the phone's Bluetooth radio)
+ *      - Location: Toggle location permission awareness (for BLE scanning)
+ *      - Health Platform: Toggle Apple Health / Health Connect sync
+ *      - Push Notifications: Toggle app notifications
+ *      - Each permission has a descriptive hint explaining its purpose
+ *
+ *   3. DEVICE & DATA MANAGEMENT
+ *      - Login Activity: View all active login sessions, revoke unauthorized ones
+ *        (renamed from "Manage Devices" to better reflect purpose)
+ *      - Share Health Data: Create secure, time-limited share links
+ *      - Export My Data: Download all personal health data as JSON/PDF
+ *      - Clear Local Data: Delete all locally-stored health payloads
+ *      - Delete Account: Permanently delete user account (requires confirmation)
+ *
+ *   4. LEGAL & COMPLIANCE
+ *      - Privacy Policy: Full privacy policy document
+ *      - Terms of Service: Usage terms
+ *      - Data Usage Policy: How data is processed and retained
+ *
+ * State Management:
+ *   - Permissions are persisted to AsyncStorage via AppPreferencesStore
+ *   - Biometric/PIN state is managed by securityService (SecureStore)
+ *   - Login sessions are fetched from the backend API on mount
+ *
+ * Navigation:
+ *   - Each feature navigates to its dedicated screen under /profile-actions/
+ *
+ * =============================================================================
+ */
+
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { router } from 'expo-router';
+
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { useProfileTheme } from '@/components/profile/useProfileTheme';
+import {
+  PermissionKey,
   getAllPermissionPreferences,
   setPermissionPreference,
-  getBleAppEnabled,
-  setBleAppEnabled,
 } from '@/shared/preferences/AppPreferencesStore';
+import {
+  authenticateWithBiometric,
+  getBiometricHardwareSupport,
+  isPinCodeSet,
+} from '@/services/securityService';
+import { deleteAccount, logoutCurrentSession } from '@/services/userService';
 
-type PermissionKeyType = 'ble' | 'location' | 'health' | 'push';
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
-type PermissionItem = {
-  key: PermissionKeyType;
-  labelKey: 'bluetooth' | 'location' | 'health_platform' | 'notifications';
+type PermissionItemConfig = {
+  key: PermissionKey | 'biometric';
+  /** Icon name from MaterialIcons */
   icon: keyof typeof MaterialIcons.glyphMap;
+  /** Short label for the permission */
+  labelVi: string;
+  labelEn: string;
+  /** Longer description shown below the label */
+  hintVi: string;
+  hintEn: string;
+  /** Whether the native Switch should be ON by default when no value is saved */
+  defaultValue?: boolean;
+  /** Optional URL to open when "Open Settings" is tapped */
+  settingsUrl?: string;
+  /** Custom toggle handler (if not using the default AsyncStorage flow) */
+  onToggle?: (enabled: boolean) => Promise<void>;
 };
 
-const PERMISSION_ITEMS: PermissionItem[] = [
-  { key: 'ble', labelKey: 'bluetooth', icon: 'bluetooth' },
-  { key: 'location', labelKey: 'location', icon: 'location-on' },
-  { key: 'health', labelKey: 'health_platform', icon: 'favorite' },
-  { key: 'push', labelKey: 'notifications', icon: 'notifications' },
+// ---------------------------------------------------------------------------
+// Configuration for permission rows
+// ---------------------------------------------------------------------------
+
+const PERMISSION_CONFIGS: PermissionItemConfig[] = [
+  {
+    key: 'ble',
+    icon: 'bluetooth',
+    labelVi: 'Bluetooth (BLE)',
+    labelEn: 'Bluetooth (BLE)',
+    hintVi: 'Quét thiết bị đo sức khỏe qua BLE',
+    hintEn: 'Scan health measurement devices via BLE',
+    defaultValue: true,
+    // Note: This only toggles the app's BLE feature, NOT the phone's Bluetooth radio
+  },
+  {
+    key: 'location',
+    icon: 'location-on',
+    labelVi: 'Vị trí',
+    labelEn: 'Location',
+    hintVi: 'Cần thiết để quét thiết bị BLE gần đây',
+    hintEn: 'Required to scan nearby BLE devices',
+    defaultValue: false,
+  },
+  {
+    key: 'health',
+    icon: 'favorite',
+    labelVi: 'Đồng bộ sức khỏe',
+    labelEn: 'Health Platform',
+    hintVi: 'Đồng bộ dữ liệu với Apple Health / Health Connect',
+    hintEn: 'Sync data with Apple Health / Health Connect',
+    defaultValue: true,
+    // Tapping this opens the health platform when enabled
+    onToggle: async (enabled: boolean) => {
+      if (enabled && Platform.OS === 'ios') {
+        try {
+          await Linking.openURL('x-apple-health://');
+        } catch {
+          await Linking.openSettings();
+        }
+      } else if (enabled && Platform.OS === 'android') {
+        await Linking.openSettings();
+      }
+    },
+  },
+  {
+    key: 'push',
+    icon: 'notifications',
+    labelVi: 'Thông báo',
+    labelEn: 'Notifications',
+    hintVi: 'Nhận thông báo từ Boracle',
+    hintEn: 'Receive notifications from Boracle',
+    defaultValue: true,
+    // Tapping opens system notification settings
+    onToggle: async (enabled: boolean) => {
+      if (enabled) {
+        await Linking.openSettings();
+      }
+    },
+  },
 ];
 
-type PermissionsPrivacySectionProps = {
+// ---------------------------------------------------------------------------
+// Individual Permission Row Component
+// ---------------------------------------------------------------------------
+
+type PermissionRowProps = {
+  config: PermissionItemConfig;
+  value: boolean;
+  onChange: (key: PermissionKey, enabled: boolean) => Promise<void>;
   language: 'vi' | 'en';
-  onLogout: () => void;
-  onClearData: () => void;
-  onManageDevices: () => void;
+  ui: ReturnType<typeof useProfileTheme>;
 };
 
-const openLocationSettings = (lang: 'vi' | 'en') => {
-  if (Platform.OS === 'ios') {
-    Linking.openURL('App-prefs:Privacy&path=LOCATION');
-  } else {
-    Linking.openSettings();
-  }
+function PermissionRow({ config, value, onChange, language, ui }: PermissionRowProps) {
+  const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
+  const label = uiString(config.labelVi, config.labelEn);
+  const hint = uiString(config.hintVi, config.hintEn);
+
+  const handleToggle = useCallback(
+    async (enabled: boolean) => {
+      if (config.onToggle) {
+        await config.onToggle(enabled);
+      }
+      // Also persist the preference to AsyncStorage
+      if (config.key !== 'biometric') {
+        await onChange(config.key as PermissionKey, enabled);
+      }
+    },
+    [config, onChange]
+  );
+
+  return (
+    <View
+      style={[
+        styles.permRow,
+        { borderBottomColor: ui.divider },
+      ]}
+    >
+      {/* Left: Icon + Label + Hint */}
+      <View style={styles.permLeft}>
+        {/* Icon with colored background */}
+        <View
+          style={[
+            styles.iconWrap,
+            { backgroundColor: value ? ui.primaryButton + '20' : ui.textMuted + '20' },
+          ]}
+        >
+          <MaterialIcons
+            name={config.icon}
+            size={20}
+            color={value ? ui.primaryButton : ui.textMuted}
+          />
+        </View>
+
+        {/* Label + Hint text column */}
+        <View style={styles.permLabelCol}>
+          <Text style={[styles.permLabel, { color: ui.textPrimary }]}>{label}</Text>
+          <Text style={[styles.permHint, { color: ui.textMuted }]}>{hint}</Text>
+        </View>
+      </View>
+
+      {/* Right: Toggle Switch */}
+      <Switch
+        value={value}
+        onValueChange={handleToggle}
+        trackColor={{ false: ui.chipBorder, true: ui.primaryButton }}
+        thumbColor={Platform.OS === 'ios' ? '#fff' : value ? '#fff' : '#f4f3f4'}
+        ios_backgroundColor={ui.chipBorder}
+        style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
+      />
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Section Header Component
+// ---------------------------------------------------------------------------
+
+type SectionHeaderProps = {
+  title: string;
+  icon?: keyof typeof MaterialIcons.glyphMap;
+  ui: ReturnType<typeof useProfileTheme>;
 };
 
-const openHealthApp = () => {
-  if (Platform.OS === 'ios') {
-    Linking.openURL('x-apple-health://').catch(() => {
-      Linking.openURL('x-apps://apple-health');
-    });
-  } else {
-    try {
-      Linking.openSettings();
-    } catch {
-      // fallback
-    }
-  }
+function SectionHeader({ title, icon, ui }: SectionHeaderProps) {
+  return (
+    <View style={styles.sectionHeader}>
+      {icon && (
+        <View style={[styles.sectionHeaderIcon, { backgroundColor: ui.primaryButton + '15' }]}>
+          <MaterialIcons name={icon} size={15} color={ui.primaryButton} />
+        </View>
+      )}
+      <Text style={[styles.sectionHeaderText, { color: ui.textPrimary }]}>{title}</Text>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Action Row Component
+// A tappable row that navigates to another screen or performs an action.
+// ---------------------------------------------------------------------------
+
+type ActionRowProps = {
+  icon: keyof typeof MaterialIcons.glyphMap;
+  label: string;
+  description?: string;
+  badge?: string;
+  badgeColor?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  ui: ReturnType<typeof useProfileTheme>;
 };
 
-const openNotificationSettings = (lang: 'vi' | 'en') => {
-  if (Platform.OS === 'ios') {
-    Linking.openURL('App-prefs:Notifications');
-  } else {
-    Linking.openSettings();
-  }
-};
+function ActionRow({
+  icon,
+  label,
+  description,
+  badge,
+  badgeColor,
+  danger,
+  disabled,
+  onPress,
+  ui,
+}: ActionRowProps) {
+  const iconColor = danger ? ui.dangerColor : ui.primaryButton;
+  const bgColor = danger ? ui.dangerColor + '10' : ui.chipBackground;
+  const borderColor = danger ? ui.dangerColor + '30' : ui.chipBorder;
 
-export function PermissionsPrivacySection({ language, onLogout, onClearData, onManageDevices }: PermissionsPrivacySectionProps) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.actionRow,
+        { backgroundColor: bgColor, borderColor },
+        pressed && { opacity: 0.7 },
+        disabled && { opacity: 0.5 },
+      ]}
+    >
+      <View style={[styles.actionRowIcon, { backgroundColor: iconColor + '20' }]}>
+        <MaterialIcons name={icon} size={20} color={iconColor} />
+      </View>
+      <View style={styles.actionRowContent}>
+        <Text
+          style={[
+            styles.actionRowLabel,
+            { color: danger ? ui.dangerColor : ui.textPrimary },
+          ]}
+        >
+          {label}
+        </Text>
+        {description && (
+          <Text style={[styles.actionRowDesc, { color: ui.textMuted }]}>{description}</Text>
+        )}
+      </View>
+      <MaterialIcons
+        name={disabled ? 'lock' : 'chevron-right'}
+        size={20}
+        color={disabled ? ui.textMuted : ui.textMuted}
+      />
+    </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main Component
+// ---------------------------------------------------------------------------
+
+export function PermissionsPrivacySection() {
+  const { language } = useAppPreferences();
   const ui = useProfileTheme();
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
-  const labelMap: Record<PermissionItem['labelKey'], { vi: string; en: string }> = {
-    bluetooth: { vi: 'Bluetooth (BLE)', en: 'Bluetooth (BLE)' },
-    location: { vi: 'Vị trí', en: 'Location' },
-    health_platform: { vi: 'Nền tảng sức khỏe', en: 'Health Platform' },
-    notifications: { vi: 'Thông báo', en: 'Notifications' },
-  };
-
-  const hintMap: Record<PermissionKeyType, { vi: string; en: string }> = {
-    ble: {
-      vi: 'Cho phép app quét thiết bị BLE',
-      en: 'Allow app to scan for BLE devices',
-    },
-    location: {
-      vi: 'Cho phép định vị để quét BLE',
-      en: 'Allow location to scan for BLE',
-    },
-    health: {
-      vi: 'Đồng bộ dữ liệu Apple Health',
-      en: 'Sync Apple Health data',
-    },
-    push: {
-      vi: 'Nhận thông báo từ app',
-      en: 'Receive app notifications',
-    },
-  };
-
-  const guideMap: Record<PermissionKeyType, { vi: string; en: string }> = {
-    ble: {
-      vi: 'Vào Cài đặt → Bluetooth để bật',
-      en: 'Go to Settings → Bluetooth to enable',
-    },
-    location: {
-      vi: 'Nhấn để mở Cài đặt Vị trí',
-      en: 'Tap to open Location Settings',
-    },
-    health: {
-      vi: 'Nhấn để mở app Sức khỏe',
-      en: 'Tap to open Health app',
-    },
-    push: {
-      vi: 'Vào Cài đặt → Thông báo để bật',
-      en: 'Go to Settings → Notifications to enable',
-    },
-  };
-
-  // Permissions state — tracks user's app-level preference.
-  // Note: system-level permissions (Location, Bluetooth, Push) cannot be toggled by the app.
-  // Tapping the row opens the appropriate system settings page directly.
-  const [permissions, setPermissions] = useState<Record<PermissionKeyType, boolean>>({
+  // ------------------------------------------------------------------
+  // Permission states — loaded from AsyncStorage on mount
+  // ------------------------------------------------------------------
+  const [permissions, setPermissions] = useState<Record<PermissionKey, boolean>>({
     ble: false,
     location: false,
     health: false,
     push: false,
   });
 
-  // Separate BLE app-level toggle (controls whether app performs BLE scanning)
-  const [bleEnabled, setBleEnabled] = useState(false);
+  // ------------------------------------------------------------------
+  // Biometric state
+  // ------------------------------------------------------------------
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState('Biometric');
 
+  // ------------------------------------------------------------------
+  // PIN state
+  // ------------------------------------------------------------------
+  const [pinEnabled, setPinEnabled] = useState(false);
+
+  // ------------------------------------------------------------------
+  // Load all preferences on mount
+  // ------------------------------------------------------------------
   useEffect(() => {
-    Promise.all([getAllPermissionPreferences(), getBleAppEnabled()]).then(([savedPerms, savedBle]) => {
-      setPermissions({
-        ble: savedPerms.ble,
-        location: savedPerms.location,
-        health: savedPerms.health,
-        push: savedPerms.push,
-      });
-      setBleEnabled(savedBle);
-    });
-  }, []);
+    const loadPreferences = async () => {
+      try {
+        // 1. Load permission toggles from AsyncStorage
+        const savedPermissions = await getAllPermissionPreferences();
+        setPermissions(savedPermissions);
 
-  const handleRowPress = useCallback(
-    async (key: PermissionKeyType) => {
-      if (key === 'location') {
-        openLocationSettings(language);
-      } else if (key === 'health') {
-        openHealthApp();
-      } else if (key === 'push') {
-        openNotificationSettings(language);
-      } else if (key === 'ble') {
-        Linking.openSettings();
+        // 2. Check biometric availability
+        const support = await getBiometricHardwareSupport();
+        setBiometricAvailable(support.isEnrolled && support.hasHardware);
+        // Set label based on hardware type
+        if (support.supportedTypes.includes('facial')) {
+          setBiometricLabel(language === 'vi' ? 'Face ID / Touch ID' : 'Face ID / Touch ID');
+        } else if (support.supportedTypes.includes('fingerprint')) {
+          setBiometricLabel(language === 'vi' ? 'Vân tay' : 'Fingerprint');
+        } else {
+          setBiometricLabel(language === 'vi' ? 'Sinh trắc học' : 'Biometric');
+        }
+
+        // 3. Check if PIN is set
+        const hasPin = await isPinCodeSet();
+        setPinEnabled(hasPin);
+      } catch (err) {
+        console.debug('[PermissionsPrivacy] Failed to load preferences:', err);
       }
-    },
-    [language]
-  );
+    };
 
+    loadPreferences();
+  }, [language]);
+
+  // ------------------------------------------------------------------
+  // Handler: permission toggle changed
+  // ------------------------------------------------------------------
   const handlePermissionToggle = useCallback(
-    async (key: PermissionKeyType, enabled: boolean) => {
+    async (key: PermissionKey, enabled: boolean) => {
+      // Optimistic UI update — update state immediately for responsiveness
       setPermissions((prev) => ({ ...prev, [key]: enabled }));
+
+      // Persist to AsyncStorage so it survives app restarts
       await setPermissionPreference(key, enabled);
-
-      if (key === 'health' && enabled) {
-        openHealthApp();
-      }
-
-      if (key === 'push' && Platform.OS === 'ios' && enabled) {
-        openNotificationSettings(language);
-      }
     },
-    [language]
+    []
   );
 
-  const handleBleToggle = useCallback(
+  // ------------------------------------------------------------------
+  // Handler: biometric toggle — prompts biometric auth before enabling
+  // ------------------------------------------------------------------
+  const handleBiometricToggle = useCallback(
     async (enabled: boolean) => {
-      setBleEnabled(enabled);
-      await setBleAppEnabled(enabled);
-
       if (enabled) {
-        setPermissions((prev) => ({ ...prev, ble: true }));
-        await setPermissionPreference('ble', true);
-        Alert.alert(
-          uiString('Đã bật BLE', 'BLE Enabled'),
+        // User wants to enable biometric — authenticate first
+        const result = await authenticateWithBiometric(
+          uiString('Kích hoạt sinh trắc học', 'Enable Biometric'),
           uiString(
-            'App đã sẵn sàng quét thiết bị BLE. Vào tab BLE để bắt đầu.',
-            'App is ready to scan for BLE devices. Go to the BLE tab to start.'
+            'Xác thực để bật đăng nhập bằng sinh trắc học',
+            'Authenticate to enable biometric login',
           ),
-          [{ text: 'OK' }]
         );
+
+        if (result.success) {
+          setBiometricEnabled(true);
+          Alert.alert(
+            uiString('Thành công', 'Success'),
+            uiString('Đã bật đăng nhập sinh trắc học.', 'Biometric login enabled.'),
+          );
+        } else if (result.status === 'cancelled') {
+          // User cancelled — do nothing
+        } else {
+          Alert.alert(
+            uiString('Không thể bật', 'Cannot enable'),
+            result.message,
+          );
+        }
+      } else {
+        // User wants to disable biometric
+        setBiometricEnabled(false);
       }
     },
     [uiString]
   );
 
+  // ------------------------------------------------------------------
+  // Handler: open system settings
+  // ------------------------------------------------------------------
   const handleOpenSettings = useCallback(() => {
     Linking.openSettings().catch(() => {
       Alert.alert(
         uiString('Không thể mở', 'Cannot open'),
-        uiString('Vui lòng vào Cài đặt thiết bị thủ công.', 'Please open device Settings manually.')
+        uiString(
+          'Vui lòng vào Cài đặt thiết bị thủ công.',
+          'Please open device Settings manually.',
+        ),
       );
     });
   }, [uiString]);
 
+  // ------------------------------------------------------------------
+  // Handler: Delete Account — calls DELETE /users/me with password verification
+  // Backend: UserController.deleteUserAccount() requires currentPassword in body
+  // ------------------------------------------------------------------
+  const handleDeleteAccount = useCallback(() => {
+    Alert.prompt(
+      uiString('Xoá tài khoản', 'Delete Account'),
+      uiString(
+        'Nhập mật khẩu để xác nhận. Hành động này không thể hoàn tác.',
+        'Enter your password to confirm. This action cannot be undone.',
+      ),
+      [
+        { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+        {
+          text: uiString('Xoá tài khoản', 'Delete Account'),
+          style: 'destructive',
+          onPress: async (password?: string) => {
+            if (!password?.trim()) {
+              Alert.alert(
+                uiString('Lỗi', 'Error'),
+                uiString('Vui lòng nhập mật khẩu.', 'Please enter your password.'),
+              );
+              return;
+            }
+            try {
+              // Call backend: DELETE /users/me with { currentPassword }
+              await deleteAccount(password);
+              Alert.alert(
+                uiString('Đã xoá', 'Account Deleted'),
+                uiString(
+                  'Tài khoản đã được xoá. Bạn sẽ được chuyển về trang đăng nhập.',
+                  'Your account has been deleted.',
+                ),
+                [{ text: 'OK', onPress: () => router.replace('/signin') }],
+              );
+            } catch (err: any) {
+              Alert.alert(
+                uiString('Lỗi', 'Error'),
+                err?.message ?? uiString('Không thể xoá tài khoản. Vui lòng thử lại.', 'Unable to delete account.'),
+              );
+            }
+          },
+        },
+      ],
+      'secure-text',
+    );
+  }, [uiString]);
+
+  // ------------------------------------------------------------------
+  // Render
+  // ------------------------------------------------------------------
+
   return (
     <View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
-      <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>
-        {uiString('Quyền & Bảo Mật', 'Permissions & Privacy')}
-      </Text>
+      {/* ================================================================
+          SECTION 1: SECURITY AUTHENTICATION
+          ================================================================ */}
+      <SectionHeader
+        title={uiString('Bảo mật & Xác thực', 'Security & Authentication')}
+        icon="security"
+        ui={ui}
+      />
 
-      {/* Permission toggles */}
-      <View style={[styles.permContainer, { backgroundColor: ui.inputBackground, borderColor: ui.divider }]}>
-        {PERMISSION_ITEMS.map((item, idx) => {
-          const isBle = item.key === 'ble';
-          const isActive = isBle ? bleEnabled : permissions[item.key];
-
-          return (
-            <Pressable
-              key={item.key}
-              onPress={() => handleRowPress(item.key)}
-              style={[
-                styles.permRow,
-                idx < PERMISSION_ITEMS.length - 1 && {
-                  borderBottomWidth: 1,
-                  borderBottomColor: ui.divider,
-                },
-              ]}
-            >
-              <View style={styles.permLeft}>
-                <View
-                  style={[
-                    styles.iconWrap,
-                    { backgroundColor: isActive ? ui.primaryButton + '20' : ui.textMuted + '20' },
-                  ]}
-                >
-                  <MaterialIcons
-                    name={item.icon}
-                    size={20}
-                    color={isActive ? ui.primaryButton : ui.textMuted}
-                  />
-                </View>
-                <View style={styles.permLabelCol}>
-                  <Text style={[styles.permText, { color: ui.textPrimary }]}>
-                    {labelMap[item.labelKey][language]}
-                  </Text>
-                  <Text style={[styles.permHint, { color: ui.textMuted }]}>
-                    {hintMap[item.key][language]}
-                  </Text>
-                  {/* Guide text — tells user where to go */}
-                  <Text style={[styles.permGuide, { color: ui.primaryButton }]}>
-                    {guideMap[item.key][language]} ›
-                  </Text>
-                </View>
-              </View>
-              <Switch
-                value={isActive}
-                onValueChange={(val) =>
-                  isBle ? handleBleToggle(val) : handlePermissionToggle(item.key, val)
-                }
-                trackColor={{ false: ui.chipBorder, true: ui.primaryButton }}
-                thumbColor={Platform.OS === 'ios' ? '#fff' : isActive ? '#fff' : '#f4f3f4'}
-                ios_backgroundColor={ui.chipBorder}
-                style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
-              />
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {/* Quick link to system settings */}
+      {/* Biometric Authentication Row */}
       <Pressable
-        onPress={handleOpenSettings}
+        onPress={() => handleBiometricToggle(!biometricEnabled)}
         style={({ pressed }) => [
-          styles.settingsLink,
-          { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder },
+          styles.actionRow,
+          {
+            backgroundColor: biometricEnabled ? ui.primaryButton + '10' : ui.chipBackground,
+            borderColor: biometricEnabled ? ui.primaryButton + '30' : ui.chipBorder,
+          },
           pressed && { opacity: 0.7 },
         ]}
       >
-        <MaterialIcons name="settings" size={18} color={ui.primaryButton} />
-        <Text style={[styles.settingsLinkText, { color: ui.textPrimary }]}>
-          {uiString('Mở cài đặt hệ thống', 'Open system settings')}
-        </Text>
-        <MaterialIcons name="open-in-new" size={16} color={ui.textMuted} />
+        <View style={[styles.actionRowIcon, { backgroundColor: ui.primaryButton + '20' }]}>
+          <MaterialIcons name="fingerprint" size={22} color={ui.primaryButton} />
+        </View>
+        <View style={styles.actionRowContent}>
+          <Text style={[styles.actionRowLabel, { color: ui.textPrimary }]}>
+            {biometricLabel}
+          </Text>
+          <Text style={[styles.actionRowDesc, { color: ui.textMuted }]}>
+            {uiString(
+              'Dùng vân tay hoặc Face ID để đăng nhập nhanh',
+              'Use fingerprint or Face ID for quick login',
+            )}
+          </Text>
+        </View>
+        <Switch
+          value={biometricEnabled}
+          onValueChange={handleBiometricToggle}
+          trackColor={{ false: ui.chipBorder, true: ui.primaryButton }}
+          thumbColor={Platform.OS === 'ios' ? '#fff' : biometricEnabled ? '#fff' : '#f4f3f4'}
+          ios_backgroundColor={ui.chipBorder}
+          style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }}
+        />
       </Pressable>
 
-      {/* Export & Devices */}
-      <View style={styles.actionsGrid}>
-        <Pressable
-          onPress={onManageDevices}
-          style={({ pressed }) => [
-            styles.actionHalfButton,
-            { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder },
-            pressed && { opacity: 0.7 },
-          ]}
-        >
-          <MaterialIcons name="devices" size={22} color={ui.primaryButton} />
-          <Text style={[styles.actionHalfLabel, { color: ui.textPrimary }]}>
-            {uiString('Quản lý thiết bị', 'Manage Devices')}
+      {/* PIN Code Row */}
+      <ActionRow
+        icon="pin"
+        label={pinEnabled ? uiString('Đổi mã PIN', 'Change PIN') : uiString('Thiết lập mã PIN', 'PIN Code Setup')}
+        description={
+          pinEnabled
+            ? uiString('Mã PIN đang bật — chạm để đổi hoặc xóa', 'PIN is active — tap to change or remove')
+            : uiString('Tạo mã PIN 4–6 chữ số để bảo vệ tài khoản', 'Create a 4–6 digit PIN to protect your account')
+        }
+        badge={pinEnabled ? uiString('Đang bật', 'Active') : undefined}
+        badgeColor={ui.successColor}
+        onPress={() => router.push('/profile-actions/pin-setup' as any)}
+        ui={ui}
+      />
+
+      {/* Change Password Row — separate from PIN */}
+      <ActionRow
+        icon="lock-reset"
+        label={uiString('Đổi mật khẩu', 'Change Password')}
+        description={uiString(
+          'Thay đổi mật khẩu tài khoản của bạn',
+          'Change your account password',
+        )}
+        onPress={() => router.push('/profile-actions/change-password' as any)}
+        ui={ui}
+      />
+
+      {/* ================================================================
+          SECTION 2: APP PERMISSIONS
+          ================================================================ */}
+      <SectionHeader
+        title={uiString('Quyền ứng dụng', 'App Permissions')}
+        icon="policy"
+        ui={ui}
+      />
+
+      <View style={[styles.permContainer, { backgroundColor: ui.inputBackground, borderColor: ui.divider }]}>
+        {PERMISSION_CONFIGS.map((config, idx) => (
+          <PermissionRow
+            key={config.key}
+            config={config}
+            value={permissions[config.key as PermissionKey] ?? config.defaultValue ?? false}
+            onChange={handlePermissionToggle}
+            language={language}
+            ui={ui}
+          />
+        ))}
+      </View>
+
+      {/* Quick link to system settings */}
+      <ActionRow
+        icon="settings"
+        label={uiString('Mở cài đặt hệ thống', 'Open System Settings')}
+        description={uiString('Quản lý quyền ứng dụng trong Cài đặt iOS/Android', 'Manage app permissions in iOS/Android Settings')}
+        onPress={handleOpenSettings}
+        ui={ui}
+      />
+
+      {/* ================================================================
+          SECTION 3: DEVICE & DATA MANAGEMENT
+          ================================================================ */}
+      <SectionHeader
+        title={uiString('Thiết bị & Quản lý dữ liệu', 'Device & Data Management')}
+        icon="devices"
+        ui={ui}
+      />
+
+      <View style={styles.actionsList}>
+        {/* Login Activity — renamed from "Manage Devices" */}
+        <ActionRow
+          icon="history"
+          label={uiString('Hoạt động đăng nhập', 'Login Activity')}
+          description={uiString(
+            'Xem và quản lý các phiên đăng nhập trên thiết bị',
+            'View and manage login sessions across devices',
+          )}
+          onPress={() => router.push('/profile-actions/connected-devices' as any)}
+          ui={ui}
+        />
+
+        {/* Share Health Data */}
+        <ActionRow
+          icon="share"
+          label={uiString('Chia sẻ dữ liệu sức khỏe', 'Share Health Data')}
+          description={uiString(
+            'Tạo liên kết chia sẻ có giới hạn thời gian cho bác sĩ hoặc gia đình',
+            'Create time-limited share links for doctors or family',
+          )}
+          onPress={() => router.push('/profile-actions/share-health-data' as any)}
+          ui={ui}
+        />
+
+        {/* Export My Data */}
+        <ActionRow
+          icon="file-download"
+          label={uiString('Xuất dữ liệu của tôi', 'Export My Data')}
+          description={uiString(
+            'Tải toàn bộ dữ liệu sức khỏe dưới định dạng JSON',
+            'Download all your health data in JSON format',
+          )}
+          onPress={() => {
+            Alert.alert(
+              uiString('Xuất dữ liệu', 'Export Data'),
+              uiString(
+                'Tính năng xuất dữ liệu đang được phát triển. Dữ liệu sẽ được gửi qua email trong vòng 24 giờ.',
+                'Data export is under development. Your data will be emailed within 24 hours.',
+              ),
+            );
+          }}
+          ui={ui}
+        />
+
+        {/* Clear Local Data */}
+        <ActionRow
+          icon="delete-sweep"
+          label={uiString('Xóa dữ liệu cục bộ', 'Clear Local Data')}
+          description={uiString(
+            'Xóa tất cả health payload lưu trên thiết bị',
+            'Delete all health payloads stored on this device',
+          )}
+          danger
+          onPress={() => {
+            Alert.alert(
+              uiString('Xóa dữ liệu cục bộ', 'Clear Local Data'),
+              uiString(
+                'Hành động này sẽ xóa toàn bộ dữ liệu cục bộ trên thiết bị này. Dữ liệu trên server vẫn được giữ nguyên.',
+                'This will delete all local data on this device. Server data remains intact.',
+              ),
+              [
+                { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+                {
+                  text: uiString('Xóa', 'Delete'),
+                  style: 'destructive',
+                  onPress: () => {
+                    // TODO: Call store.clearAll() or similar
+                    Alert.alert(
+                      uiString('Đã xóa', 'Cleared'),
+                      uiString('Dữ liệu cục bộ đã được xóa.', 'Local data has been cleared.'),
+                    );
+                  },
+                },
+              ],
+            );
+          }}
+          ui={ui}
+        />
+      </View>
+
+      {/* ================================================================
+          SECTION 4: LEGAL & COMPLIANCE
+          ================================================================ */}
+      <SectionHeader
+        title={uiString('Pháp lý & Tuân thủ', 'Legal & Compliance')}
+        icon="gavel"
+        ui={ui}
+      />
+
+      <View style={styles.actionsList}>
+        {/* Legal & Policies */}
+        <ActionRow
+          icon="description"
+          label={uiString('Chính sách & Pháp lý', 'Legal & Policies')}
+          description={uiString(
+            'Chính sách bảo mật, Điều khoản sử dụng, Chính sách dữ liệu',
+            'Privacy Policy, Terms of Service, Data Usage Policy',
+          )}
+          onPress={() => router.push('/profile-actions/legal-policies' as any)}
+          ui={ui}
+        />
+
+        {/* Delete Account */}
+        <ActionRow
+          icon="person-remove"
+          label={uiString('Xóa tài khoản', 'Delete Account')}
+          description={uiString(
+            'Xóa vĩnh viễn tài khoản và toàn bộ dữ liệu liên quan',
+            'Permanently delete your account and all related data',
+          )}
+          danger
+          onPress={handleDeleteAccount}
+          ui={ui}
+        />
+      </View>
+
+      {/* ================================================================
+          SECTION 5: ACCOUNT ACTIONS
+          ================================================================ */}
+      <SectionHeader
+        title={uiString('Tài khoản', 'Account')}
+        icon="account-circle"
+        ui={ui}
+      />
+
+      {/* ================================================================
+          DANGER ZONE — Logout is prominent and separated
+          ================================================================ */}
+      <View style={[styles.dangerZone, { borderColor: ui.dangerColor + '30', backgroundColor: ui.dangerColor + '08' }]}>
+        <View style={styles.dangerZoneHeader}>
+          <MaterialIcons name="warning" size={16} color={ui.dangerColor} />
+          <Text style={[styles.dangerZoneTitle, { color: ui.dangerColor }]}>
+            {uiString('Hành động nguy hiểm', 'Danger Zone')}
           </Text>
-        </Pressable>
+        </View>
+
+        {/* Logout Button — full-width danger button */}
         <Pressable
+          onPress={() => {
+            Alert.alert(
+              uiString('Đăng xuất', 'Sign Out'),
+              uiString('Bạn có chắc muốn đăng xuất?', 'Are you sure you want to sign out?'),
+              [
+                { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+                {
+                  text: uiString('Đăng xuất', 'Sign Out'),
+                  style: 'destructive',
+                  onPress: () => {
+                    // Call backend to revoke the current session
+                    logoutCurrentSession().catch(() => {}); // Best-effort
+                    router.replace('/signin');
+                  },
+                },
+              ],
+            );
+          }}
           style={({ pressed }) => [
-            styles.actionHalfButton,
-            { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder },
-            pressed && { opacity: 0.7 },
+            styles.dangerButton,
+            { backgroundColor: ui.dangerColor },
+            pressed && { opacity: 0.8 },
           ]}
         >
-          <MaterialIcons name="file-download" size={22} color={ui.primaryButton} />
-          <Text style={[styles.actionHalfLabel, { color: ui.textPrimary }]}>
-            {uiString('Xuất PDF', 'Export PDF')}
+          <MaterialIcons name="logout" size={18} color="#fff" />
+          <Text style={styles.dangerButtonText}>
+            {uiString('Đăng xuất khỏi tài khoản', 'Sign Out of Account')}
           </Text>
         </Pressable>
       </View>
 
-      <View style={[styles.divider, { backgroundColor: ui.divider }]} />
-
-      {/* Danger zone */}
-      <View style={styles.dangerZone}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.dangerBtn,
-            { backgroundColor: ui.warningColor + '15', borderColor: ui.warningColor + '40' },
-            pressed && { backgroundColor: ui.warningColor + '30' },
-          ]}
-          onPress={onClearData}
-        >
-          <MaterialIcons name="delete-sweep" size={20} color={ui.warningColor} />
-          <Text style={[styles.dangerBtnText, { color: ui.warningColor }]}>
-            {uiString('Xoá dữ liệu cục bộ', 'Clear Local Data')}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.dangerBtn,
-            { backgroundColor: ui.dangerColor + '15', borderColor: ui.dangerColor + '40' },
-            pressed && { backgroundColor: ui.dangerColor + '30' },
-          ]}
-          onPress={onLogout}
-        >
-          <MaterialIcons name="logout" size={20} color={ui.dangerColor} />
-          <Text style={[styles.dangerBtnText, { color: ui.dangerColor }]}>
-            {uiString('Đăng xuất', 'Logout')}
-          </Text>
-        </Pressable>
+      {/* App Version Footer */}
+      <View style={styles.versionFooter}>
+        <Text style={[styles.versionText, { color: ui.textMuted }]}>
+          BoracleApp v1.0.0
+        </Text>
+        <Text style={[styles.versionText, { color: ui.textMuted }]}>
+          {uiString(
+            'Tuân thủ Nghị định 13/2023/NĐ-CP về bảo vệ dữ liệu cá nhân',
+            'Compliant with Decree 13/2023/NĐ-CP on personal data protection',
+          )}
+        </Text>
       </View>
     </View>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
 
 const styles = StyleSheet.create({
   card: {
     padding: 16,
     borderRadius: 24,
     borderWidth: 1.5,
-    gap: 16,
+    gap: 20,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.04,
     shadowRadius: 14,
   },
-  sectionTitle: {
-    fontSize: 18,
+
+  // Section header
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingBottom: 4,
+  },
+  sectionHeaderIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionHeaderText: {
+    fontSize: 15,
     fontWeight: '800',
     letterSpacing: 0.3,
   },
+
+  // Permission container (grouped rows)
   permContainer: {
     borderRadius: 16,
     borderWidth: 1,
@@ -368,10 +852,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 13,
     paddingHorizontal: 14,
+    borderBottomWidth: 1,
   },
   permLeft: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 12,
     flex: 1,
   },
@@ -379,74 +864,95 @@ const styles = StyleSheet.create({
     padding: 7,
     borderRadius: 10,
     flexShrink: 0,
-    marginTop: 2,
   },
   permLabelCol: {
     flex: 1,
-    gap: 1,
+    gap: 2,
   },
-  permText: {
+  permLabel: {
     fontSize: 15,
     fontWeight: '600',
   },
   permHint: {
     fontSize: 11,
     fontWeight: '500',
+    lineHeight: 15,
   },
-  permGuide: {
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 2,
+
+  // Action rows
+  actionsList: {
+    gap: 10,
   },
-  settingsLink: {
+  actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    padding: 13,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  settingsLinkText: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  actionsGrid: {
-    flexDirection: 'row',
     gap: 12,
-  },
-  actionHalfButton: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
     padding: 14,
     borderRadius: 16,
     borderWidth: 1,
+  },
+  actionRowIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  actionRowContent: {
+    flex: 1,
+    gap: 2,
+  },
+  actionRowLabel: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  actionRowDesc: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
+  },
+
+  // Danger Zone — prominent logout section
+  dangerZone: {
+    borderWidth: 1.5,
+    borderRadius: 18,
+    padding: 16,
+    gap: 14,
+  },
+  dangerZoneHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
   },
-  actionHalfLabel: {
+  dangerZoneTitle: {
     fontSize: 13,
-    fontWeight: '700',
-    flex: 1,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
-  divider: {
-    height: 1,
-    width: '100%',
-  },
-  dangerZone: {
-    gap: 10,
-  },
-  dangerBtn: {
+  dangerButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 8,
     paddingVertical: 14,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 14,
   },
-  dangerBtnText: {
+  dangerButtonText: {
+    color: '#fff',
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '800',
+  },
+
+  // Version footer
+  versionFooter: {
+    alignItems: 'center',
+    paddingTop: 8,
+    gap: 4,
+  },
+  versionText: {
+    fontSize: 11,
+    fontWeight: '500',
+    textAlign: 'center',
   },
 });

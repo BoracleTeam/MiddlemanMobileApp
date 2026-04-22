@@ -105,3 +105,14 @@ export async function deleteSecuritySession(sessionId: number): Promise<ActionMe
     method: 'DELETE',
   });
 }
+
+/**
+ * Xoá tài khoản người dùng (yêu cầu xác thực mật khẩu trước)
+ * Backend sẽ xoá user record và revoke tất cả refresh tokens
+ */
+export async function deleteAccount(currentPassword: string): Promise<ActionMessageResponse> {
+  return apiCall<ActionMessageResponse>('/users/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ currentPassword }),
+  });
+}

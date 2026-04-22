@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import {
   Modal,
   FlatList,
 } from 'react-native';
+import { Picker } from '@react-native-picker/picker';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
@@ -681,43 +682,75 @@ export default function EditProfileScreen() {
 				</Pressable>
 			</ScrollView>
 
-			<Modal visible={activeSelector !== null} transparent animationType="slide" onRequestClose={() => setActiveSelector(null)}>
-				<Pressable style={styles.modalOverlay} onPress={() => setActiveSelector(null)}>
-					<Pressable style={[styles.modalCard, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]} onPress={() => {}}>
-						<View style={styles.modalHeader}>
-							<Text style={[styles.modalTitle, { color: ui.textPrimary }]}>{activeSelectorTitle}</Text>
-							<Pressable onPress={() => setActiveSelector(null)}>
-								<MaterialIcons name="close" size={20} color={ui.textSecondary} />
-							</Pressable>
-						</View>
+		{/* Modal for Height & Weight — native iOS wheel picker */}
+		<HeightWeightModal
+			visible={activeSelector === 'height'}
+			mode="height"
+			currentValue={heightValue}
+			onConfirm={(v) => setHeightValue(v)}
+			onClose={() => setActiveSelector(null)}
+			label={tr('Chiều cao', 'Height')}
+			ui={ui}
+			language={language}
+		/>
+		<HeightWeightModal
+			visible={activeSelector === 'weight'}
+			mode="weight"
+			currentValue={weightValue}
+			onConfirm={(v) => setWeightValue(v)}
+			onClose={() => setActiveSelector(null)}
+			label={tr('Cân nặng', 'Weight')}
+			ui={ui}
+			language={language}
+		/>
 
-						<FlatList
-							data={activeOptions}
-							keyExtractor={(item) => item.value}
-							showsVerticalScrollIndicator={false}
-							renderItem={({ item }) => {
-								const selected = item.value === activeValue;
-								return (
-									<Pressable
-										onPress={() => handleSelectOption(item.value)}
-										style={[
-											styles.optionRow,
-											{
-												backgroundColor: selected ? ui.chipActiveBackground : ui.chipBackground,
-												borderColor: selected ? ui.chipActiveBorder : ui.chipBorder,
-											},
-										]}
-									>
-										<Text style={[styles.optionText, { color: ui.textPrimary }]}>{language === 'vi' ? item.labelVi : item.labelEn}</Text>
-										{selected && <MaterialIcons name="check-circle" size={18} color={ui.successColor} />}
-									</Pressable>
-								);
-							}}
-							contentContainerStyle={styles.optionList}
-						/>
-					</Pressable>
-				</Pressable>
-			</Modal>
+		{/* Modal for Gender & Goal — card-style list */}
+		<Modal visible={activeSelector === 'gender' || activeSelector === 'goal'} transparent animationType="slide" onRequestClose={() => setActiveSelector(null)}>
+			{/* Solid fill — covers the form behind completely, no bleed-through */}
+			<View style={[StyleSheet.absoluteFill, { backgroundColor: ui.pageBackground }]}>
+				{/* Tap outside card to dismiss */}
+				<Pressable
+					style={{ flex: 1 }}
+					onPress={() => setActiveSelector(null)}
+					pointerEvents="box-only"
+				/>
+				<View style={[styles.modalCard, { backgroundColor: ui.cardBackground, borderTopLeftRadius: 24, borderTopRightRadius: 24 }]}>
+					<View style={styles.modalHeader}>
+						<Text style={[styles.modalTitle, { color: ui.textPrimary }]}>{activeSelectorTitle}</Text>
+						<Pressable onPress={() => setActiveSelector(null)}>
+							<MaterialIcons name="close" size={20} color={ui.textSecondary} />
+						</Pressable>
+					</View>
+
+					<FlatList
+						data={activeOptions}
+						keyExtractor={(item) => item.value}
+						showsVerticalScrollIndicator={false}
+						renderItem={({ item }) => {
+							const selected = item.value === activeValue;
+							return (
+								<Pressable
+									onPress={() => handleSelectOption(item.value)}
+									style={[
+										styles.optionRow,
+										{
+											backgroundColor: selected ? ui.chipActiveBackground : ui.chipBackground,
+											borderColor: selected ? ui.chipActiveBorder : ui.chipBorder,
+										},
+									]}
+								>
+									<Text style={[styles.optionText, { color: ui.textPrimary }]}>
+										{language === 'vi' ? item.labelVi : item.labelEn}
+									</Text>
+									{selected && <MaterialIcons name="check-circle" size={18} color={ui.successColor} />}
+								</Pressable>
+							);
+						}}
+						contentContainerStyle={styles.optionList}
+					/>
+				</View>
+			</View>
+		</Modal>
 		</>
 	);
 }
@@ -758,6 +791,149 @@ function SelectField({ label, value, icon, ui, onPress, onLayout, compact }: any
 			</Pressable>
 		</View>
 	);
+}
+
+/**
+ * HeightWeightModal — Professional iOS-style wheel picker for Height and Weight.
+ *
+ * The @react-native-picker/picker is used here because:
+ *   - It renders a native iOS wheel picker (UIPickerView) which is the gold standard
+ *     for numeric value selection on iOS and matches Apple Health app UX.
+ *   - The picker maintains its own internal selection state — it never emits
+ *     onValueChange during layout/mount, only on actual user spin.
+ *   - This avoids ALL issues from the previous custom ScrollView/FlatList approaches
+ *     which fired onMomentumScrollEnd / layout events during modal animation,
+ *     causing the modal to close before the user could interact.
+ *
+ * UX flow:
+ *   1. User taps "Chiều cao" or "Cân nặng" field in the form
+ *   2. Modal slides up with the native wheel picker, pre-scrolled to current value
+ *   3. User spins the wheel to select — no state change yet, picker is "live"
+ *   4. User taps "Xác nhận" (Confirm) to commit the selection and close modal
+ *   5. onConfirm(newValue) updates the parent form state
+ *
+ * Props (passed from EditProfileScreen):
+ *   visible       — whether the modal is shown
+ *   mode          — 'height' | 'weight'
+ *   currentValue  — the currently saved value (used to pre-scroll the wheel)
+ *   onConfirm     — called with new string value when user confirms
+ *   onClose       — called when user dismisses without confirming
+ *   label         — display label for the picker header
+ *   ui / language — theme and i18n
+ */
+function HeightWeightModal({
+	visible,
+	mode,
+	currentValue,
+	onConfirm,
+	onClose,
+	label,
+	ui,
+	language,
+}: {
+	visible: boolean;
+	mode: 'height' | 'weight';
+	currentValue: string;
+	onConfirm: (v: string) => void;
+	onClose: () => void;
+	label: string;
+	ui: ReturnType<typeof useProfileTheme>;
+	language: 'vi' | 'en';
+}) {
+	const min = mode === 'height' ? 120 : 30;
+	const max = mode === 'height' ? 220 : 200;
+	const unit = mode === 'height' ? 'cm' : 'kg';
+
+	// The picker controls its own selected value internally.
+	// Default to the currently saved value (parsed, clamped to range).
+	const initialValue = Math.max(min, Math.min(max, parseInt(currentValue, 10) || min));
+	const [selected, setSelected] = React.useState(String(initialValue));
+
+	// When the modal becomes visible and the saved value changes,
+	// reset the picker's internal state to match.
+	React.useEffect(() => {
+		if (visible) {
+			const val = Math.max(min, Math.min(max, parseInt(currentValue, 10) || min));
+			setSelected(String(val));
+		}
+	}, [visible, currentValue]);
+
+	const handleConfirm = () => {
+		onConfirm(selected);
+		onClose();
+	};
+
+	return (
+		<Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+			{/* Solid fill — covers the form behind completely, no bleed-through */}
+			<View style={[StyleSheet.absoluteFill, { backgroundColor: ui.pageBackground }]}>
+				{/* Tap outside card to dismiss */}
+				<Pressable
+					style={{ flex: 1 }}
+					onPress={onClose}
+					// Consume presses so they don't reach the form behind
+					pointerEvents="box-only"
+				/>
+				<View style={[styles.hwmCard, { backgroundColor: ui.cardBackground, borderTopLeftRadius: 24, borderTopRightRadius: 24 }]}>
+					{/* Header */}
+					<View style={[styles.hwmHeader, { borderBottomColor: ui.divider }]}>
+						<Text style={[styles.hwmTitle, { color: ui.textPrimary }]}>{label}</Text>
+					</View>
+
+					{/* Native wheel picker */}
+					<View style={styles.hwmPickerWrap}>
+						<Picker
+							selectedValue={selected}
+							onValueChange={(itemValue) => setSelected(String(itemValue))}
+							style={{ flex: 1 }}
+							itemStyle={{ fontSize: 22, fontWeight: '600', color: ui.textPrimary }}
+						>
+							{Array.from({ length: max - min + 1 }, (_, i) => min + i).map((v) => (
+								<Picker.Item key={v} label={`${v} ${unit}`} value={String(v)} />
+							))}
+						</Picker>
+					</View>
+
+					{/* Action buttons */}
+					<View style={styles.hwmActions}>
+						<Pressable
+							onPress={onClose}
+							style={({ pressed }) => [
+								styles.hwmCancelBtn,
+								{ backgroundColor: ui.chipBackground, borderColor: ui.chipBorder },
+								pressed && { opacity: 0.6 },
+							]}
+						>
+							<Text style={[styles.hwmCancelText, { color: ui.textSecondary }]}>
+								{language === 'vi' ? 'Hủy' : 'Cancel'}
+							</Text>
+						</Pressable>
+						<Pressable
+							onPress={handleConfirm}
+							style={({ pressed }) => [
+								styles.hwmConfirmBtn,
+								{ backgroundColor: ui.primaryButton },
+								pressed && { opacity: 0.8 },
+							]}
+						>
+							<Text style={styles.hwmConfirmText}>
+								{language === 'vi' ? 'Xác nhận' : 'Confirm'}
+							</Text>
+						</Pressable>
+					</View>
+				</View>
+			</View>
+		</Modal>
+	);
+}
+
+/**
+ * NumberPicker — Legacy wrapper for the HeightWeightModal.
+ * Kept for backwards compatibility with the existing EditProfileScreen structure.
+ * All picker logic is delegated to HeightWeightModal above.
+ */
+function NumberPicker({}: any) {
+	return null;
 }
 
 const styles = StyleSheet.create({
@@ -980,15 +1156,7 @@ const styles = StyleSheet.create({
 		fontSize: 15,
 		fontWeight: '800',
 	},
-	modalOverlay: {
-		flex: 1,
-		backgroundColor: 'rgba(2, 6, 23, 0.45)',
-		justifyContent: 'flex-end',
-	},
 	modalCard: {
-		borderTopLeftRadius: 18,
-		borderTopRightRadius: 18,
-		borderWidth: 1,
 		maxHeight: '65%',
 		paddingTop: 12,
 	},
@@ -1003,6 +1171,79 @@ const styles = StyleSheet.create({
 		fontSize: 16,
 		fontWeight: '800',
 	},
+	numberPickerContainer: {
+		borderTopWidth: 1,
+		borderColor: 'rgba(128, 128, 128, 0.2)',
+		paddingBottom: 28,
+	},
+	numberPickerHeader: {
+		alignItems: 'center',
+		paddingTop: 8,
+		paddingBottom: 6,
+		gap: 8,
+	},
+	numberPickerLabel: {
+		fontSize: 12,
+		fontWeight: '700',
+		letterSpacing: 0.5,
+		textTransform: 'uppercase',
+	},
+	stepperRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 16,
+	},
+	stepperBtn: {
+		width: 44,
+		height: 44,
+		borderRadius: 22,
+		borderWidth: 1.5,
+		alignItems: 'center',
+		justifyContent: 'center',
+	},
+	valueDisplay: {
+		flexDirection: 'row',
+		alignItems: 'baseline',
+		borderWidth: 1.5,
+		borderRadius: 16,
+		paddingHorizontal: 20,
+		paddingVertical: 8,
+		gap: 4,
+		minWidth: 120,
+		justifyContent: 'center',
+	},
+	valueDisplayText: {
+		fontSize: 28,
+		fontWeight: '900',
+		letterSpacing: -0.5,
+	},
+	valueDisplayUnit: {
+		fontSize: 14,
+		fontWeight: '700',
+	},
+	pickerScrollWrap: {
+		height: 220,
+		position: 'relative',
+		overflow: 'hidden',
+	},
+	previewStrip: {
+		marginTop: 16,
+	},
+	previewStripContent: {
+		gap: 8,
+		paddingHorizontal: 4,
+	},
+	previewItem: {
+		paddingHorizontal: 10,
+		paddingVertical: 6,
+		borderRadius: 8,
+		borderWidth: 1,
+		borderColor: 'transparent',
+	},
+	previewItemText: {
+		fontSize: 13,
+		fontWeight: '600',
+	},
 	optionList: {
 		paddingHorizontal: 12,
 		paddingBottom: 24,
@@ -1016,6 +1257,53 @@ const styles = StyleSheet.create({
 		flexDirection: 'row',
 		alignItems: 'center',
 		justifyContent: 'space-between',
+	},
+	hwmCard: {
+		borderTopLeftRadius: 24,
+		borderTopRightRadius: 24,
+		 paddingTop: 8,
+		paddingBottom: 36,
+	},
+	hwmHeader: {
+		alignItems: 'center',
+		paddingVertical: 14,
+		borderBottomWidth: 1,
+	},
+	hwmTitle: {
+		fontSize: 17,
+		fontWeight: '700',
+	},
+	hwmPickerWrap: {
+		height: 220,
+		overflow: 'hidden',
+	},
+	hwmActions: {
+		flexDirection: 'row',
+		paddingHorizontal: 16,
+		paddingTop: 12,
+		gap: 12,
+	},
+	hwmCancelBtn: {
+		flex: 1,
+		paddingVertical: 14,
+		borderRadius: 14,
+		borderWidth: 1.5,
+		alignItems: 'center',
+	},
+	hwmCancelText: {
+		fontSize: 16,
+		fontWeight: '700',
+	},
+	hwmConfirmBtn: {
+		flex: 1,
+		paddingVertical: 14,
+		borderRadius: 14,
+		alignItems: 'center',
+	},
+	hwmConfirmText: {
+		fontSize: 16,
+		fontWeight: '800',
+		color: '#fff',
 	},
 	optionText: {
 		fontSize: 14,
