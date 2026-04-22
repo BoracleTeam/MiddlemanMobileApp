@@ -6,6 +6,19 @@ export type AppThemeMode = 'system' | 'light' | 'dark';
 const LANGUAGE_KEY = 'boracle.pref.language';
 const THEME_MODE_KEY = 'boracle.pref.themeMode';
 
+// Permission preference keys
+const PERM_KEYS = {
+  ble: 'boracle.pref.perm.ble',
+  location: 'boracle.pref.perm.location',
+  health: 'boracle.pref.perm.health',
+  push: 'boracle.pref.perm.push',
+} as const;
+
+// BLE app-level enable flag — controls whether BLE scanning runs in this app
+const BLE_ENABLED_KEY = 'boracle.pref.ble.enabled';
+
+export type PermissionKey = keyof typeof PERM_KEYS;
+
 export async function getLanguagePreference(): Promise<AppLanguage> {
   const value = await AsyncStorage.getItem(LANGUAGE_KEY);
   return value === 'en' ? 'en' : 'vi';
@@ -23,4 +36,33 @@ export async function getThemeModePreference(): Promise<AppThemeMode> {
 
 export async function setThemeModePreference(themeMode: AppThemeMode): Promise<void> {
   await AsyncStorage.setItem(THEME_MODE_KEY, themeMode);
+}
+
+export async function getPermissionPreference(key: PermissionKey): Promise<boolean> {
+  const value = await AsyncStorage.getItem(PERM_KEYS[key]);
+  return value === 'true';
+}
+
+export async function setPermissionPreference(key: PermissionKey, enabled: boolean): Promise<void> {
+  await AsyncStorage.setItem(PERM_KEYS[key], String(enabled));
+}
+
+export async function getAllPermissionPreferences(): Promise<Record<PermissionKey, boolean>> {
+  const [ble, location, health, push] = await Promise.all([
+    getPermissionPreference('ble'),
+    getPermissionPreference('location'),
+    getPermissionPreference('health'),
+    getPermissionPreference('push'),
+  ]);
+  return { ble, location, health, push };
+}
+
+// BLE app-level enable — controls whether this app performs BLE scanning
+export async function getBleAppEnabled(): Promise<boolean> {
+  const value = await AsyncStorage.getItem(BLE_ENABLED_KEY);
+  return value !== 'false'; // defaults to true
+}
+
+export async function setBleAppEnabled(enabled: boolean): Promise<void> {
+  await AsyncStorage.setItem(BLE_ENABLED_KEY, String(enabled));
 }

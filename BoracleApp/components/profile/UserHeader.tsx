@@ -31,18 +31,18 @@ function calcAge(birthDate: string | undefined): number | '--' {
   return new Date().getFullYear() - birthYear;
 }
 
-function calcBmi(height: number | undefined, weight: number | undefined): { value: string; label: string } {
+function calcBmi(height: number | undefined, weight: number | undefined, lang: 'vi' | 'en' = 'vi'): { value: string; label: string } {
   if (!height || !weight || height <= 0 || weight <= 0) return { value: '--', label: '' };
   const bmi = weight / ((height / 100) ** 2);
   const bmiStr = bmi.toFixed(1);
   const label =
     bmi < 18.5
-      ? 'Thiếu cân'
+      ? (lang === 'vi' ? 'Thiếu cân' : 'Under')
       : bmi < 25
-        ? 'Bình thường'
+        ? (lang === 'vi' ? 'Bình thường' : 'Normal')
         : bmi < 30
-          ? 'Thừa cân'
-          : 'Béo phì';
+          ? (lang === 'vi' ? 'Thừa cân' : 'Over')
+          : (lang === 'vi' ? 'Béo phì' : 'Obese');
   return { value: bmiStr, label };
 }
 
@@ -61,7 +61,7 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
   const age = calcAge(userProfile?.birthDate);
   const height = userProfile?.height || '--';
   const weight = userProfile?.weight || '--';
-  const bmiResult = calcBmi(userProfile?.height, userProfile?.weight);
+  const bmiResult = calcBmi(userProfile?.height, userProfile?.weight, language);
   const gender = genderLabel(userProfile?.gender, language);
 
   // Deep blue navy palette — matches original design intent
@@ -103,6 +103,20 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
         iconColor: '#dbeafe',
       };
 
+  // Format birth date for display: "15/08/1998" (vi) or "08/15/1998" (en)
+  const formatBirthDate = (isoDate: string | undefined, lang: 'vi' | 'en') => {
+    if (!isoDate) return null;
+    const parts = isoDate.split('-');
+    if (parts.length !== 3) return null;
+    const year = parts[0];
+    const month = parts[1];
+    const day = parts[2];
+    if (lang === 'vi') return `${day}/${month}/${year}`;
+    return `${month}/${day}/${year}`;
+  };
+
+  const birthDateDisplay = formatBirthDate(userProfile?.birthDate, language);
+
   const vitalsCards = [
     {
       key: 'age',
@@ -111,6 +125,9 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
       value: typeof age === 'number' ? String(age) : '--',
       unit: '',
       accent: '#f59e0b',
+      subLabel: birthDateDisplay
+        ? uiString('Sinh ngày', 'Born') + ' ' + birthDateDisplay
+        : null,
     },
     {
       key: 'height',
@@ -228,6 +245,7 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
             const isBmi = item.key === 'bmi';
             const isAge = item.key === 'age';
             const showLabel = isBmi && bmiResult.label;
+            const hasSubLabel = 'subLabel' in item && item.subLabel != null;
             return (
               <View
                 key={item.key}
@@ -262,6 +280,11 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
                   {showLabel ? (
                     <Text style={[styles.bmiCategoryLabel, { color: item.accent }]}>
                       {bmiResult.label}
+                    </Text>
+                  ) : null}
+                  {hasSubLabel ? (
+                    <Text style={[styles.ageSubLabel, { color: glass.textMuted }]} numberOfLines={1}>
+                      {item.subLabel}
                     </Text>
                   ) : null}
                 </View>
@@ -470,5 +493,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.3,
+  },
+  ageSubLabel: {
+    fontSize: 10,
+    fontWeight: '500',
+    letterSpacing: 0.2,
   },
 });
