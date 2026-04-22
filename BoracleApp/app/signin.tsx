@@ -15,6 +15,14 @@ import {
   saveRememberedEmail,
 } from '../services/tokenManager';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  deriveNameFromEmail,
+  getCurrentUserProfile,
+  getRegisteredUserProfile,
+  hashPassword,
+  setCurrentUserProfile,
+  setRegisteredUserProfile,
+} from '../shared/storage/UserProfileStore';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -213,6 +221,20 @@ export default function SignInScreen() {
         userId: String(response.user.id),
         email: response.user.email,
       });
+
+      // Persist password hash locally so Change Password flow can verify it
+      const pwHash = hashPassword(password);
+      const existingRegistered = await getRegisteredUserProfile();
+      const existingCurrent = await getCurrentUserProfile();
+      const baseProfile = existingRegistered ?? existingCurrent ?? {
+        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || undefined,
+        role: 'Middleman Mobile Operator',
+      };
+      const updatedProfile = { ...baseProfile, email: response.user.email, passwordHash: pwHash };
+      await setRegisteredUserProfile(updatedProfile);
+      await setCurrentUserProfile(updatedProfile);
 
       if (rememberMe) {
         await saveRememberedEmail(email.trim());

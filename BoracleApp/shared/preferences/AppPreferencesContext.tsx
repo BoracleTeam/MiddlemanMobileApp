@@ -13,6 +13,7 @@ type AppTranslationKey =
   | 'tab.home'
   | 'tab.explore'
   | 'tab.ble'
+  | 'tab.devices'
   | 'tab.healthkit'
   | 'tab.healthconnect'
   | 'tab.profile'
@@ -175,6 +176,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.home': 'Trang chủ',
     'tab.explore': 'Vital',
     'tab.ble': 'BLE',
+    'tab.devices': 'Thiết bị',
     'tab.healthkit': 'HealthKit',
     'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Hồ sơ',
@@ -336,6 +338,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.home': 'Home',
     'tab.explore': 'Vital',
     'tab.ble': 'BLE',
+    'tab.devices': 'Devices',
     'tab.healthkit': 'HealthKit',
     'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Profile',

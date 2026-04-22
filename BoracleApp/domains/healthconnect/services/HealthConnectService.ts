@@ -5,7 +5,7 @@
  * Integrated with react-native-health-connect SDK
  */
 
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 import {
   SdkAvailabilityStatus,
@@ -43,11 +43,59 @@ export type HealthConnectMetric = {
 export type SyncStatus = "idle" | "syncing" | "success" | "error";
 
 export class HealthConnectService {
+  private static readonly HC_PROVIDER_PACKAGE =
+    "com.google.android.apps.healthdata";
   private syncStatus: SyncStatus = "idle";
   private lastSyncTime: number | null = null;
   private metrics: HealthConnectMetric[] = [];
   private isInitialized = false;
   private initPromise: Promise<boolean> | null = null;
+  private lastSdkStatus: number | null = null;
+
+  private async openHealthConnectInstallOrUpdatePage(): Promise<void> {
+    const marketUrl = `market://details?id=${HealthConnectService.HC_PROVIDER_PACKAGE}`;
+    const webUrl = `https://play.google.com/store/apps/details?id=${HealthConnectService.HC_PROVIDER_PACKAGE}`;
+
+    try {
+      const canOpenMarket = await Linking.canOpenURL(marketUrl);
+      if (canOpenMarket) {
+        await Linking.openURL(marketUrl);
+        return;
+      }
+      await Linking.openURL(webUrl);
+    } catch (e) {
+      console.warn(
+        "[HealthConnectService] Failed to open Play Store for Health Connect:",
+        e,
+      );
+    }
+  }
+
+  private async tryOpenSettingsFallback(reason: string): Promise<void> {
+    if (Platform.OS !== "android") return;
+
+    // Status=2 means provider update/install is required.
+    if (
+      this.lastSdkStatus ===
+      SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
+    ) {
+      console.log(
+        `[HealthConnectService] Provider update required, opening Play Store (${reason})`,
+      );
+      await this.openHealthConnectInstallOrUpdatePage();
+      return;
+    }
+
+    try {
+      console.log(
+        `[HealthConnectService] Opening Health Connect settings fallback (${reason})`,
+      );
+      await openHealthConnectSettings();
+    } catch (e) {
+      console.warn("[HealthConnectService] Failed to open HC settings:", e);
+      await this.openHealthConnectInstallOrUpdatePage();
+    }
+  }
 
   private async ensureInitialized(): Promise<boolean> {
     if (Platform.OS !== "android") return false;
@@ -57,6 +105,7 @@ export class HealthConnectService {
     this.initPromise = (async () => {
       try {
         const sdkStatus = await getSdkStatus();
+        this.lastSdkStatus = sdkStatus;
         console.log(
           "[HealthConnectService] SDK status:",
           sdkStatus,
@@ -67,6 +116,14 @@ export class HealthConnectService {
             "[HealthConnectService] SDK not available. Status:",
             sdkStatus,
           );
+          if (
+            sdkStatus ===
+            SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
+          ) {
+            console.warn(
+              "[HealthConnectService] Health Connect app is missing or outdated. Update/install is required.",
+            );
+          }
           return false;
         }
 
@@ -96,7 +153,10 @@ export class HealthConnectService {
   async requestPermissions(): Promise<boolean> {
     try {
       const ready = await this.ensureInitialized();
-      if (!ready) return false;
+      if (!ready) {
+        await this.tryOpenSettingsFallback("sdk-not-ready");
+        return false;
+      }
 
       const requestedPermissions = PERMISSION_RECORD_TYPES.map(
         (recordType) => ({
@@ -122,10 +182,7 @@ export class HealthConnectService {
       if (!anyGranted) {
         // Dialog was blocked (previously denied) or HC didn't recognise this app.
         // Open HC settings so user can grant manually.
-        console.log(
-          "[HealthConnectService] No permissions granted via dialog — opening HC Settings as fallback.",
-        );
-        openHealthConnectSettings();
+        await this.tryOpenSettingsFallback("permission-not-granted");
       }
 
       return anyGranted;
@@ -167,13 +224,13 @@ export class HealthConnectService {
   /**
    * Fetch latest metrics from Health Connect
    */
-  async fetchLatestMetrics(): Promise<HealthConnectMetric[]> {
+  async fetchLatestMetrics(daysBack = 1): Promise<HealthConnectMetric[]> {
     try {
       const ready = await this.ensureInitialized();
       if (!ready) return [];
 
       const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
+      const rangeStart = now - Math.max(1, daysBack) * 24 * 60 * 60 * 1000;
 
       const metrics: HealthConnectMetric[] = [];
 
@@ -182,7 +239,7 @@ export class HealthConnectService {
         const heartRateData = await readRecords("HeartRate", {
           timeRangeFilter: {
             operator: "between",
-            startTime: new Date(oneDayAgo).toISOString(),
+            startTime: new Date(rangeStart).toISOString(),
             endTime: new Date(now).toISOString(),
           },
         });
@@ -212,7 +269,7 @@ export class HealthConnectService {
         const stepsData = await readRecords("Steps", {
           timeRangeFilter: {
             operator: "between",
-            startTime: new Date(oneDayAgo).toISOString(),
+            startTime: new Date(rangeStart).toISOString(),
             endTime: new Date(now).toISOString(),
           },
         });
@@ -237,7 +294,7 @@ export class HealthConnectService {
         const bpData = await readRecords("BloodPressure", {
           timeRangeFilter: {
             operator: "between",
-            startTime: new Date(oneDayAgo).toISOString(),
+            startTime: new Date(rangeStart).toISOString(),
             endTime: new Date(now).toISOString(),
           },
         });
@@ -263,7 +320,7 @@ export class HealthConnectService {
         const spo2Data = await readRecords("OxygenSaturation", {
           timeRangeFilter: {
             operator: "between",
-            startTime: new Date(oneDayAgo).toISOString(),
+            startTime: new Date(rangeStart).toISOString(),
             endTime: new Date(now).toISOString(),
           },
         });
@@ -293,7 +350,7 @@ export class HealthConnectService {
         const distanceData = await readRecords("Distance", {
           timeRangeFilter: {
             operator: "between",
-            startTime: new Date(oneDayAgo).toISOString(),
+            startTime: new Date(rangeStart).toISOString(),
             endTime: new Date(now).toISOString(),
           },
         });
@@ -330,14 +387,14 @@ export class HealthConnectService {
   /**
    * Sync all available health data
    */
-  async syncData(): Promise<{
+  async syncData(daysBack = 1): Promise<{
     success: boolean;
     count: number;
     error?: string;
   }> {
     try {
       this.syncStatus = "syncing";
-      const metrics = await this.fetchLatestMetrics();
+      const metrics = await this.fetchLatestMetrics(daysBack);
 
       if (metrics.length === 0) {
         this.syncStatus = "success";
@@ -389,6 +446,14 @@ export class HealthConnectService {
    */
   getMetrics(): HealthConnectMetric[] {
     return this.metrics;
+  }
+
+  /**
+   * Open Android Health Connect settings screen.
+   */
+  openSettings(): void {
+    if (Platform.OS !== "android") return;
+    void this.tryOpenSettingsFallback("manual-open");
   }
 }
 

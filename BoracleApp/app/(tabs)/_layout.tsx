@@ -70,6 +70,13 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="devices"
+        options={{
+          title: t('tab.devices'),
+          tabBarIcon: ({ color }) => <MaterialIcons name="devices" size={28} color={color} />,
+        }}
+      />
+      <Tabs.Screen
         name="health"
         options={{
           title: t('tab.healthkit'),

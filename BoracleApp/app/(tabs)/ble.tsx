@@ -368,6 +368,7 @@ export default function BleScreen() {
     bleRadioState,
     scanMode,
     connectedDeviceId,
+    connectedDeviceIds,
     scanList,
     payloadLog,
     syncLog,
@@ -433,7 +434,7 @@ export default function BleScreen() {
   const isListening = status === 'listening';
   const isScanning = status === 'scanning';
   const isConnecting = status === 'connecting';
-  const canStartScan = !isListening && !isConnecting;
+  const canStartScan = !isConnecting;
   const statusPill = isListening
     ? tr(language, 'ĐANG LẮNG NGHE', 'LISTENING')
     : isConnecting
@@ -442,8 +443,8 @@ export default function BleScreen() {
         ? tr(language, 'ĐANG QUÉT', 'SCANNING')
         : status.toUpperCase();
 
-  const flow1State = isScanning ? 'IN_PROGRESS' : scanList.length > 0 || !!connectedDeviceId ? 'DONE' : 'READY';
-  const flow2State = isConnecting ? 'IN_PROGRESS' : !!connectedDeviceId ? 'DONE' : 'READY';
+  const flow1State = isScanning ? 'IN_PROGRESS' : scanList.length > 0 || connectedDeviceIds.length > 0 ? 'DONE' : 'READY';
+  const flow2State = isConnecting ? 'IN_PROGRESS' : connectedDeviceIds.length > 0 ? 'DONE' : 'READY';
   const flow3State = isListening ? 'IN_PROGRESS' : payloadLog.length > 0 || bufferSize > 0 ? 'DONE' : 'READY';
   const flow4State = isListening || isConnecting ? 'ARMED' : 'READY';
   
@@ -497,7 +498,7 @@ export default function BleScreen() {
   const handlePullRefresh = useCallback(async () => {
     setIsPullRefreshing(true);
     try {
-      if (isListening || connectedDeviceId) {
+      if (isListening || connectedDeviceIds.length > 0) {
         await disconnect();
       }
       clearPayloadLog();
@@ -507,7 +508,7 @@ export default function BleScreen() {
     } finally {
       setIsPullRefreshing(false);
     }
-  }, [clearPayloadLog, clearSyncLog, connectedDeviceId, disconnect, isListening, startScan]);
+  }, [clearPayloadLog, clearSyncLog, connectedDeviceIds.length, disconnect, isListening, startScan]);
 
   return (
     <ScrollView
@@ -536,7 +537,7 @@ export default function BleScreen() {
           </View>
         </View>
         <View style={styles.kpiGrid}>
-          <MiniKpi label={tr(language, 'Thiết bị kết nối', 'Connected devices')} value={connectedDeviceId ? '1' : '0'} tone={connectedDeviceId ? 'ok' : 'idle'} />
+          <MiniKpi label={tr(language, 'Thiết bị kết nối', 'Connected devices')} value={String(connectedDeviceIds.length)} tone={connectedDeviceIds.length > 0 ? 'ok' : 'idle'} />
           <MiniKpi label={tr(language, 'Gói dữ liệu', 'Data packets')} value={String(packetCount)} tone={packetCount > 0 ? 'ok' : 'idle'} />
           <MiniKpi label={tr(language, 'Bộ đệm RAM', 'RAM buffer')} value={String(bufferSize)} tone={bufferSize > 0 ? 'warn' : 'idle'} />
           <MiniKpi label={tr(language, 'Giá trị hiện tại', 'Current value')} value={realtimeValue != null ? String(realtimeValue) : '—'} tone={realtimeValue != null ? 'ok' : 'idle'} />
@@ -552,6 +553,7 @@ export default function BleScreen() {
         <Row label={tr(language, 'BLE Radio', 'BLE Radio')} value={bleRadioState} />
         <Row label={tr(language, 'Chế độ quét', 'Scan mode')} value={scanMode ?? '—'} />
         <Row label={tr(language, 'Thiết bị (ID)', 'Device (ID)')} value={connectedDeviceId ?? '—'} />
+        <Row label={tr(language, 'Danh sách ID kết nối', 'Connected IDs')} value={connectedDeviceIds.length > 0 ? connectedDeviceIds.join(', ') : '—'} />
         <Row label={tr(language, 'Gói đã nhận', 'Packets received')} value={String(packetCount)} />
         <Row label={tr(language, 'Bộ đệm (RAM)', 'RAM buffer')} value={String(bufferSize)} />
         <Row label={tr(language, 'Loại metric (hiện tại)', 'Current metric type')} value={selectedMetricType || '—'} />
@@ -569,7 +571,6 @@ export default function BleScreen() {
           {tr(language, 'Điều khiển', 'Controls')}
         </ThemedText>
         <View style={styles.actions}>
-        {!isListening && (
           <>
             <Pressable
               onPress={handleStartScan}
@@ -596,11 +597,12 @@ export default function BleScreen() {
               </Pressable>
             )}
           </>
-        )}
 
         {isListening && (
           <Pressable
-            onPress={disconnect}
+            onPress={() => {
+              void disconnect();
+            }}
             style={({ pressed }) => [styles.btnSecondary, pressed && styles.btnPressed]}>
             <Text style={styles.btnSecondaryText}>{tr(language, 'Ngắt kết nối', 'Disconnect')}</Text>
           </Pressable>
@@ -703,8 +705,8 @@ export default function BleScreen() {
               <BleDeviceRow
                 key={d.id}
                 device={d}
-                isConnected={connectedDeviceId === d.id}
-                disabled={isListening || isConnecting}
+                isConnected={connectedDeviceIds.includes(d.id)}
+                disabled={isConnecting}
                 onPress={() => connectById(d.id)}
                 ui={ui}
                 language={language}

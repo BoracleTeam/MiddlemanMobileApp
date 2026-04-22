@@ -21,7 +21,7 @@ export type UnifiedIngestEnvelopeV1 = {
   userId: string;
   device: {
     deviceId: string;
-    deviceType: 'ANDROID_PHONE' | 'IOS_PHONE' | 'WEB_CLIENT';
+    deviceType: string;
     osName: 'ANDROID' | 'IOS' | 'WEB';
     deviceName?: string;
     manufacturer?: string;
@@ -101,7 +101,8 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
   const appVersion = Application.nativeApplicationVersion ?? '0.0.0';
   const appBuildNumber = Application.nativeBuildVersion ?? undefined;
   const platform = resolvePlatform();
-  const deviceId = await resolveDeviceId();
+  const phoneDeviceId = await resolveDeviceId();
+  const bleDevice = resolveBleDeviceInfo(batch);
   const deviceName = typeof Constants.deviceName === 'string' && Constants.deviceName.trim().length > 0 ? Constants.deviceName.trim() : undefined;
   const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -145,14 +146,14 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
     sourceVersion: `ble-adapter-${appVersion}`,
     userId,
     device: {
-      deviceId,
-      deviceType: resolveDeviceType(),
+      deviceId: bleDevice.deviceId ?? phoneDeviceId,
+      deviceType: bleDevice.deviceType,
       osName: platform,
-      deviceName,
+      deviceName: bleDevice.deviceName ?? deviceName,
       manufacturer: resolveManufacturer(),
-      model: resolveModel(),
+      model: bleDevice.model ?? undefined,
       osVersion: resolveOsVersion(),
-      appInstalledDeviceId: deviceId,
+      appInstalledDeviceId: phoneDeviceId,
     },
     syncContext: {
       appVersion,
@@ -333,21 +334,43 @@ function resolvePlatform(): 'ANDROID' | 'IOS' | 'WEB' {
   return 'WEB';
 }
 
-function resolveDeviceType(): 'ANDROID_PHONE' | 'IOS_PHONE' | 'WEB_CLIENT' {
-  if (Platform.OS === 'ios') return 'IOS_PHONE';
-  if (Platform.OS === 'android') return 'ANDROID_PHONE';
-  return 'WEB_CLIENT';
+function resolveBleDeviceInfo(batch: { device_id: string; device_name: string }[]): {
+  deviceId: string | null;
+  deviceType: string;
+  deviceName: string | null;
+  model: string | null;
+} {
+  // Find the most common device_id in the batch (usually all items are from one device)
+  const idCounts = new Map<string, number>();
+  for (const item of batch) {
+    if (item.device_id) idCounts.set(item.device_id, (idCounts.get(item.device_id) ?? 0) + 1);
+  }
+  const primaryId = [...idCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const primaryItem = batch.find((item) => item.device_id === primaryId);
+  const rawName = primaryItem?.device_name ?? '';
+  const cleanName = rawName.trim();
+
+  if (!cleanName || cleanName === 'Unknown') {
+    return {
+      deviceId: null,
+      deviceType: 'Unknown',
+      deviceName: null,
+      model: null,
+    };
+  }
+
+  return {
+    deviceId: primaryId,
+    deviceType: cleanName,
+    deviceName: cleanName,
+    model: cleanName,
+  };
 }
 
 function resolveManufacturer(): string | undefined {
   if (Platform.OS === 'ios') return 'Apple';
   if (Platform.OS === 'android') return 'Android';
   return undefined;
-}
-
-function resolveModel(): string | undefined {
-  const appName = Application.applicationName;
-  return typeof appName === 'string' && appName.trim().length > 0 ? appName.trim() : undefined;
 }
 
 function resolveOsVersion(): string | undefined {

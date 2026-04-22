@@ -7,7 +7,7 @@ import {
 } from '@/domains/ble/adapters/GattRegistry';
 
 export class UniversalGattAdapter {
-  private subscriptions: Subscription[] = [];
+  private subscriptionsByDevice = new Map<string, Subscription[]>();
 
   private isBenignNotifyError(error: unknown): boolean {
     const message = String(error).toLowerCase();
@@ -19,6 +19,7 @@ export class UniversalGattAdapter {
     onPayload: (payload: BoraclePayload) => void,
     onLog?: (line: string) => void
   ) {
+    this.detachDevice(device.id);
     const services = await device.services();
 
     for (const svc of services) {
@@ -40,7 +41,7 @@ export class UniversalGattAdapter {
         if (charRule.mode === 'read') {
           await this.safeReadAndDecode(device, svc.uuid, c, ctx, onPayload, onLog);
         } else {
-          this.safeMonitorAndDecode(device, svc.uuid, c, ctx, onPayload, onLog);
+          this.safeMonitorAndDecode(device.id, device, svc.uuid, c, ctx, onPayload, onLog);
         }
       }
     }
@@ -68,6 +69,7 @@ export class UniversalGattAdapter {
   }
 
   private safeMonitorAndDecode(
+    deviceId: string,
     device: Device,
     serviceUUID: string,
     c: Characteristic,
@@ -89,11 +91,26 @@ export class UniversalGattAdapter {
       const payload = charRule.decode(value, ctx);
       if (payload) onPayload(payload);
     });
-    this.subscriptions.push(sub);
+    const current = this.subscriptionsByDevice.get(deviceId) ?? [];
+    current.push(sub);
+    this.subscriptionsByDevice.set(deviceId, current);
+  }
+
+  detachDevice(deviceId: string) {
+    const subscriptions = this.subscriptionsByDevice.get(deviceId);
+    if (!subscriptions) return;
+    for (const subscription of subscriptions) {
+      subscription.remove();
+    }
+    this.subscriptionsByDevice.delete(deviceId);
   }
 
   detachAll() {
-    for (const s of this.subscriptions) s.remove();
-    this.subscriptions = [];
+    for (const subscriptions of this.subscriptionsByDevice.values()) {
+      for (const subscription of subscriptions) {
+        subscription.remove();
+      }
+    }
+    this.subscriptionsByDevice.clear();
   }
 }

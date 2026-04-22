@@ -8,6 +8,7 @@ import { GattDiscoveryServiceUUIDs } from '@/domains/ble/adapters/GattRegistry';
 import { DataBuffer } from '@/shared/storage/DataBuffer';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { upsertBleDevice } from '@/services/bleDeviceService';
 
 export type DiscoveredDevice = {
   id: string;
@@ -38,13 +39,15 @@ export function useBleEdgeStream() {
   const [bleRadioState, setBleRadioState] = useState<string>('Unknown');
   const [scanMode, setScanMode] = useState<'filtered' | 'broad' | null>(null);
   const [connectedDeviceId, setConnectedDeviceId] = useState<string | null>(null);
+  const [connectedDeviceIds, setConnectedDeviceIds] = useState<string[]>([]);
   const [payloadLog, setPayloadLog] = useState<BoraclePayload[]>([]);
   const [scanList, setScanList] = useState<DiscoveredDevice[]>([]);
   const [syncLog, setSyncLog] = useState<BleSyncLogEntry[]>([]);
 
   const scanMapRef = useRef<Map<string, DiscoveredDevice>>(new Map());
-  const connectedRef = useRef<Device | null>(null);
-  const disconnectSubRef = useRef<{ remove: () => void } | null>(null);
+  const connectedRef = useRef<Map<string, Device>>(new Map());
+  const disconnectSubByDeviceRef = useRef<Map<string, { remove: () => void }>>(new Map());
+  const connectingDeviceIdsRef = useRef<Set<string>>(new Set());
 
   // FLOW 3: UI throttle (500ms) — keep UI responsive while collecting raw BLE data.
   const uiQueueRef = useRef<BoraclePayload[]>([]);
@@ -66,6 +69,27 @@ export function useBleEdgeStream() {
       return;
     }
     console.info(`[BLE][Dong bo] ${message}`);
+  }, []);
+
+  const refreshConnectedSummary = useCallback(() => {
+    const ids = Array.from(connectedRef.current.keys());
+    setConnectedDeviceIds(ids);
+    setConnectedDeviceId((current) => {
+      if (ids.length === 0) return null;
+      if (current && ids.includes(current)) return current;
+      return ids[0] ?? null;
+    });
+
+    if (connectingDeviceIdsRef.current.size > 0) {
+      setStatus('connecting');
+      return;
+    }
+
+    setStatus((prev) => {
+      if (ids.length > 0) return 'listening';
+      if (prev === 'scanning') return prev;
+      return 'idle';
+    });
   }, []);
 
   const flushDbBatch = useCallback(
@@ -242,76 +266,125 @@ export function useBleEdgeStream() {
 
   const connectById = useCallback(
     async (deviceId: string) => {
+      if (connectingDeviceIdsRef.current.has(deviceId)) return;
+      if (connectedRef.current.has(deviceId)) {
+        refreshConnectedSummary();
+        return;
+      }
+
+      connectingDeviceIdsRef.current.add(deviceId);
       try {
         setErrorMessage(null);
-        bleService.stopScan();
         setStatus('connecting');
         // FLOW 2: stop scan -> connect -> discover services/characteristics
         const d = await bleService.connectAndDiscover(deviceId, 20000);
-        connectedRef.current = d;
-        setConnectedDeviceId(d.id);
+        connectedRef.current.set(d.id, d);
         await updateDeviceServicesInScanList(d);
 
+        // Persist device to backend so auto-reconnect list stays up-to-date.
+        const scannedInfo = scanMapRef.current.get(d.id);
+        upsertBleDevice({
+          deviceId: d.id,
+          deviceName: d.name ?? d.localName ?? scannedInfo?.name ?? scannedInfo?.localName ?? undefined,
+          serviceUuid: scannedInfo?.serviceUUIDs?.[0] ?? undefined,
+        }).catch(() => {
+          // Non-critical — offline or unauthenticated; silently ignore.
+        });
+
         // FLOW 4 prep: handle disconnect -> auto reconnect
-        disconnectSubRef.current?.remove();
-        disconnectSubRef.current = bleService.onDeviceDisconnected(d.id, async () => {
-          adapter.detachAll();
-          setStatus('connecting');
+        disconnectSubByDeviceRef.current.get(d.id)?.remove();
+        const disconnectSub = bleService.onDeviceDisconnected(d.id, async () => {
+          adapter.detachDevice(d.id);
+          connectedRef.current.delete(d.id);
+          disconnectSubByDeviceRef.current.get(d.id)?.remove();
+          disconnectSubByDeviceRef.current.delete(d.id);
+
+          connectingDeviceIdsRef.current.add(d.id);
           setErrorMessage('Disconnected. Reconnecting…');
+          refreshConnectedSummary();
+
           try {
             const re = await bleService.autoReconnect(d.id, {
               scanMs: 12000,
               serviceUUIDFilters: GattDiscoveryServiceUUIDs,
             });
-            connectedRef.current = re;
-            setConnectedDeviceId(re.id);
+            connectedRef.current.set(re.id, re);
             await updateDeviceServicesInScanList(re);
             await adapter.attachToDevice(re, pushPayload, (line) => setErrorMessage(line));
             setErrorMessage(null);
-            setStatus('listening');
+            connectingDeviceIdsRef.current.delete(re.id);
+            refreshConnectedSummary();
           } catch (e) {
+            connectingDeviceIdsRef.current.delete(d.id);
             setErrorMessage(`Reconnect failed: ${String(e)}`);
-            setStatus('error');
+            refreshConnectedSummary();
+            if (connectedRef.current.size === 0) {
+              setStatus('error');
+            }
           }
         });
+        disconnectSubByDeviceRef.current.set(d.id, disconnectSub);
 
         startUiThrottle();
         startDbBatchWorker();
         await adapter.attachToDevice(d, pushPayload, (line) => setErrorMessage(line));
-        setStatus('listening');
+        connectingDeviceIdsRef.current.delete(d.id);
+        refreshConnectedSummary();
       } catch (e) {
+        connectingDeviceIdsRef.current.delete(deviceId);
         setErrorMessage(String(e));
-        setStatus('error');
+        refreshConnectedSummary();
+        if (connectedRef.current.size === 0) {
+          setStatus('error');
+        }
       }
     },
-    [adapter, bleService, pushPayload, startUiThrottle, startDbBatchWorker, updateDeviceServicesInScanList]
+    [adapter, bleService, pushPayload, refreshConnectedSummary, startUiThrottle, startDbBatchWorker, updateDeviceServicesInScanList]
   );
 
-  const disconnect = useCallback(async () => {
-    adapter.detachAll();
-    disconnectSubRef.current?.remove();
-    disconnectSubRef.current = null;
-    stopUiThrottle();
-    stopDbBatchWorker();
-    const d = connectedRef.current;
-    connectedRef.current = null;
-    setConnectedDeviceId(null);
-    setStatus('idle');
-    if (d) {
-      try {
-        await bleService.disconnect(d.id);
-      } catch {
-        // ignore disconnect errors
+  const disconnect = useCallback(
+    async (deviceId?: string) => {
+      const targets =
+        typeof deviceId === 'string' && deviceId.length > 0
+          ? [deviceId]
+          : Array.from(connectedRef.current.keys());
+
+      for (const id of targets) {
+        adapter.detachDevice(id);
+        disconnectSubByDeviceRef.current.get(id)?.remove();
+        disconnectSubByDeviceRef.current.delete(id);
+        connectedRef.current.delete(id);
+        connectingDeviceIdsRef.current.delete(id);
+
+        try {
+          await bleService.disconnect(id);
+        } catch {
+          // ignore disconnect errors
+        }
       }
-    }
-  }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
+
+      refreshConnectedSummary();
+
+      if (connectedRef.current.size === 0 && connectingDeviceIdsRef.current.size === 0) {
+        stopUiThrottle();
+        stopDbBatchWorker();
+      }
+    },
+    [adapter, bleService, refreshConnectedSummary, stopDbBatchWorker, stopUiThrottle]
+  );
 
   const clearPayloadLog = useCallback(() => setPayloadLog([]), []);
   const clearSyncLog = useCallback(() => setSyncLog([]), []);
   const destroy = useCallback(() => {
     adapter.detachAll();
-    disconnectSubRef.current?.remove();
-    disconnectSubRef.current = null;
+    for (const sub of disconnectSubByDeviceRef.current.values()) {
+      sub.remove();
+    }
+    disconnectSubByDeviceRef.current.clear();
+    connectedRef.current.clear();
+    connectingDeviceIdsRef.current.clear();
+    setConnectedDeviceIds([]);
+    setConnectedDeviceId(null);
     stopUiThrottle();
     stopDbBatchWorker();
     bleService.destroy();
@@ -341,6 +414,7 @@ export function useBleEdgeStream() {
     bleRadioState,
     scanMode,
     connectedDeviceId,
+    connectedDeviceIds,
     scanList,
     payloadLog,
     syncLog,
