@@ -7,8 +7,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
-import { useAuth } from '@/contexts/AuthContext';
-
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { UserHeader } from '@/components/profile/UserHeader';
 import { ProfileCompletionSection } from '@/components/profile/ProfileCompletionSection';
@@ -52,8 +50,7 @@ function formatAgo(ts: number | null, language: 'vi' | 'en') {
 }
 
 export default function ProfileScreen() {
-  const { language, setLanguage, themeMode, setThemeMode, t } = useAppPreferences();
-  const { logout } = useAuth();
+  const { language, setLanguage, themeMode, setThemeMode } = useAppPreferences();
   const ui = useProfileTheme();
   
   const store = useMemo(() => getSharedPayloadStore(), []);
@@ -123,7 +120,7 @@ export default function ProfileScreen() {
             phoneNumber: remote.phoneNumber,
            avatarUri: selectAvatarUri(profile?.avatarUri, remote.avatarUrl),
             gender: remote.gender as any,
-            birthYear: remote.birthYear,
+            birthDate: remote.birthDate,
             height: remote.height,
             weight: remote.weight,
             goal: remote.goal,
@@ -149,42 +146,6 @@ export default function ProfileScreen() {
       void loadUserProfile();
     }, [loadUserProfile])
   );
-
-  const handleLogout = useCallback(() => {
-    Alert.alert(t('profile.confirmLogoutTitle'), t('profile.confirmLogoutMessage'), [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('profile.logout'),
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await logout();
-            router.replace('/signin');
-          } catch {
-            Alert.alert(
-              language === 'vi' ? 'Lỗi đăng xuất' : 'Logout Error',
-              language === 'vi' ? 'Không thể đăng xuất.' : 'Unable to log out.'
-            );
-          }
-        },
-      },
-    ]);
-  }, [language, t, logout]);
-
-  const handleClearData = useCallback(() => {
-     Alert.alert(
-        language === 'vi' ? 'Cảnh báo xoá dữ liệu' : 'Clear Data Warning',
-        language === 'vi' ? 'Bạn có chắc muốn xoá toàn bộ dữ liệu SQLite hiện tại không?' : 'Are you sure you want to clear all local SQLite data?',
-        [
-           { text: t('common.cancel'), style: 'cancel' },
-           { text: language === 'vi' ? 'Xoá' : 'Clear', style: 'destructive', onPress: () => {
-              // store.clearAll() logic goes here
-              Alert.alert("Success", "Local database wiped.");
-              refreshStats();
-           }}
-        ]
-     )
-  }, [language, refreshStats]);
 
   const handleEditProfile = useCallback(() => {
       router.push('/profile-actions/edit-profile');
@@ -307,10 +268,6 @@ export default function ProfileScreen() {
     } as any);
   }, []);
 
-  const handleManageDevices = useCallback(() => {
-    router.push('/profile-actions/connected-devices');
-  }, []);
-
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
     try {
@@ -335,7 +292,7 @@ export default function ProfileScreen() {
          phoneNumber: remote.phoneNumber,
         avatarUri: selectAvatarUri(local?.avatarUri, remote.avatarUrl),
          gender: remote.gender as any,
-         birthYear: remote.birthYear,
+         birthDate: remote.birthDate,
          height: remote.height,
          weight: remote.weight,
          goal: remote.goal,
@@ -387,13 +344,22 @@ export default function ProfileScreen() {
         onSync={handleSyncNow}
       />
 
-      {/* SECTION 3: Privacy, Permissions and Actions */}
-      <PermissionsPrivacySection
-        language={language}
-        onLogout={handleLogout}
-        onClearData={handleClearData}
-        onManageDevices={handleManageDevices}
-      />
+      {/* SECTION 3: Privacy, Permissions, Security, and Data Management */}
+      {/*
+        PermissionsPrivacySection now manages ALL of the following internally:
+          - Biometric authentication toggle
+          - PIN code setup
+          - App-level permission toggles (BLE, location, health, push)
+          - Login Activity (renamed from "Manage Devices")
+          - Share Health Data screen
+          - Export My Data
+          - Clear Local Data
+          - Legal & Policies screen
+          - Delete Account
+          - Sign Out
+        No props needed — the component is fully self-contained.
+      */}
+      <PermissionsPrivacySection />
 
       {/* SECTION 4: Secret Developer Mode */}
       <DeveloperModeSection 

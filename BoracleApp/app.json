@@ -16,8 +16,7 @@
         "NSBluetoothPeripheralUsageDescription": "Cho phép app nhận dữ liệu từ thiết bị BLE như Polar H10.",
         "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
         "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
-        "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": ["bluetooth-central", "fetch", "processing"]
+        "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.sangquangnqs.BoracleApp"
     },

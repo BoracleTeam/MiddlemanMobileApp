@@ -8,11 +8,13 @@ import {
   StyleSheet,
   Text,
   View,
+  Alert,
 } from 'react-native';
 import Constants from 'expo-constants';
 import { MaterialIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { CartesianChart, Line } from 'victory-native';
+import { getBleAppEnabled } from '@/shared/preferences/AppPreferencesStore';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -360,6 +362,12 @@ export default function BleScreen() {
   const [hasStartedScan, setHasStartedScan] = useState(false);
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [selectedMetricType, setSelectedMetricType] = useState<string>('');
+  const [bleEnabled, setBleEnabled] = useState<boolean | null>(null);
+
+  // Sync bleEnabled preference
+  useEffect(() => {
+    getBleAppEnabled().then(setBleEnabled);
+  }, []);
 
   const {
     status,
@@ -490,12 +498,29 @@ export default function BleScreen() {
   );
 
   const shouldShowDeviceList = hasStartedScan || isScanning || scanList.length > 0;
+
   const handleStartScan = () => {
+    if (bleEnabled === false) {
+      Alert.alert(
+        tr(language, 'BLE đang tắt', 'BLE is disabled'),
+        tr(
+          language,
+          'Vào Hồ sơ → Quyền & Bảo Mật để bật BLE.',
+          'Go to Profile → Permissions & Privacy to enable BLE.'
+        ),
+        [{ text: 'OK' }]
+      );
+      return;
+    }
     setHasStartedScan(true);
     startScan();
   };
 
   const handlePullRefresh = useCallback(async () => {
+    if (bleEnabled === false) {
+      setIsPullRefreshing(false);
+      return;
+    }
     setIsPullRefreshing(true);
     try {
       if (isListening || connectedDeviceIds.length > 0) {
@@ -509,6 +534,7 @@ export default function BleScreen() {
       setIsPullRefreshing(false);
     }
   }, [clearPayloadLog, clearSyncLog, connectedDeviceIds.length, disconnect, isListening, startScan]);
+  }, [bleEnabled, clearPayloadLog, clearSyncLog, connectedDeviceId, disconnect, isListening, startScan]);
 
   return (
     <ScrollView

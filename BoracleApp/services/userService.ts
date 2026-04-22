@@ -3,7 +3,7 @@ import { UserResponse } from './authService';
 
 export type UpdateProfilePayload = {
   fullName?: string;
-  birthYear?: number;
+  birthDate?: string; // ISO date string "yyyy-MM-dd" — maps to backend LocalDate field
   gender?: string; // 'male' | 'female' | 'other'
   height?: number;
   weight?: number;
@@ -103,5 +103,16 @@ export async function getSecuritySessions(): Promise<SecuritySession[]> {
 export async function deleteSecuritySession(sessionId: number): Promise<ActionMessageResponse> {
   return apiCall<ActionMessageResponse>(`/users/me/security-sessions/${sessionId}`, {
     method: 'DELETE',
+  });
+}
+
+/**
+ * Xoá tài khoản người dùng (yêu cầu xác thực mật khẩu trước)
+ * Backend sẽ xoá user record và revoke tất cả refresh tokens
+ */
+export async function deleteAccount(currentPassword: string): Promise<ActionMessageResponse> {
+  return apiCall<ActionMessageResponse>('/users/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ currentPassword }),
   });
 }

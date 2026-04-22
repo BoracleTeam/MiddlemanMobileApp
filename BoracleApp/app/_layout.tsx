@@ -9,6 +9,7 @@ import { AppPreferencesProvider, useAppPreferences } from '@/shared/preferences/
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { initHealthKitBackgroundObservers } from '@/domains/healthkit/core/HealthKitBackgroundTask';
 import { initPushNotifications, cleanupPushNotifications } from '@/services/pushNotificationService';
+import { getOnboardingCompleted } from '@/shared/preferences/AppPreferencesStore';
 
 // Initialize background observers here so headless JS can trigger them
 if (Platform.OS === 'ios') {
@@ -36,6 +37,9 @@ function RootNavigator() {
   const pathname = usePathname();
   const segments = useSegments();
 
+  // Combined effect: loads onboarding flag and handles routing redirects.
+  // Reads onboarding status from AsyncStorage, then decides where to send the
+  // user based on isLoggedIn and which route they're currently on.
   useEffect(() => {
     void initPushNotifications();
     return () => cleanupPushNotifications();
@@ -46,19 +50,42 @@ function RootNavigator() {
       return;
     }
 
-    const currentRoute = segments[0] ?? 'index';
-    const isAuthRoute =
-      currentRoute === 'signin' || currentRoute === 'signup' || currentRoute === 'verify-otp' || pathname === '/';
-    const isPrivateRoute = currentRoute === '(tabs)' || pathname.startsWith('/profile-actions');
+    // Load onboarding status fresh each time (not cached in state to avoid stale data)
+    const checkAndRoute = async () => {
+      const onboardingDone = await getOnboardingCompleted();
 
-    if (!isLoggedIn && isPrivateRoute) {
-      router.replace('/signin');
-      return;
-    }
+      const currentRoute = segments[0] ?? 'index';
+      const isAuthRoute =
+        currentRoute === 'signin' ||
+        currentRoute === 'signup' ||
+        currentRoute === 'verify-otp' ||
+        currentRoute === 'setup' ||
+        pathname === '/';
 
-    if (isLoggedIn && isAuthRoute) {
-      router.replace('/(tabs)');
-    }
+      // Brand-new user (just signed up) → go to setup to collect profile data
+      if (isLoggedIn && isAuthRoute && !onboardingDone) {
+        router.replace('/setup');
+        return;
+      }
+
+      const isPrivateRoute =
+        currentRoute === '(tabs)' ||
+        pathname.startsWith('/profile-actions') ||
+        currentRoute === 'setup';
+
+      // Not logged in but trying to access private route → go to signin
+      if (!isLoggedIn && isPrivateRoute) {
+        router.replace('/signin');
+        return;
+      }
+
+      // Logged in, auth route, setup already done → go to app
+      if (isLoggedIn && isAuthRoute && onboardingDone) {
+        router.replace('/(tabs)');
+      }
+    };
+
+    checkAndRoute();
   }, [isLoading, isLoggedIn, pathname, router, segments]);
 
   return (
@@ -124,6 +151,7 @@ function RootNavigator() {
         />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
         <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
+        <Stack.Screen name="setup" options={{ headerShown: false }} />
       </Stack>
       <StatusBar style="auto" />
     </ThemeProvider>

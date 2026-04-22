@@ -23,7 +23,7 @@ export type UserResponse = {
   email: string;
   fullName: string;
   phoneNumber?: string;
-  birthYear?: number;
+  birthDate?: string; // ISO date string "yyyy-MM-dd" from backend (LocalDate serialized)
   gender?: string;
   height?: number;
   weight?: number;
