@@ -10,6 +10,10 @@ import { Platform } from "react-native";
 import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import {
+  cancelSyncWork,
+  scheduleSyncWork,
+} from "@/domains/ble/core/BleServiceBridge";
 import { initHealthKitBackgroundObservers } from "@/domains/healthkit/core/HealthKitBackgroundTask";
 import {
   cleanupPushNotifications,
@@ -20,10 +24,16 @@ import {
   useAppPreferences,
 } from "@/shared/preferences/AppPreferencesContext";
 import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import {
+  registerBackgroundSyncTask,
+  unregisterBackgroundSyncTask,
+} from "@/shared/tasks/backgroundSyncTask";
 
 // Initialize background observers here so headless JS can trigger them
 if (Platform.OS === "ios") {
   initHealthKitBackgroundObservers();
+  // Register the iOS background fetch task at module level (expo-task-manager requirement)
+  void registerBackgroundSyncTask();
 }
 
 export const unstable_settings = {
@@ -42,10 +52,29 @@ export default function RootLayout() {
 
 function RootNavigator() {
   const { resolvedColorScheme } = useAppPreferences();
-  const { isLoading, isLoggedIn } = useAuth();
+  const { isLoading, isLoggedIn, user } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const segments = useSegments();
+
+  // Android: save sync credentials + schedule WorkManager job when auth state changes.
+  // iOS: background fetch is registered at module level above; just keep credentials fresh.
+  useEffect(() => {
+    if (!user) {
+      // Logged out: cancel Android background sync
+      if (Platform.OS === "android") void cancelSyncWork();
+      if (Platform.OS === "ios") void unregisterBackgroundSyncTask();
+      return;
+    }
+    const apiBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL ?? "";
+    if (!apiBaseUrl || !user.token) return;
+    if (Platform.OS === "android") {
+      void scheduleSyncWork(apiBaseUrl, user.token, user.userId);
+    } else if (Platform.OS === "ios") {
+      void registerBackgroundSyncTask();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.token, user?.userId]);
 
   // Combined effect: loads onboarding flag and handles routing redirects.
   // Reads onboarding status from AsyncStorage, then decides where to send the
