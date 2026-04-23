@@ -71,8 +71,11 @@ import {
 } from '@/shared/preferences/AppPreferencesStore';
 import {
   authenticateWithBiometric,
+  clearBiometricLoginCredentials,
   getBiometricHardwareSupport,
+  isBiometricLoginEnabled,
   isPinCodeSet,
+  setBiometricLoginEnabled,
 } from '@/services/securityService';
 import { deleteAccount } from '@/services/userService';
 
@@ -369,6 +372,8 @@ export function PermissionsPrivacySection() {
         // 2. Check biometric availability
         const support = await getBiometricHardwareSupport();
         setBiometricAvailable(support.isEnrolled && support.hasHardware);
+        const savedBiometricEnabled = await isBiometricLoginEnabled();
+        setBiometricEnabled(savedBiometricEnabled);
         // Set label based on hardware type
         if (support.supportedTypes.includes('facial')) {
           setBiometricLabel(language === 'vi' ? 'Face ID / Touch ID' : 'Face ID / Touch ID');
@@ -419,6 +424,7 @@ export function PermissionsPrivacySection() {
         );
 
         if (result.success) {
+          await setBiometricLoginEnabled(true);
           setBiometricEnabled(true);
           Alert.alert(
             uiString('Thành công', 'Success'),
@@ -434,6 +440,8 @@ export function PermissionsPrivacySection() {
         }
       } else {
         // User wants to disable biometric
+        await setBiometricLoginEnabled(false);
+        await clearBiometricLoginCredentials();
         setBiometricEnabled(false);
       }
     },

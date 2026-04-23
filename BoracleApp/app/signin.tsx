@@ -14,6 +14,13 @@ import {
   saveAuthCredentials,
   saveRememberedEmail,
 } from '../services/tokenManager';
+import {
+  authenticateWithBiometric,
+  getBiometricHardwareSupport,
+  getBiometricLoginCredentials,
+  isBiometricLoginEnabled,
+  saveBiometricLoginCredentials,
+} from '../services/securityService';
 import { useAuth } from '../contexts/AuthContext';
 import {
   deriveNameFromEmail,
@@ -57,6 +64,9 @@ export default function SignInScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
+  const [isBiometricSubmitting, setIsBiometricSubmitting] = useState(false);
+  const [biometricEnabledForLogin, setBiometricEnabledForLogin] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState('Biometric');
   const [errors, setErrors] = useState<{
     email?: string;
     password?: string;
@@ -106,6 +116,40 @@ export default function SignInScreen() {
 
     hydrateRememberedEmail();
   }, [params.email]);
+
+  React.useEffect(() => {
+    async function hydrateBiometricQuickLoginState() {
+      const [support, biometricEnabled, savedCredentials] = await Promise.all([
+        getBiometricHardwareSupport(),
+        isBiometricLoginEnabled(),
+        getBiometricLoginCredentials(),
+      ]);
+
+      if (support.supportedTypes.includes('facial')) {
+        setBiometricLabel('Face ID / Touch ID');
+      } else if (support.supportedTypes.includes('fingerprint')) {
+        setBiometricLabel('Fingerprint');
+      } else {
+        setBiometricLabel('Biometric');
+      }
+
+      const canUseQuickLogin =
+        biometricEnabled &&
+        support.hasHardware &&
+        support.isEnrolled &&
+        Boolean(savedCredentials?.email && savedCredentials.password);
+
+      setBiometricEnabledForLogin(canUseQuickLogin);
+
+      if (!email && savedCredentials?.email) {
+        setEmail(savedCredentials.email);
+      }
+    }
+
+    hydrateBiometricQuickLoginState().catch(() => {
+      setBiometricEnabledForLogin(false);
+    });
+  }, []);
 
   React.useEffect(() => {
     async function handleGoogleResponse() {
@@ -236,6 +280,11 @@ export default function SignInScreen() {
       await setRegisteredUserProfile(updatedProfile);
       await setCurrentUserProfile(updatedProfile);
 
+      const biometricEnabled = await isBiometricLoginEnabled();
+      if (biometricEnabled) {
+        await saveBiometricLoginCredentials(email.trim(), password);
+      }
+
       if (rememberMe) {
         await saveRememberedEmail(email.trim());
       } else {
@@ -270,7 +319,81 @@ export default function SignInScreen() {
       void handleGoogleSignIn();
       return;
     }
+    if (provider === 'Biometric') {
+      void handleBiometricSignIn();
+      return;
+    }
     Alert.alert(`${provider} Sign-In`, `${provider} login will be connected later.`);
+  };
+
+  const handleBiometricSignIn = async () => {
+    if (isSubmitting || isGoogleSubmitting || isBiometricSubmitting) return;
+
+    try {
+      setIsBiometricSubmitting(true);
+
+      const enabled = await isBiometricLoginEnabled();
+      if (!enabled) {
+        Alert.alert(
+          'Biometric Login Off',
+          'Please enable biometric login from Profile > Security first.'
+        );
+        return;
+      }
+
+      const credentials = await getBiometricLoginCredentials();
+      if (!credentials) {
+        Alert.alert(
+          'No Saved Credentials',
+          'Sign in once with email/password after enabling biometric to use quick login.'
+        );
+        return;
+      }
+
+      const biometricResult = await authenticateWithBiometric(
+        'Quick Sign In',
+        'Use Face ID / fingerprint to sign in quickly.'
+      );
+      if (!biometricResult.success) {
+        if (biometricResult.status !== 'cancelled') {
+          Alert.alert('Biometric Sign-In Failed', biometricResult.message);
+        }
+        return;
+      }
+
+      const response = await signIn({
+        email: credentials.email,
+        password: credentials.password,
+      });
+
+      await saveAuthCredentials({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      setUser({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      Alert.alert('Success', 'Signed in with biometrics!', [
+        {
+          text: 'OK',
+          onPress: () => router.replace('/(tabs)'),
+        },
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Biometric sign in failed.';
+      Alert.alert('Biometric Sign-In Failed', message);
+    } finally {
+      setIsBiometricSubmitting(false);
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -394,9 +517,23 @@ export default function SignInScreen() {
           <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Facebook')}>
             <Ionicons name="logo-facebook" size={28} color="#4267B2" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Biometric')}>
-            <Ionicons name="finger-print-outline" size={28} color="#00008B" />
-          </TouchableOpacity>
+          {biometricEnabledForLogin && (
+            <TouchableOpacity
+              style={[styles.socialButton, isBiometricSubmitting && styles.socialButtonDisabled]}
+              onPress={() => handleSocialSignIn('Biometric')}
+              disabled={isBiometricSubmitting || isSubmitting || isGoogleSubmitting}
+            >
+              {isBiometricSubmitting ? (
+                <ActivityIndicator size="small" color="#00008B" />
+              ) : (
+                <Ionicons
+                  name={biometricLabel.includes('Face') ? 'scan-outline' : 'finger-print-outline'}
+                  size={28}
+                  color="#00008B"
+                />
+              )}
+            </TouchableOpacity>
+          )}
         </View>
 
         <View style={styles.signUpContainer}>
