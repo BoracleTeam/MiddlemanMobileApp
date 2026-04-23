@@ -11,6 +11,7 @@ import { Platform } from "react-native";
 import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { LiveMetricsProvider } from "@/shared/context/LiveMetricsContext";
 import {
   cancelSyncWork,
   scheduleSyncWork,
@@ -60,9 +61,11 @@ export const unstable_settings = {
 export default function RootLayout() {
   return (
     <AppPreferencesProvider>
-      <AuthProvider>
-        <RootNavigator />
-      </AuthProvider>
+      <LiveMetricsProvider>
+        <AuthProvider>
+          <RootNavigator />
+        </AuthProvider>
+      </LiveMetricsProvider>
     </AppPreferencesProvider>
   );
 }

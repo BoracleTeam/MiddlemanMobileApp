@@ -61,13 +61,30 @@ export class SqlitePayloadStore {
    * Validate against the metric contract first so DB only stores clean payloads.
    * Unsupported keys are dropped; invalid records are skipped.
    */
-  async batchInsert(payloads: BoraclePayload[]): Promise<number> {
+  async batchInsert(payloads: BoraclePayload[], opts?: { skipContractValidation?: boolean }): Promise<number> {
     if (payloads.length === 0) return 0;
+    const skipValidation = opts?.skipContractValidation ?? false;
     try {
       const db = this.getDatabase();
       const result = db.withTransactionSync(() => {
         let inserted = 0;
         for (const p of payloads) {
+          if (skipValidation) {
+            // HealthKit / HealthConnect payloads may use metric types not defined in
+            // BORACLE_PAYLOAD_CONTRACTS. Insert as-is without validation.
+            const stmt = db.prepareSync(QUERIES.INSERT_PAYLOAD);
+            stmt.executeSync([
+              p.device_id,
+              p.device_name ?? 'Unknown',
+              p.metric_type,
+              JSON.stringify(p.payload),
+              p.unit ?? 'raw',
+              p.timestamp,
+            ]);
+            inserted++;
+            continue;
+          }
+
           const validation = validateAndNormalizeBoraclePayload(p);
           if (!validation.ok || !validation.normalizedPayload) {
             console.warn('[SqlitePayloadStore] skipped invalid payload:', {

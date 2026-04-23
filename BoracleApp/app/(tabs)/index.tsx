@@ -6,8 +6,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
-  Animated,
   Modal,
   Platform,
   Pressable,
@@ -31,6 +31,8 @@ import {
   getSharedPayloadStore,
   getSharedSyncManager,
 } from '@/shared/storage/syncRuntime';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
+import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 
 /* ============================================================
    Types
@@ -496,50 +498,6 @@ function NotificationBanner({
    Sub-Components
    ============================================================ */
 
-/** Animated pulse ring that simulates a heart-beat ripple. */
-function PulseRing({ color }: { color: string }) {
-  const scaleAnim = useRef(new Animated.Value(1)).current;
-  const opacityAnim = useRef(new Animated.Value(0.55)).current;
-
-  useEffect(() => {
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.parallel([
-          Animated.timing(scaleAnim, {
-            toValue: 1.4,
-            duration: 950,
-            useNativeDriver: true,
-          }),
-          Animated.timing(opacityAnim, {
-            toValue: 0,
-            duration: 950,
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.parallel([
-          Animated.timing(scaleAnim, { toValue: 1, duration: 0, useNativeDriver: true }),
-          Animated.timing(opacityAnim, { toValue: 0.55, duration: 0, useNativeDriver: true }),
-        ]),
-      ])
-    );
-    pulse.start();
-    return () => pulse.stop();
-  }, [scaleAnim, opacityAnim]);
-
-  return (
-    <Animated.View
-      style={[
-        styles.pulseRing,
-        {
-          backgroundColor: color,
-          transform: [{ scale: scaleAnim }],
-          opacity: opacityAnim,
-        },
-      ]}
-    />
-  );
-}
-
 /** System-level status dot with label. */
 function SystemStatusDot({
   status,
@@ -568,9 +526,9 @@ function SystemStatusDot({
 }
 
 /**
- * Ultra-premium metric card inspired by Apple Fitness+.
- * Features: colored glass header, large value with unit, arc progress ring,
- * ambient glow bottom, and subtle shadow for depth.
+ * Premium metric card: no meaningless arc rings.
+ * Shows the last known value with a freshness indicator and "last seen" timestamp.
+ * The card never goes blank — it shows stale data in a muted style instead.
  */
 function ModernMetricCard({
   title,
@@ -598,6 +556,7 @@ function ModernMetricCard({
   onPress?: () => void;
 }) {
   const hasValue = value !== '--' && value !== '---';
+  const isStale = freshnessMinutes != null && freshnessMinutes >= 30;
 
   const freshnessColor = useMemo(() => {
     if (freshnessMinutes == null) return '#64748b';
@@ -607,29 +566,6 @@ function ModernMetricCard({
     return '#ef4444';
   }, [freshnessMinutes]);
 
-  const numericValue = useMemo(() => {
-    const parsed = parseFloat(value.replace(/,/g, ''));
-    return isNaN(parsed) ? null : parsed;
-  }, [value]);
-
-  const progressPct = useMemo(() => {
-    if (numericValue == null) return 0;
-    const ranges: Record<string, [number, number]> = {
-      '%': [80, 100],
-      '°C': [35, 40],
-      steps: [0, 10000],
-      kcal: [0, 1000],
-      ms: [0, 100],
-      '/min': [8, 30],
-      bpm: [40, 180],
-      BPM: [40, 180],
-      mmHg: [60, 200],
-    };
-    const range = ranges[unit] ?? ranges['BPM'];
-    return Math.min(1, Math.max(0, (numericValue - range[0]) / (range[1] - range[0])));
-  }, [numericValue, unit]);
-
-  // Parse accent color for ambient glow
   const glowColor = useMemo(() => {
     const hex = accentColor.replace('#', '');
     const r = parseInt(hex.substring(0, 2), 16);
@@ -638,22 +574,18 @@ function ModernMetricCard({
     return `rgba(${r},${g},${b},0.18)`;
   }, [accentColor]);
 
-  // Arc ring dimensions
-  const ringSize = 56;
-  const ringStroke = 5;
-  const radius = (ringSize - ringStroke) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const gap = 42; // degrees gap at the top
-  const gapRad = (gap / 360) * circumference;
-  const fillLength = Math.max(0, (circumference - gapRad) * progressPct);
+  const lastSeenLabel = useMemo(() => {
+    if (freshnessMinutes == null) return null;
+    if (freshnessMinutes < 1) return 'just now';
+    if (freshnessMinutes < 60) return `${freshnessMinutes}m ago`;
+    const h = Math.floor(freshnessMinutes / 60);
+    if (h < 24) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+  }, [freshnessMinutes]);
 
-  const cx = ringSize / 2;
-  const cy = ringSize / 2;
-
-  // Compute arc path for SVG-like ring using a dash approach
-  // We'll use 4 arc segments: bottom-right, bottom-left, top-left, top-right
-  // Simplified: just show fill as a partial border approach
-  const halfCirc = circumference / 2;
+  const valueColor = isStale
+    ? isDark ? '#4a6080' : '#94a3b8'
+    : isDark ? '#e8edf3' : '#0f172a';
 
   return (
     <Pressable
@@ -663,19 +595,15 @@ function ModernMetricCard({
         {
           backgroundColor: isDark ? '#162032' : '#ffffff',
           shadowColor: accentColor,
+          opacity: isStale ? 0.75 : 1,
         },
         pressed && styles.cardPressed,
       ]}>
       {/* Colored ambient glow strip at bottom */}
-      <View
-        style={[
-          styles.fitnessCardGlow,
-          { backgroundColor: glowColor },
-        ]}
-      />
+      <View style={[styles.fitnessCardGlow, { backgroundColor: glowColor }]} />
 
       <View style={styles.fitnessCardInner}>
-        {/* HEADER: icon + title + freshness */}
+        {/* HEADER: icon + title */}
         <View style={styles.fitnessCardHeader}>
           <View style={styles.fitnessCardHeaderLeft}>
             <View
@@ -694,6 +622,7 @@ function ModernMetricCard({
               {title}
             </Text>
           </View>
+          {/* Freshness indicator dot */}
           <View
             style={[
               styles.fitnessFreshnessDot,
@@ -705,45 +634,59 @@ function ModernMetricCard({
           />
         </View>
 
-        {/* BODY: value + ring side by side */}
+        {/* BODY: large value + unit + source */}
         <View style={styles.fitnessCardBody}>
-          {/* Left: value + unit + source */}
-          <View style={styles.fitnessCardValueSide}>
-            {hasValue ? (
-              <>
-                <Text
-                  style={[
-                    styles.fitnessCardValue,
-                    { color: isDark ? '#e8edf3' : '#0f172a' },
-                  ]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit>
-                  {value}
-                </Text>
-                <Text
-                  style={[
-                    styles.fitnessCardUnit,
-                    { color: isDark ? '#5a7a99' : '#94a3b8' },
-                  ]}>
-                  {unit}
-                </Text>
-                {subtitle ? (
-                  <View
+          {hasValue ? (
+            <>
+              <View style={styles.fitnessCardValueCol}>
+                <View style={styles.fitnessCardValueRow}>
+                  <Text
                     style={[
-                      styles.fitnessSourceBadge,
-                      { backgroundColor: `${accentColor}15` },
+                      styles.fitnessCardValue,
+                      { color: valueColor },
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit>
+                    {value}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.fitnessCardUnit,
+                      { color: isStale ? (isDark ? '#3a5070' : '#cbd5e1') : (isDark ? '#5a7a99' : '#94a3b8') },
                     ]}>
+                    {unit}
+                  </Text>
+                </View>
+                <View style={styles.fitnessCardMeta}>
+                  {subtitle ? (
+                    <View
+                      style={[
+                        styles.fitnessSourceBadge,
+                        { backgroundColor: `${accentColor}15` },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.fitnessSourceText,
+                          { color: isStale ? (isDark ? '#3a5070' : '#cbd5e1') : accentColor },
+                        ]}>
+                        {subtitle}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {lastSeenLabel && (
                     <Text
                       style={[
-                        styles.fitnessSourceText,
-                        { color: accentColor },
+                        styles.fitnessLastSeen,
+                        { color: isStale ? (isDark ? '#3a5070' : '#cbd5e1') : (isDark ? '#3a5070' : '#94a3b8') },
                       ]}>
-                      {subtitle}
+                      {lastSeenLabel}
                     </Text>
-                  </View>
-                ) : null}
-              </>
-            ) : (
+                  )}
+                </View>
+              </View>
+            </>
+          ) : (
+            <View style={styles.fitnessCardValueCol}>
               <Text
                 style={[
                   styles.fitnessCardEmpty,
@@ -751,167 +694,18 @@ function ModernMetricCard({
                 ]}>
                 --
               </Text>
-            )}
-          </View>
-
-          {/* Right: arc progress ring */}
-          <View style={styles.fitnessRingWrap}>
-            {/* Ring background */}
-            <View
-              style={[
-                styles.fitnessRingTrack,
-                {
-                  width: ringSize,
-                  height: ringSize,
-                  borderRadius: ringSize / 2,
-                  borderWidth: ringStroke,
-                  borderColor: `${accentColor}18`,
-                },
-              ]}
-            />
-            {/* Fill arc: uses 4 segments to simulate an arc */}
-            {hasValue && progressPct > 0 && (
-              <ArcProgress
-                size={ringSize}
-                strokeWidth={ringStroke}
-                progress={progressPct}
-                color={accentColor}
-              />
-            )}
-            {/* Percentage text in center */}
-            <View style={styles.fitnessRingCenter}>
               <Text
                 style={[
-                  styles.fitnessRingPct,
-                  { color: accentColor },
+                  styles.fitnessCardNoData,
+                  { color: isDark ? '#2a4060' : '#cbd5e1' },
                 ]}>
-                {Math.round(progressPct * 100)}%
+                No data
               </Text>
             </View>
-          </View>
+          )}
         </View>
       </View>
     </Pressable>
-  );
-}
-
-/** Draws a circular progress ring using border + borderRadius segments. */
-function ArcProgress({
-  size,
-  strokeWidth,
-  progress,
-  color,
-}: {
-  size: number;
-  strokeWidth: number;
-  progress: number;
-  color: string;
-}) {
-  const r = (size - strokeWidth) / 2; // inner radius
-  const outerR = size / 2; // half of size
-
-  // 330° arc starting at -90deg (12 o'clock), gap of 30° at top
-  // progress=0 → full gap, progress=1 → full 330° arc
-  const totalDeg = 330;
-  const gapDeg = (1 - progress) * totalDeg;
-
-  // Each quarter: 0-90°, 90-180°, 180-270°, 270-330°
-  const q1 = Math.min(90, Math.max(0, 90 - Math.min(gapDeg, 90)));
-  const q2 = Math.min(90, Math.max(0, 90 - Math.max(0, gapDeg - 90)));
-  const q3 = Math.min(90, Math.max(0, 90 - Math.max(0, gapDeg - 180)));
-  const q4 = Math.min(60, Math.max(0, 60 - Math.max(0, gapDeg - 270)));
-
-  return (
-    <View style={[styles.arcRoot, { width: size, height: size }]}>
-      {/* Quarter 1: 0°→90° (bottom-right) */}
-      {q1 > 0 && (
-        <View
-          style={[
-            styles.arcSeg,
-            {
-              width: outerR,
-              height: outerR,
-              right: 0,
-              bottom: 0,
-              borderRightWidth: strokeWidth,
-              borderBottomWidth: strokeWidth,
-              borderColor: color,
-              borderTopLeftRadius: outerR,
-              borderTopRightRadius: 0,
-              borderBottomLeftRadius: 0,
-              borderBottomRightRadius: outerR,
-              opacity: q1 / 90,
-            },
-          ]}
-        />
-      )}
-      {/* Quarter 2: 90°→180° (bottom-left) */}
-      {q2 > 0 && (
-        <View
-          style={[
-            styles.arcSeg,
-            {
-              width: outerR,
-              height: outerR,
-              left: 0,
-              bottom: 0,
-              borderLeftWidth: strokeWidth,
-              borderBottomWidth: strokeWidth,
-              borderColor: color,
-              borderTopLeftRadius: 0,
-              borderTopRightRadius: outerR,
-              borderBottomLeftRadius: outerR,
-              borderBottomRightRadius: 0,
-              opacity: q2 / 90,
-            },
-          ]}
-        />
-      )}
-      {/* Quarter 3: 180°→270° (top-left) */}
-      {q3 > 0 && (
-        <View
-          style={[
-            styles.arcSeg,
-            {
-              width: outerR,
-              height: outerR,
-              left: 0,
-              top: 0,
-              borderLeftWidth: strokeWidth,
-              borderTopWidth: strokeWidth,
-              borderColor: color,
-              borderTopLeftRadius: outerR,
-              borderTopRightRadius: 0,
-              borderBottomLeftRadius: 0,
-              borderBottomRightRadius: outerR,
-              opacity: q3 / 90,
-            },
-          ]}
-        />
-      )}
-      {/* Quarter 4: 270°→330° (top-right partial) */}
-      {q4 > 0 && (
-        <View
-          style={[
-            styles.arcSeg,
-            {
-              width: outerR,
-              height: outerR,
-              right: 0,
-              top: 0,
-              borderRightWidth: strokeWidth,
-              borderTopWidth: strokeWidth,
-              borderColor: color,
-              borderTopLeftRadius: outerR,
-              borderTopRightRadius: outerR,
-              borderBottomLeftRadius: outerR,
-              borderBottomRightRadius: 0,
-              opacity: q4 / 60,
-            },
-          ]}
-        />
-      )}
-    </View>
   );
 }
 
@@ -1127,6 +921,7 @@ export default function HomeScreen() {
   const { language, t } = useAppPreferences();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
+  const { devices, primaryDeviceId, syncFromSqliteStore } = useLiveMetricsContext();
 
   /* ---- Colour palette ---- */
   const ui = useMemo(
@@ -1194,10 +989,9 @@ export default function HomeScreen() {
   const [userName, setUserName] = useState<string | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
 
-  /* ---- BLE device state ---- */
-  const [deviceLive, setDeviceLive] = useState(false);
-  const [deviceName, setDeviceName] = useState<string>('No active device');
-  const [deviceIdShort, setDeviceIdShort] = useState<string>('-');
+  /* ---- BLE device state (synced from LiveMetricsContext) ---- */
+  // deviceLive/deviceName/deviceIdShort are now derived from context.
+  // Local setters removed — LiveMetricsContext is the single source of truth.
   const [battery, setBattery] = useState<number | null>(null);
   const [latestMetricType, setLatestMetricType] = useState<string | null>(null);
 
@@ -1236,6 +1030,12 @@ export default function HomeScreen() {
   const [selectorLoaded, setSelectorLoaded] = useState(false);
 
   /* ---- System health ---- */
+  // deviceLive: derived from context, evaluates status for each device.
+  const deviceLive = useMemo(() => {
+    const activeDevices = Object.values(devices).filter(d => d.status === 'CONNECTED' || d.status === 'RECONNECTING');
+    return activeDevices.length > 0;
+  }, [devices]);
+
   const systemStatus = useMemo((): SystemHealthStatus => {
     if (!isOnline) return 'offline';
     if (!deviceLive && unsynced > 50) return 'degraded';
@@ -1350,16 +1150,17 @@ export default function HomeScreen() {
       async function fetchLatestForType(
         metricType: string
       ): Promise<ResolvedMetric | null> {
+        // Fetch up to 500 records so even stale data (e.g. BLE disconnect) still shows.
         const records = await storeInstance.recentByMetric(
           metricType as any,
-          30,
+          500,
           todayMs
         );
         if (records.length === 0) return null;
 
         records.sort((a, b) => b.timestamp - a.timestamp);
 
-        // Bucket into 60-second windows.
+        // Find the newest bucket (most recent 60-second window).
         const buckets = new Map<number, BoraclePayload[]>();
         for (const rec of records) {
           const bucket = Math.floor(rec.timestamp / WINDOW_MS);
@@ -1477,6 +1278,10 @@ export default function HomeScreen() {
   const refreshHome = useCallback(async () => {
     await store.init();
 
+    // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
+    // even before BLE stream arrives (Cold Start scenario).
+    await syncFromSqliteStore(store);
+
     const [
       currentUser,
       latestPayload,
@@ -1497,13 +1302,16 @@ export default function HomeScreen() {
       setAvatarUri(currentUser.avatarUri ?? null);
     }
 
-    // BLE device state.
-    const now = Date.now();
-    const live = !!latestPayload && now - latestPayload.timestamp < 15000;
-    setDeviceLive(live);
-    setDeviceName(latestPayload?.device_name ?? t('home.device.noActive'));
-    setDeviceIdShort(toShortDeviceId(latestPayload?.device_id ?? ''));
-    setLatestMetricType(latestPayload?.metric_type ?? null);
+    // BLE device state — now driven by LiveMetricsContext, no local state needed.
+    // deviceLive/deviceName/deviceIdShort are derived from context (see derived values below).
+    // We still track latestMetricType for capabilityTags "idle" badge.
+    // Derive from context inline to avoid useMemo ordering issue.
+    const primaryFromCtx =
+      (primaryDeviceId && devices[primaryDeviceId]?.status !== 'DISCONNECTED')
+        ? devices[primaryDeviceId]
+        : Object.values(devices).find(d => d.status !== 'DISCONNECTED') ?? null;
+    const latestMetricVal = primaryFromCtx?.metrics ? Object.values(primaryFromCtx.metrics)[0] ?? null : null;
+    setLatestMetricType(latestMetricVal != null ? String(latestMetricVal) : null);
 
     // Sync state.
     setUnsynced(unsyncedCount);
@@ -1657,23 +1465,27 @@ export default function HomeScreen() {
   }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
 
   /* ================================================================
-     Setup: mount + 2s polling
+     Reactive UI: 3 triggers for refreshing data
+     1. useFocusEffect  → app opened / tab focused
+     2. MetricEventEmitter → real-time data landed in SQLite (BLE, HealthKit, worker)
+     3. Pull-to-refresh  → user manually triggers
      ================================================================ */
-  useEffect(() => {
-    let cancelled = false;
-    const boot = async () => {
-      await refreshHome();
-      if (cancelled) return;
-    };
-    boot().catch(() => {});
-
-    const ticker = setInterval(() => {
+  // Luồng 1: Mở App / Focus Tab
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useFocusEffect(
+    useCallback(() => {
       void refreshHome();
-    }, 2000);
+    }, [refreshHome])
+  );
 
+  // Luồng 2: Real-time Event-Driven — lắng nghe event từ BLE / HealthKit / Worker
+  useEffect(() => {
+    const sub = metricEventEmitter.addListener((event) => {
+      // Re-query SQLite whenever new data lands
+      void refreshHome();
+    });
     return () => {
-      cancelled = true;
-      clearInterval(ticker);
+      sub.remove();
     };
   }, [refreshHome]);
 
@@ -1762,10 +1574,62 @@ export default function HomeScreen() {
     return tags;
   }, [battery, deviceLive, latestMetricType, t]);
 
+  const primaryLiveDevice = useMemo(() => {
+    if (primaryDeviceId && devices[primaryDeviceId]) {
+      return devices[primaryDeviceId];
+    }
+    // Fallback: find any CONNECTED device.
+    return Object.values(devices).find(d => d.status !== 'DISCONNECTED') ?? null;
+  }, [devices, primaryDeviceId]);
+
+  /** All non-disconnected devices for the multi-device hero card list. */
+  const heroDeviceCards = useMemo(() => {
+    const activeDevices = Object.values(devices).filter(
+      d => d.status !== 'DISCONNECTED' || d.metrics && Object.keys(d.metrics).length > 0
+    );
+    return activeDevices;
+  }, [devices]);
+
+  const hasActiveDevices = heroDeviceCards.length > 0;
+
+  /** Determine the primary metric to display on a device card, with priority order. */
+  const getPrimaryMetric = (dev: typeof devices[string]) => {
+    const m = dev.metrics;
+    if (!m) return null;
+    if (m.heartRate != null) return { icon: 'favorite', color: '#ef4444', value: Math.round(m.heartRate), unit: 'BPM', key: 'heartRate' as const };
+    if (m.bloodPressureSystolic != null && m.bloodPressureDiastolic != null) {
+      return { icon: 'monitor-heart', color: '#f97316', value: `${Math.round(m.bloodPressureSystolic)}/${Math.round(m.bloodPressureDiastolic)}`, unit: 'mmHg', key: 'bloodPressure' as const };
+    }
+    if (m.spO2 != null) return { icon: 'air', color: '#06b6d4', value: Math.round(m.spO2), unit: '%', key: 'spO2' as const };
+    if (m.temperature != null) return { icon: 'thermostat', color: '#eab308', value: m.temperature.toFixed(1), unit: '\u00b0C', key: 'temperature' as const };
+    if (m.hrv != null) return { icon: 'show-chart', color: '#8b5cf6', value: Math.round(m.hrv), unit: 'ms', key: 'hrv' as const };
+    if (m.respiratoryRate != null) return { icon: 'waves', color: '#14b8a6', value: Math.round(m.respiratoryRate), unit: '/min', key: 'respiratoryRate' as const };
+    if (m.steps != null) return { icon: 'directions-walk', color: '#22c55e', value: m.steps.toLocaleString(), unit: 'steps', key: 'steps' as const };
+    if (m.calories != null) return { icon: 'local-fire-department', color: '#f97316', value: Math.round(m.calories), unit: 'kcal', key: 'calories' as const };
+    return null;
+  };
+
+  const hasAnyLiveDevice = Object.values(devices).some(d => d.status === 'CONNECTED' || d.status === 'RECONNECTING');
+
+  // Primary device live BPM — reads from RAM context (fast path, updates every 500ms).
+  const liveBpmFromContext = primaryLiveDevice?.metrics.heartRate ?? null;
+  // Fallback to SQLite-resolved metrics for stale data display.
   const liveBpm =
-    metrics.heartRate?.value != null
-      ? Math.round(metrics.heartRate.value as number)
-      : '--';
+    liveBpmFromContext != null
+      ? Math.round(liveBpmFromContext)
+      : metrics.heartRate?.value != null
+        ? Math.round(metrics.heartRate.value as number)
+        : '--';
+
+  const isDeviceLive =
+    primaryLiveDevice?.status === 'CONNECTED' ||
+    primaryLiveDevice?.status === 'RECONNECTING';
+
+  const deviceLiveName =
+    primaryLiveDevice?.deviceName ??
+    (isDeviceLive ? 'BLE Device' : t('home.device.noActive'));
+
+  const deviceLiveId = toShortDeviceId(primaryLiveDevice?.deviceId ?? '');
 
   /** Smart suggestions based on resolved metrics. */
   const suggestions = useMemo(() => {
@@ -1892,59 +1756,78 @@ export default function HomeScreen() {
           <View style={styles.heroLabelRow}>
             <MaterialIcons name="sensors" size={13} color="rgba(255,255,255,0.5)" />
             <Text style={styles.heroLabel}>{t('home.zone.realtimeStatus')}</Text>
-            {deviceLive && (
+            {hasAnyLiveDevice && (
               <View style={styles.heroLiveBadge}>
                 <View style={styles.heroLiveDot} />
                 <Text style={styles.heroLiveText}>{t('home.live')}</Text>
               </View>
             )}
+            {heroDeviceCards.some(d => d.status === 'RECONNECTING') && (
+              <View style={[styles.heroLiveBadge, { backgroundColor: 'rgba(251,191,36,0.2)' }]}>
+                <View style={[styles.heroLiveDot, { backgroundColor: '#fbbf24' }]} />
+                <Text style={[styles.heroLiveText, { color: '#fbbf24' }]}>Reconnecting...</Text>
+              </View>
+            )}
           </View>
 
-          {deviceLive ? (
-            <View style={styles.heroLiveContent}>
-              {/* Pulse rings */}
-              {deviceLive && (
-                <>
-                  <PulseRing color="rgba(22,163,74,0.22)" />
-                  <PulseRing color="rgba(22,163,74,0.12)" />
-                </>
-              )}
-
-              {/* BPM circle */}
-              <View
-                style={[
-                  styles.heroBpmCircle,
-                  { borderColor: 'rgba(255,255,255,0.1)' },
-                ]}>
-                <MaterialIcons
-                  name="favorite"
-                  size={18}
-                  color={ui.liveGreen}
-                  style={{ marginBottom: 2 }}
-                />
-                <Text style={styles.heroBpmValue}>{liveBpm}</Text>
-                <Text style={styles.heroBpmUnit}>BPM</Text>
-              </View>
-
-              {/* Device info */}
-              <View style={styles.heroDeviceInfo}>
-                <View style={styles.heroDeviceInfoLeft}>
-                  <Text style={styles.heroDeviceName} numberOfLines={1}>
-                    {deviceName}
-                  </Text>
-                  <Text style={styles.heroDeviceId}>
-                    {t('home.device.macId')}: {deviceIdShort}
-                  </Text>
-                </View>
-                <View style={styles.heroCapabilityTags}>
-                  {capabilityTags.map((tag, idx) => (
-                    <View key={`${tag}-${idx}`} style={styles.heroTagChip}>
-                      <Text style={styles.heroTagText}>{tag}</Text>
+          {hasActiveDevices ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.heroDevicesScroll}
+            >
+              {heroDeviceCards.map((dev) => {
+                const primaryMetric = getPrimaryMetric(dev);
+                const isLive = dev.status === 'CONNECTED' || dev.status === 'RECONNECTING';
+                const isReconnecting = dev.status === 'RECONNECTING';
+                return (
+                  <View
+                    key={dev.deviceId}
+                    style={[
+                      styles.heroDeviceCard,
+                      isReconnecting && { opacity: 0.7 },
+                    ]}
+                  >
+                    {isLive && !isReconnecting && (
+                      <>
+                        <View style={[styles.heroDeviceCardPulse, { backgroundColor: 'rgba(22,163,74,0.15)' }]} />
+                        <View style={[styles.heroDeviceCardPulse, styles.heroDeviceCardPulseMid, { backgroundColor: 'rgba(22,163,74,0.08)' }]} />
+                      </>
+                    )}
+                    <View style={styles.heroDeviceCardContent}>
+                      <MaterialIcons
+                        name={(primaryMetric?.icon as any) ?? 'bluetooth'}
+                        size={16}
+                        color={primaryMetric?.color ?? 'rgba(255,255,255,0.4)'}
+                      />
+                      <Text style={styles.heroDeviceCardValue}>
+                        {primaryMetric?.value ?? '--'}
+                      </Text>
+                      <Text style={styles.heroDeviceCardUnit}>
+                        {primaryMetric?.unit ?? ''}
+                      </Text>
                     </View>
-                  ))}
-                </View>
-              </View>
-            </View>
+                    <View style={styles.heroDeviceCardDivider} />
+                    <View style={styles.heroDeviceCardInfo}>
+                      <View style={styles.heroDeviceCardNameRow}>
+                        <Text style={styles.heroDeviceCardName} numberOfLines={1}>
+                          {dev.deviceName}
+                        </Text>
+                        {isLive && !isReconnecting && (
+                          <View style={styles.heroDeviceCardLiveDot} />
+                        )}
+                        {isReconnecting && (
+                          <View style={[styles.heroDeviceCardLiveDot, { backgroundColor: '#fbbf24' }]} />
+                        )}
+                      </View>
+                      <Text style={styles.heroDeviceCardId}>
+                        {toShortDeviceId(dev.deviceId)}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
           ) : (
             <Pressable
               onPress={() => router.push('/(tabs)/ble')}
@@ -2682,60 +2565,6 @@ const styles = StyleSheet.create({
     marginTop: -80,
     marginLeft: -80,
   },
-  heroLiveContent: { alignItems: 'center' },
-  heroBpmCircle: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    borderWidth: 2,
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-    marginBottom: 16,
-    zIndex: 1,
-  },
-  heroBpmValue: {
-    color: '#ffffff',
-    fontSize: 36,
-    fontWeight: '700',
-    lineHeight: 40,
-    letterSpacing: -1,
-  },
-  heroBpmUnit: {
-    color: 'rgba(255,255,255,0.45)',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  heroDeviceInfo: { width: '100%', gap: 6 },
-  heroDeviceInfoLeft: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  heroDeviceName: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '700',
-    flex: 1,
-  },
-  heroDeviceId: {
-    color: 'rgba(255,255,255,0.4)',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  heroCapabilityTags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  heroTagChip: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 999,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-  },
-  heroTagText: {
-    color: 'rgba(255,255,255,0.75)',
-    fontSize: 11,
-    fontWeight: '600',
-  },
   heroIdleContent: {
     alignItems: 'center',
     paddingVertical: 20,
@@ -2762,6 +2591,83 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.4)',
     fontSize: 12,
     fontWeight: '600',
+  },
+  heroDevicesScroll: {
+    paddingVertical: 4,
+    gap: 10,
+  },
+  heroDeviceCard: {
+    width: 120,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 16,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  heroDeviceCardPulse: {
+    position: 'absolute',
+    top: -15,
+    right: -15,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+  },
+  heroDeviceCardPulseMid: {
+    top: -25,
+    right: -25,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+  },
+  heroDeviceCardContent: {
+    alignItems: 'center',
+    marginBottom: 8,
+    zIndex: 1,
+  },
+  heroDeviceCardValue: {
+    color: '#ffffff',
+    fontSize: 24,
+    fontWeight: '700',
+    lineHeight: 28,
+    letterSpacing: -0.5,
+    marginTop: 2,
+  },
+  heroDeviceCardUnit: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  heroDeviceCardDivider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    marginBottom: 8,
+  },
+  heroDeviceCardInfo: {
+    gap: 3,
+  },
+  heroDeviceCardNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  heroDeviceCardName: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 11,
+    fontWeight: '600',
+    flex: 1,
+  },
+  heroDeviceCardLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#4ade80',
+  },
+  heroDeviceCardId: {
+    color: 'rgba(255,255,255,0.3)',
+    fontSize: 9,
+    fontWeight: '500',
   },
 
   /* ---- Sync Hub ---- */
@@ -2899,27 +2805,40 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   fitnessCardBody: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    marginTop: 2,
   },
-  fitnessCardValueSide: {
-    flex: 1,
-    gap: 2,
+  fitnessCardValueCol: {
+    gap: 4,
+  },
+  fitnessCardValueRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 5,
   },
   fitnessCardValue: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     letterSpacing: -1.2,
-    lineHeight: 34,
+    lineHeight: 36,
   },
   fitnessCardUnit: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
+    marginBottom: 5,
   },
   fitnessCardEmpty: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
+  },
+  fitnessCardNoData: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  fitnessCardMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   fitnessSourceBadge: {
     alignSelf: 'flex-start',
@@ -2933,34 +2852,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.3,
   },
-  fitnessRingWrap: {
-    width: 56,
-    height: 56,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  fitnessRingTrack: {
-    position: 'absolute',
-  },
-  fitnessRingCenter: {
-    position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fitnessRingPct: {
+  fitnessLastSeen: {
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '500',
   },
-  arcRoot: {
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
+  fitnessCardValueSide: {
+    flex: 1,
+    gap: 2,
   },
-  arcSeg: {
-    position: 'absolute',
-  },
-
   /* ---- Add metric placeholder card ---- */
   addMetricCard: {
     width: '48.5%',

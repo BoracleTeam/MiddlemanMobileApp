@@ -6,9 +6,12 @@ import { UniversalGattAdapter } from '@/domains/ble/adapters/UniversalGattAdapte
 import { BleManagerService } from '@/domains/ble/core/BleManagerService';
 import { GattDiscoveryServiceUUIDs } from '@/domains/ble/adapters/GattRegistry';
 import { DataBuffer } from '@/shared/storage/DataBuffer';
+import { getSharedPayloadStore } from '@/shared/storage/syncRuntime';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { upsertBleDevice } from '@/services/bleDeviceService';
+import { liveDevicesRef, metricTypeToLiveKey } from '@/shared/context/LiveMetricsContext';
 
 export type DiscoveredDevice = {
   id: string;
@@ -29,7 +32,7 @@ export type BleSyncLogEntry = {
 export function useBleEdgeStream() {
   const bleService = useMemo(() => new BleManagerService(), []);
   const buffer = useMemo(() => new DataBuffer(5000), []);
-  const store = useMemo(() => new SqlitePayloadStore(), []);
+  const store = useMemo(() => getSharedPayloadStore(), []);
   const adapter = useMemo(() => new UniversalGattAdapter(), []);
   const syncManager = useMemo(() => getSharedSyncManager(), []);
 
@@ -97,7 +100,7 @@ export function useBleEdgeStream() {
       if (dbBatchFlushInFlightRef.current) return;
       if (dbBatchRef.current.length === 0) return;
 
-      if (reason === 'size' && dbBatchRef.current.length < 50) return;
+      if (reason === 'size' && dbBatchRef.current.length < 5) return;
 
       dbBatchFlushInFlightRef.current = true;
       const batch = dbBatchRef.current.slice();
@@ -110,6 +113,17 @@ export function useBleEdgeStream() {
         });
 
         const insertedCount = await store.batchInsert(batch);
+
+        // Emit event so reactive UI re-queries SQLite immediately.
+        // Collect unique metric types from the batch so each card updates independently.
+        const metricTypesSeen = [...new Set(batch.map((p) => p.metric_type))];
+        for (const metricType of metricTypesSeen) {
+          metricEventEmitter.emitNewPayloads({
+            metricType,
+            timestamp: Date.now(),
+            source: 'ble',
+          });
+        }
 
         const unsyncedAfterInsert = await store.unsyncedCount();
         const quarantinedAfterInsert = await store.quarantinedCount();
@@ -143,7 +157,7 @@ export function useBleEdgeStream() {
         dbBatchFlushInFlightRef.current = false;
       }
     },
-    [logBleSync, store, syncManager]
+    [logBleSync, store, syncManager, metricEventEmitter]
   );
 
   const pushPayload = useCallback(
@@ -164,6 +178,24 @@ export function useBleEdgeStream() {
       const queued = uiQueueRef.current;
       if (queued.length === 0) return;
       uiQueueRef.current = [];
+
+      // Push live metrics to global context for Hero display (fast RAM path).
+      // Each payload maps to a device + metric key in LiveMetricsContext.
+      for (const p of queued) {
+        const deviceId = p.device_id ?? 'unknown';
+        const metricKey = metricTypeToLiveKey(p.metric_type);
+        if (metricKey) {
+          liveDevicesRef.current[deviceId] = {
+            deviceId,
+            deviceName: p.device_name ?? 'BLE Device',
+            status: 'CONNECTED',
+            metrics: { ...(liveDevicesRef.current[deviceId]?.metrics ?? {}), [metricKey]: p.payload.value as number },
+            lastSeenAt: p.timestamp,
+            batteryPct: liveDevicesRef.current[deviceId]?.batteryPct,
+          };
+        }
+      }
+
       // Put newest first in UI log
       setPayloadLog((prev) => [...queued.reverse(), ...prev].slice(0, 120));
     }, 500);
@@ -180,7 +212,7 @@ export function useBleEdgeStream() {
     if (dbBatchTimerRef.current) return;
     dbBatchTimerRef.current = setInterval(() => {
       void flushDbBatch('timer');
-    }, 10000);
+    }, 2000);
   }, [flushDbBatch]);
 
   const stopDbBatchWorker = useCallback(() => {
@@ -276,6 +308,14 @@ export function useBleEdgeStream() {
       try {
         setErrorMessage(null);
         setStatus('connecting');
+        // Update LiveMetricsContext so Hero shows CONNECTING state immediately.
+        liveDevicesRef.current[deviceId] = {
+          deviceId,
+          deviceName: scanMapRef.current.get(deviceId)?.name ?? scanMapRef.current.get(deviceId)?.localName ?? deviceId,
+          status: 'CONNECTING',
+          metrics: liveDevicesRef.current[deviceId]?.metrics ?? {},
+          lastSeenAt: Date.now(),
+        };
         // FLOW 2: stop scan -> connect -> discover services/characteristics
         const d = await bleService.connectAndDiscover(deviceId, 20000);
         connectedRef.current.set(d.id, d);
@@ -299,6 +339,13 @@ export function useBleEdgeStream() {
           disconnectSubByDeviceRef.current.get(d.id)?.remove();
           disconnectSubByDeviceRef.current.delete(d.id);
 
+          // Mark device as RECONNECTING in LiveMetricsContext for Hero display.
+          liveDevicesRef.current[d.id] = {
+            ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
+            deviceId: d.id,
+            status: 'RECONNECTING',
+          };
+
           connectingDeviceIdsRef.current.add(d.id);
           setErrorMessage('Disconnected. Reconnecting…');
           refreshConnectedSummary();
@@ -310,12 +357,24 @@ export function useBleEdgeStream() {
             });
             connectedRef.current.set(re.id, re);
             await updateDeviceServicesInScanList(re);
+            // Mark as CONNECTED in LiveMetricsContext.
+            liveDevicesRef.current[re.id] = {
+              ...(liveDevicesRef.current[re.id] ?? { deviceId: re.id, metrics: {}, lastSeenAt: Date.now() }),
+              deviceId: re.id,
+              status: 'CONNECTED',
+            };
             await adapter.attachToDevice(re, pushPayload, (line) => setErrorMessage(line));
             setErrorMessage(null);
             connectingDeviceIdsRef.current.delete(re.id);
             refreshConnectedSummary();
           } catch (e) {
             connectingDeviceIdsRef.current.delete(d.id);
+            // Mark as DISCONNECTED in LiveMetricsContext.
+            liveDevicesRef.current[d.id] = {
+              ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
+              deviceId: d.id,
+              status: 'DISCONNECTED',
+            };
             setErrorMessage(`Reconnect failed: ${String(e)}`);
             refreshConnectedSummary();
             if (connectedRef.current.size === 0) {
@@ -328,10 +387,22 @@ export function useBleEdgeStream() {
         startUiThrottle();
         startDbBatchWorker();
         await adapter.attachToDevice(d, pushPayload, (line) => setErrorMessage(line));
+        // Mark as CONNECTED in LiveMetricsContext.
+        liveDevicesRef.current[d.id] = {
+          ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
+          deviceId: d.id,
+          status: 'CONNECTED',
+        };
         connectingDeviceIdsRef.current.delete(d.id);
         refreshConnectedSummary();
       } catch (e) {
         connectingDeviceIdsRef.current.delete(deviceId);
+        // Mark as DISCONNECTED on connect failure.
+        liveDevicesRef.current[deviceId] = {
+          ...(liveDevicesRef.current[deviceId] ?? { deviceId, metrics: {}, lastSeenAt: Date.now() }),
+          deviceId,
+          status: 'DISCONNECTED',
+        };
         setErrorMessage(String(e));
         refreshConnectedSummary();
         if (connectedRef.current.size === 0) {
@@ -355,6 +426,13 @@ export function useBleEdgeStream() {
         disconnectSubByDeviceRef.current.delete(id);
         connectedRef.current.delete(id);
         connectingDeviceIdsRef.current.delete(id);
+
+        // Mark as DISCONNECTED in LiveMetricsContext so Hero immediately updates.
+        liveDevicesRef.current[id] = {
+          ...(liveDevicesRef.current[id] ?? { deviceId: id, metrics: {}, lastSeenAt: Date.now() }),
+          deviceId: id,
+          status: 'DISCONNECTED',
+        };
 
         try {
           await bleService.disconnect(id);

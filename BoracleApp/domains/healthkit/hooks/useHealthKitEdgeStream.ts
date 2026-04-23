@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 
 export function useHealthKitEdgeStream() {
@@ -67,8 +68,10 @@ export function useHealthKitEdgeStream() {
   const fetchLatestData = useCallback(async (isAuto = false) => {
     if (!isAuthorized) {
        if (!isAuto) setErrorMessage('Chưa có quyền Apple Health. Bạn hãy thử cấp quyền trước.');
+       logHkSync('BI LOI: isAuthorized=false, bo qua fetch. isAuto=' + String(isAuto));
        return;
     }
+    logHkSync('BAT DAU fetchLatestData, isAuto=' + String(isAuto));
     try {
       if (!isAuto) {
          setHasStartedSync(true);
@@ -78,6 +81,8 @@ export function useHealthKitEdgeStream() {
       
       const uiPayloads: BoraclePayload[] = [];
       const newPayloadsForSqlite: BoraclePayload[] = [];
+      // Track which typeIds had new data, so we update their cache AFTER batchInsert succeeds.
+      const typeIdsToCache = new Map<string, number>();
       
       for (const typeId of QUANTITY_TYPES) {
         try {
@@ -85,21 +90,22 @@ export function useHealthKitEdgeStream() {
           const sample = (await getMostRecentQuantitySample(typeId as any, unit || undefined)) as unknown as HealthKitQuantitySample | null;
 
           if (sample) {
-             const persistKey = `HK_SQL_SYNC_TS_${typeId}`;
-             const lastPersistTimestampStr = await AsyncStorage.getItem(persistKey);
+             const lastPersistTimestampStr = await AsyncStorage.getItem(`HK_SQL_SYNC_TS_${typeId}`);
              const lastPersistTimestamp = lastPersistTimestampStr ? parseInt(lastPersistTimestampStr, 10) : 0;
-             const memoryRefTs = lastFetchedRef.current[typeId] || 0;
              
              const payload = UniversalHealthKitAdapter.mapQuantitySample(typeId as any, sample);
              
+             // Only add to SQLite queue if this is genuinely newer than the last persisted timestamp.
+             if (payload.timestamp > lastPersistTimestamp) {
+                 newPayloadsForSqlite.push(payload);
+                 typeIdsToCache.set(typeId, payload.timestamp);
+             }
+             
+             // Always show in UI log if it's newer than what we last showed (memory ref).
+             const memoryRefTs = lastFetchedRef.current[typeId] || 0;
              if (payload.timestamp > memoryRefTs) {
                  uiPayloads.push(payload);
                  lastFetchedRef.current[typeId] = payload.timestamp;
-             }
-             
-             if (payload.timestamp > lastPersistTimestamp) {
-                 newPayloadsForSqlite.push(payload);
-                 await AsyncStorage.setItem(persistKey, payload.timestamp.toString());
              }
           }
         } catch (e) {
@@ -118,8 +124,28 @@ export function useHealthKitEdgeStream() {
           soLuongBatch: newPayloadsForSqlite.length,
         });
 
-        const insertedCount = await store.batchInsert(newPayloadsForSqlite);
-        
+        const insertedCount = await store.batchInsert(newPayloadsForSqlite, { skipContractValidation: true });
+
+        // CRITICAL: Only update the AsyncStorage cache AFTER batchInsert succeeds.
+        // This prevents the race where cache is written but SQLite insert fails,
+        // causing all future calls to skip data that was never actually persisted.
+        for (const [typeId, ts] of typeIdsToCache) {
+          await AsyncStorage.setItem(`HK_SQL_SYNC_TS_${typeId}`, ts.toString());
+        }
+        logHkSync('Da cap nhat cache timestamps sau khi insert thanh cong', {
+          soLuongCapNhat: typeIdsToCache.size,
+        });
+
+        // Emit event so reactive UI re-queries SQLite immediately.
+        const metricTypesSeen = [...new Set(newPayloadsForSqlite.map((p) => p.metric_type))];
+        for (const metricType of metricTypesSeen) {
+          metricEventEmitter.emitNewPayloads({
+            metricType,
+            timestamp: Date.now(),
+            source: 'healthkit',
+          });
+        }
+
         const unsyncedAfterInsert = await store.unsyncedCount();
         const quarantinedAfterInsert = await store.quarantinedCount();
         logHkSync('Da luu batch vao SQLite thanh cong', {
