@@ -732,18 +732,6 @@ export function PermissionsPrivacySection() {
           ui={ui}
         />
 
-        {/* Delete Account */}
-        <ActionRow
-          icon="person-remove"
-          label={uiString('Xóa tài khoản', 'Delete Account')}
-          description={uiString(
-            'Xóa vĩnh viễn tài khoản và toàn bộ dữ liệu liên quan',
-            'Permanently delete your account and all related data',
-          )}
-          danger
-          onPress={handleDeleteAccount}
-          ui={ui}
-        />
       </View>
 
       {/* ================================================================
@@ -756,7 +744,7 @@ export function PermissionsPrivacySection() {
       />
 
       {/* ================================================================
-          DANGER ZONE — Logout is prominent and separated
+          DANGER ZONE — destructive actions only
           ================================================================ */}
       <View style={[styles.dangerZone, { borderColor: ui.dangerColor + '30', backgroundColor: ui.dangerColor + '08' }]}>
         <View style={styles.dangerZoneHeader}>
@@ -766,41 +754,56 @@ export function PermissionsPrivacySection() {
           </Text>
         </View>
 
-        {/* Logout Button — full-width danger button */}
+        {/* Delete account button — full-width danger button */}
         <Pressable
-          onPress={() => {
-            Alert.alert(
-              uiString('Đăng xuất', 'Sign Out'),
-              uiString('Bạn có chắc muốn đăng xuất?', 'Are you sure you want to sign out?'),
-              [
-                { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
-                {
-                  text: uiString('Đăng xuất', 'Sign Out'),
-                  style: 'destructive',
-                  onPress: async () => {
-                    try {
-                      await logout();
-                      router.replace('/signin');
-                    } catch {
-                      router.replace('/signin');
-                    }
-                  },
-                },
-              ],
-            );
-          }}
+          onPress={handleDeleteAccount}
           style={({ pressed }) => [
             styles.dangerButton,
             { backgroundColor: ui.dangerColor },
             pressed && { opacity: 0.8 },
           ]}
         >
-          <MaterialIcons name="logout" size={18} color="#fff" />
+          <MaterialIcons name="person-remove" size={18} color="#fff" />
           <Text style={styles.dangerButtonText}>
-            {uiString('Đăng xuất khỏi tài khoản', 'Sign Out of Account')}
+            {uiString('Xóa tài khoản vĩnh viễn', 'Permanently Delete Account')}
           </Text>
         </Pressable>
       </View>
+
+      {/* Sign out button stays at the very bottom, separate from danger zone */}
+      <Pressable
+        onPress={() => {
+          Alert.alert(
+            uiString('Đăng xuất', 'Sign Out'),
+            uiString('Bạn có chắc muốn đăng xuất?', 'Are you sure you want to sign out?'),
+            [
+              { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+              {
+                text: uiString('Đăng xuất', 'Sign Out'),
+                style: 'destructive',
+                onPress: async () => {
+                  try {
+                    await logout();
+                    router.replace('/signin');
+                  } catch {
+                    router.replace('/signin');
+                  }
+                },
+              },
+            ],
+          );
+        }}
+        style={({ pressed }) => [
+          styles.dangerButton,
+          { backgroundColor: ui.dangerColor },
+          pressed && { opacity: 0.8 },
+        ]}
+      >
+        <MaterialIcons name="logout" size={18} color="#fff" />
+        <Text style={styles.dangerButtonText}>
+          {uiString('Đăng xuất khỏi tài khoản', 'Sign Out of Account')}
+        </Text>
+      </Pressable>
 
       {/* App Version Footer */}
       <View style={styles.versionFooter}>
@@ -926,7 +929,7 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
 
-  // Danger Zone — prominent logout section
+  // Danger Zone — destructive actions only
   dangerZone: {
     borderWidth: 1.5,
     borderRadius: 18,

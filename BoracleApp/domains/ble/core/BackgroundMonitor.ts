@@ -30,7 +30,7 @@ type BackgroundMonitorArgs = {
   /** IDs of currently connected devices (from useBleEdgeStream) */
   connectedDeviceIds: string[];
   /** Current scan list from useBleEdgeStream */
-  scanList: {[]
+  scanList: Array<{
     id: string;
     name?: string | null;
     localName?: string | null;

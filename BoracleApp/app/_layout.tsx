@@ -5,6 +5,7 @@ import {
 } from "@react-navigation/native";
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { NativeModulesProxy } from "expo-modules-core";
 import { useEffect } from "react";
 import { Platform } from "react-native";
 import "react-native-reanimated";
@@ -24,16 +25,32 @@ import {
   useAppPreferences,
 } from "@/shared/preferences/AppPreferencesContext";
 import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
-import {
-  registerBackgroundSyncTask,
-  unregisterBackgroundSyncTask,
-} from "@/shared/tasks/backgroundSyncTask";
 
 // Initialize background observers here so headless JS can trigger them
 if (Platform.OS === "ios") {
   initHealthKitBackgroundObservers();
-  // Register the iOS background fetch task at module level (expo-task-manager requirement)
-  void registerBackgroundSyncTask();
+}
+
+async function safeRegisterBackgroundSyncTask() {
+  if (Platform.OS !== "ios") return;
+  if (!NativeModulesProxy.ExpoTaskManager) return;
+  try {
+    const taskModule = await import("@/shared/tasks/backgroundSyncTask");
+    await taskModule.registerBackgroundSyncTask();
+  } catch (error) {
+    console.warn("[RootLayout] Background sync task unavailable:", error);
+  }
+}
+
+async function safeUnregisterBackgroundSyncTask() {
+  if (Platform.OS !== "ios") return;
+  if (!NativeModulesProxy.ExpoTaskManager) return;
+  try {
+    const taskModule = await import("@/shared/tasks/backgroundSyncTask");
+    await taskModule.unregisterBackgroundSyncTask();
+  } catch (error) {
+    console.warn("[RootLayout] Background sync unregister unavailable:", error);
+  }
 }
 
 export const unstable_settings = {
@@ -63,7 +80,7 @@ function RootNavigator() {
     if (!user) {
       // Logged out: cancel Android background sync
       if (Platform.OS === "android") void cancelSyncWork();
-      if (Platform.OS === "ios") void unregisterBackgroundSyncTask();
+      if (Platform.OS === "ios") void safeUnregisterBackgroundSyncTask();
       return;
     }
     const apiBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL ?? "";
@@ -71,7 +88,7 @@ function RootNavigator() {
     if (Platform.OS === "android") {
       void scheduleSyncWork(apiBaseUrl, user.token, user.userId);
     } else if (Platform.OS === "ios") {
-      void registerBackgroundSyncTask();
+      void safeRegisterBackgroundSyncTask();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.token, user?.userId]);
