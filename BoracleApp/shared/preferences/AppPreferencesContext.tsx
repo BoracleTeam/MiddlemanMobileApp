@@ -20,6 +20,9 @@ type AppTranslationKey =
   | 'tab.healthconnect'
   | 'tab.profile'
   | 'home.greeting'
+  | 'home.greeting.morning'
+  | 'home.greeting.afternoon'
+  | 'home.greeting.evening'
   | 'home.userFallback'
   | 'home.subtitle'
   | 'home.healthScoreLabel'
@@ -27,6 +30,8 @@ type AppTranslationKey =
   | 'home.zone.realtimeStatus'
   | 'home.zone.dataControl'
   | 'home.zone.quickActions'
+  | 'home.zone.todaySnapshot'
+  | 'home.zone.middlemanHub'
   | 'home.device.noActive'
   | 'home.device.connectNew'
   | 'home.device.macId'
@@ -44,6 +49,12 @@ type AppTranslationKey =
   | 'home.sync.syncing'
   | 'home.sync.notConfiguredTitle'
   | 'home.sync.notConfiguredMessage'
+  | 'home.sync.localQueue'
+  | 'home.sync.networkStatus'
+  | 'home.sync.forceSync'
+  | 'home.sync.networkOnline'
+  | 'home.sync.networkOffline'
+  | 'home.sync.networkUnknown'
   | 'home.section.healthScore'
   | 'home.overall.title'
   | 'home.overall.subtitle'
@@ -52,6 +63,7 @@ type AppTranslationKey =
   | 'home.quick.bodyFat'
   | 'home.quick.vo2max'
   | 'home.section.smartMetrics'
+  | 'home.section.todayMetrics'
   | 'home.seeAll'
   | 'home.metric.heartRate'
   | 'home.metric.bloodPressure'
@@ -61,6 +73,28 @@ type AppTranslationKey =
   | 'home.metric.updated'
   | 'home.metric.noData'
   | 'home.metric.agoSuffix'
+  | 'home.metric.fromSource'
+  | 'home.metric.justNow'
+  | 'home.metric.minutesAgo'
+  | 'home.metric.hoursAgo'
+  | 'home.metric.ago'
+  | 'home.metric.source.ble'
+  | 'home.metric.source.healthkit'
+  | 'home.metric.source.healthconnect'
+  | 'home.metric.source.manual'
+  | 'home.metric.source.unknown'
+  | 'home.metric.bloodPressure.sysDia'
+  | 'home.metric.status.normal'
+  | 'home.metric.status.elevated'
+  | 'home.metric.status.high'
+  | 'home.metric.status.low'
+  | 'home.metric.status.critical'
+  | 'home.status.systemOk'
+  | 'home.status.systemDegraded'
+  | 'home.status.systemOffline'
+  | 'home.status.systemPermissions'
+  | 'home.noDevice.hint'
+  | 'home.noDevice.action'
   | 'home.quick.addDeviceManual'
   | 'home.quick.detailReport'
   | 'home.quick.connectionHistory'
@@ -73,6 +107,53 @@ type AppTranslationKey =
   | 'home.pipeline.justNow'
   | 'home.pipeline.fewSecAgo'
   | 'home.pipeline.syncNowWithCount'
+  | 'home.metricCard.addMetric'
+  | 'home.metricCard.moreMetrics'
+  | 'home.metric.steps'
+  | 'home.metric.calories'
+  | 'home.metric.hrv'
+  | 'home.metric.respiratoryRate'
+  | 'home.metric.stepsUnit'
+  | 'home.metric.caloriesUnit'
+  | 'home.metric.hrvUnit'
+  | 'home.metric.respiratoryRateUnit'
+  | 'home.metric.bloodPressure.sys'
+  | 'home.metric.bloodPressure.dia'
+  | 'home.metric.spo2.level'
+  | 'home.metric.temperatureUnit'
+  | 'home.suggestion.title'
+  | 'home.suggestion.walkMore'
+  | 'home.suggestion.hydrate'
+  | 'home.suggestion.relax'
+  | 'home.suggestion.sleepWell'
+  | 'home.metricSelector.title'
+  | 'home.metricSelector.subtitle'
+  | 'home.metricSelector.add'
+  | 'home.metricSelector.remove'
+  | 'home.metricSelector.done'
+  | 'home.activity.title'
+  | 'home.activity.today'
+  | 'home.activity.steps'
+  | 'home.activity.calories'
+  | 'home.activity.activeMin'
+  | 'home.goal.title'
+  | 'home.goal.steps'
+  | 'home.goal.calories'
+  | 'home.goal.activeMin'
+  | 'home.goal.save'
+  | 'home.goal.cancel'
+  | 'home.goal.dailySteps'
+  | 'home.goal.dailyCalories'
+  | 'home.notification.alert'
+  | 'home.notification.heartRateHigh'
+  | 'home.notification.heartRateLow'
+  | 'home.notification.spo2Low'
+  | 'home.notification.temperatureHigh'
+  | 'home.notification.temperatureLow'
+  | 'home.notification.stepsGoal'
+  | 'home.notification.caloriesGoal'
+  | 'home.notification.dismiss'
+  | 'home.notification.view'
   | 'vitals.title'
   | 'vitals.subtitle'
   | 'vitals.lastSynced'
@@ -183,13 +264,18 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Hồ sơ',
     'home.greeting': 'Xin chào',
+    'home.greeting.morning': 'Chào buổi sáng',
+    'home.greeting.afternoon': 'Chào buổi chiều',
+    'home.greeting.evening': 'Chào buổi tối',
     'home.userFallback': 'Người dùng Boracle',
     'home.subtitle': 'Dữ liệu của bạn - Tiến độ của bạn - Hành trình của bạn',
     'home.healthScoreLabel': 'Điểm sức khỏe',
     'home.searchPlaceholder': 'Tìm kiếm ...',
-    'home.zone.realtimeStatus': 'Trạng thái thiết bị thời gian thực',
+    'home.zone.realtimeStatus': 'Giám sát thời gian thực',
     'home.zone.dataControl': 'Trạm điều phối dữ liệu',
     'home.zone.quickActions': 'Thao tác nhanh',
+    'home.zone.todaySnapshot': 'Bức tranh hôm nay',
+    'home.zone.middlemanHub': 'Trạm Trung Chuyển',
     'home.device.noActive': 'Chưa có thiết bị hoạt động',
     'home.device.connectNew': 'Khám phá & kết nối thiết bị mới',
     'home.device.macId': 'MAC/ID',
@@ -207,6 +293,12 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.sync.syncing': 'ĐANG ĐỒNG BỘ...',
     'home.sync.notConfiguredTitle': 'Chưa cấu hình đồng bộ',
     'home.sync.notConfiguredMessage': 'Hãy đặt EXPO_PUBLIC_SYNC_ENDPOINT trước khi đồng bộ.',
+    'home.sync.localQueue': 'Hàng đợi cục bộ',
+    'home.sync.networkStatus': 'Trạng thái mạng',
+    'home.sync.forceSync': 'Ép đồng bộ',
+    'home.sync.networkOnline': 'Đang kết nối',
+    'home.sync.networkOffline': 'Ngoại tuyến',
+    'home.sync.networkUnknown': 'Không rõ',
     'home.section.healthScore': 'Điểm sức khỏe',
     'home.overall.title': 'Sức khỏe tổng quan',
     'home.overall.subtitle': 'Dựa trên dữ liệu hiện tại, trạng thái sức khỏe của bạn đang tốt hơn mức trung bình.',
@@ -215,6 +307,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.quick.bodyFat': 'MỠ CƠ THỂ',
     'home.quick.vo2max': 'VO2 TỐI ĐA',
     'home.section.smartMetrics': 'Chỉ số sức khỏe thông minh',
+    'home.section.todayMetrics': 'Chỉ số hôm nay',
     'home.seeAll': 'Xem tất cả',
     'home.metric.heartRate': 'Nhịp tim',
     'home.metric.bloodPressure': 'Huyết áp',
@@ -224,6 +317,28 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.metric.updated': 'Cập nhật',
     'home.metric.noData': 'Chưa có dữ liệu',
     'home.metric.agoSuffix': 'trước',
+    'home.metric.fromSource': 'từ',
+    'home.metric.justNow': 'Vừa xong',
+    'home.metric.minutesAgo': 'phút trước',
+    'home.metric.hoursAgo': 'giờ trước',
+    'home.metric.ago': 'trước',
+    'home.metric.source.ble': 'BLE',
+    'home.metric.source.healthkit': 'HealthKit',
+    'home.metric.source.healthconnect': 'Health Connect',
+    'home.metric.source.manual': 'Nhập tay',
+    'home.metric.source.unknown': 'Không rõ',
+    'home.metric.bloodPressure.sysDia': '{sys}/{dia} mmHg',
+    'home.metric.status.normal': 'Bình thường',
+    'home.metric.status.elevated': 'Hơi cao',
+    'home.metric.status.high': 'Cao',
+    'home.metric.status.low': 'Thấp',
+    'home.metric.status.critical': 'Nguy hiểm',
+    'home.status.systemOk': 'Hệ thống hoạt động tốt',
+    'home.status.systemDegraded': 'Đang rớt mạng hoặc lỗi quyền',
+    'home.status.systemOffline': 'Ngoại tuyến hoàn toàn',
+    'home.status.systemPermissions': 'Mất quyền hệ điều hành',
+    'home.noDevice.hint': 'Hệ thống đang hoạt động ngầm để theo dõi sức khỏe của bạn',
+    'home.noDevice.action': 'Kết nối thiết bị BLE để nhận dữ liệu thời gian thực',
     'home.quick.addDeviceManual': 'Thêm thiết bị thủ công',
     'home.quick.detailReport': 'Xem báo cáo chi tiết',
     'home.quick.connectionHistory': 'Lịch sử kết nối',
@@ -236,6 +351,53 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'VỪA XONG',
     'home.pipeline.fewSecAgo': 'VÀI GIÂY TRƯỚC',
     'home.pipeline.syncNowWithCount': 'ĐỒNG BỘ NGAY',
+    'home.metricCard.addMetric': 'Thêm chỉ số',
+    'home.metricCard.moreMetrics': 'Thêm metrics',
+    'home.metric.steps': 'Số bước',
+    'home.metric.calories': 'Năng lượng',
+    'home.metric.hrv': 'HRV',
+    'home.metric.respiratoryRate': 'Nhịp thở',
+    'home.metric.stepsUnit': 'bước',
+    'home.metric.caloriesUnit': 'kcal',
+    'home.metric.hrvUnit': 'ms',
+    'home.metric.respiratoryRateUnit': 'lần/phút',
+    'home.metric.bloodPressure.sys': 'Huyết áp tâm thu',
+    'home.metric.bloodPressure.dia': 'Huyết áp tâm trương',
+    'home.metric.spo2.level': 'Mức oxy máu',
+    'home.metric.temperatureUnit': 'Nhiệt độ',
+    'home.suggestion.title': 'Gợi ý hôm nay',
+    'home.suggestion.walkMore': 'Nên đi bộ thêm {steps} bước nữa để đạt mục tiêu!',
+    'home.suggestion.hydrate': 'Uống thêm nước để duy trì SpO2 ổn định.',
+    'home.suggestion.relax': 'Nhịp tim hơi cao. Hãy thư giãn vài phút.',
+    'home.suggestion.sleepWell': 'Ngủ đủ giấc giúp HRV cải thiện tốt hơn.',
+    'home.metricSelector.title': 'Tuỳ chỉnh chỉ số',
+    'home.metricSelector.subtitle': 'Chọn các chỉ số sức khỏe hiển thị trên màn hình chính',
+    'home.metricSelector.add': 'Thêm',
+    'home.metricSelector.remove': 'Gỡ',
+    'home.metricSelector.done': 'Xong',
+    'home.activity.title': 'Hoạt động hôm nay',
+    'home.activity.today': 'Hôm nay',
+    'home.activity.steps': 'Bước chân',
+    'home.activity.calories': 'Năng lượng',
+    'home.activity.activeMin': 'Phút vận động',
+    'home.goal.title': 'Mục tiêu hàng ngày',
+    'home.goal.steps': 'Bước chân',
+    'home.goal.calories': 'Năng lượng (kcal)',
+    'home.goal.activeMin': 'Phút vận động',
+    'home.goal.save': 'Lưu mục tiêu',
+    'home.goal.cancel': 'Huỷ',
+    'home.goal.dailySteps': 'Mục tiêu bước chân',
+    'home.goal.dailyCalories': 'Mục tiêu năng lượng',
+    'home.notification.alert': 'Cảnh báo sức khoẻ',
+    'home.notification.heartRateHigh': 'Nhịp tim cao bất thường ({bpm} BPM)',
+    'home.notification.heartRateLow': 'Nhịp tim thấp bất thường ({bpm} BPM)',
+    'home.notification.spo2Low': 'Mức oxy máu thấp ({value}%)',
+    'home.notification.temperatureHigh': 'Nhiệt độ cao ({value}°C)',
+    'home.notification.temperatureLow': 'Nhiệt độ thấp ({value}°C)',
+    'home.notification.stepsGoal': 'Bạn đã đạt {value} bước! Mục tiêu hoàn thành.',
+    'home.notification.caloriesGoal': 'Bạn đã đốt {value} kcal! Mục tiêu hoàn thành.',
+    'home.notification.dismiss': 'Bỏ qua',
+    'home.notification.view': 'Xem chi tiết',
     'vitals.title': 'Vitals',
     'vitals.subtitle': 'Dữ liệu sinh trắc học trực tiếp từ thiết bị của bạn',
     'vitals.lastSynced': 'Lần đồng bộ gần nhất',
@@ -345,6 +507,9 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.healthconnect': 'HealthConnect',
     'tab.profile': 'Profile',
     'home.greeting': 'Hi',
+    'home.greeting.morning': 'Good morning',
+    'home.greeting.afternoon': 'Good afternoon',
+    'home.greeting.evening': 'Good evening',
     'home.userFallback': 'Boracle User',
     'home.subtitle': 'Your data - Your progress - Your path',
     'home.healthScoreLabel': 'Health Score',
@@ -352,6 +517,8 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.zone.realtimeStatus': 'Realtime Device Status',
     'home.zone.dataControl': 'Data Control Station',
     'home.zone.quickActions': 'Quick Actions',
+    'home.zone.todaySnapshot': "Today's Snapshot",
+    'home.zone.middlemanHub': 'Middleman Sync Hub',
     'home.device.noActive': 'No active device',
     'home.device.connectNew': 'Discover & connect a new device',
     'home.device.macId': 'MAC/ID',
@@ -369,6 +536,12 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.sync.syncing': 'SYNCING...',
     'home.sync.notConfiguredTitle': 'Sync not configured',
     'home.sync.notConfiguredMessage': 'Set EXPO_PUBLIC_SYNC_ENDPOINT before syncing.',
+    'home.sync.localQueue': 'Local Queue',
+    'home.sync.networkStatus': 'Network Status',
+    'home.sync.forceSync': 'Force Sync',
+    'home.sync.networkOnline': 'Online',
+    'home.sync.networkOffline': 'Offline',
+    'home.sync.networkUnknown': 'Unknown',
     'home.section.healthScore': 'Health Score',
     'home.overall.title': 'Overall Wellness',
     'home.overall.subtitle': 'Based on your data, we think your health status is above average.',
@@ -377,6 +550,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.quick.bodyFat': 'BODY FAT',
     'home.quick.vo2max': 'VO2 MAX',
     'home.section.smartMetrics': 'Smart Health Metrics',
+    'home.section.todayMetrics': "Today's Metrics",
     'home.seeAll': 'See All',
     'home.metric.heartRate': 'Heart Rate',
     'home.metric.bloodPressure': 'Blood Pressure',
@@ -386,6 +560,28 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.metric.updated': 'Updated',
     'home.metric.noData': 'No data',
     'home.metric.agoSuffix': 'ago',
+    'home.metric.fromSource': 'from',
+    'home.metric.justNow': 'Just now',
+    'home.metric.minutesAgo': 'min ago',
+    'home.metric.hoursAgo': 'hr ago',
+    'home.metric.ago': 'ago',
+    'home.metric.source.ble': 'BLE',
+    'home.metric.source.healthkit': 'HealthKit',
+    'home.metric.source.healthconnect': 'Health Connect',
+    'home.metric.source.manual': 'Manual',
+    'home.metric.source.unknown': 'Unknown',
+    'home.metric.bloodPressure.sysDia': '{sys}/{dia} mmHg',
+    'home.metric.status.normal': 'Normal',
+    'home.metric.status.elevated': 'Elevated',
+    'home.metric.status.high': 'High',
+    'home.metric.status.low': 'Low',
+    'home.metric.status.critical': 'Critical',
+    'home.status.systemOk': 'System operating normally',
+    'home.status.systemDegraded': 'Network or permission issue',
+    'home.status.systemOffline': 'Fully offline',
+    'home.status.systemPermissions': 'OS permissions lost',
+    'home.noDevice.hint': 'System is silently running in the background to monitor your health',
+    'home.noDevice.action': 'Connect a BLE device for real-time data',
     'home.quick.addDeviceManual': 'Add device manually',
     'home.quick.detailReport': 'View detailed report',
     'home.quick.connectionHistory': 'Connection history',
@@ -398,6 +594,53 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'JUST NOW',
     'home.pipeline.fewSecAgo': 'A FEW SEC AGO',
     'home.pipeline.syncNowWithCount': 'SYNC NOW',
+    'home.metricCard.addMetric': 'Add Metric',
+    'home.metricCard.moreMetrics': 'More Metrics',
+    'home.metric.steps': 'Steps',
+    'home.metric.calories': 'Calories',
+    'home.metric.hrv': 'HRV',
+    'home.metric.respiratoryRate': 'Respiratory Rate',
+    'home.metric.stepsUnit': 'steps',
+    'home.metric.caloriesUnit': 'kcal',
+    'home.metric.hrvUnit': 'ms',
+    'home.metric.respiratoryRateUnit': '/min',
+    'home.metric.bloodPressure.sys': 'Systolic BP',
+    'home.metric.bloodPressure.dia': 'Diastolic BP',
+    'home.metric.spo2.level': 'Oxygen Level',
+    'home.metric.temperatureUnit': 'Temperature',
+    'home.suggestion.title': "Today's Suggestions",
+    'home.suggestion.walkMore': 'Walk {steps} more steps to reach your goal!',
+    'home.suggestion.hydrate': 'Stay hydrated to maintain stable SpO2 levels.',
+    'home.suggestion.relax': 'Heart rate is slightly elevated. Take a moment to relax.',
+    'home.suggestion.sleepWell': 'Getting enough sleep helps improve HRV significantly.',
+    'home.metricSelector.title': 'Customize Metrics',
+    'home.metricSelector.subtitle': 'Select health metrics to display on your home screen',
+    'home.metricSelector.add': 'Add',
+    'home.metricSelector.remove': 'Remove',
+    'home.metricSelector.done': 'Done',
+    'home.activity.title': "Today's Activity",
+    'home.activity.today': 'Today',
+    'home.activity.steps': 'Steps',
+    'home.activity.calories': 'Calories',
+    'home.activity.activeMin': 'Active Min',
+    'home.goal.title': 'Daily Goals',
+    'home.goal.steps': 'Steps',
+    'home.goal.calories': 'Calories (kcal)',
+    'home.goal.activeMin': 'Active Minutes',
+    'home.goal.save': 'Save Goals',
+    'home.goal.cancel': 'Cancel',
+    'home.goal.dailySteps': 'Daily steps goal',
+    'home.goal.dailyCalories': 'Daily calories goal',
+    'home.notification.alert': 'Health Alert',
+    'home.notification.heartRateHigh': 'Abnormally high heart rate ({bpm} BPM)',
+    'home.notification.heartRateLow': 'Abnormally low heart rate ({bpm} BPM)',
+    'home.notification.spo2Low': 'Low blood oxygen level ({value}%)',
+    'home.notification.temperatureHigh': 'Elevated body temperature ({value}°C)',
+    'home.notification.temperatureLow': 'Low body temperature ({value}°C)',
+    'home.notification.stepsGoal': 'You reached {value} steps! Goal completed.',
+    'home.notification.caloriesGoal': 'You burned {value} kcal! Goal completed.',
+    'home.notification.dismiss': 'Dismiss',
+    'home.notification.view': 'View',
     'vitals.title': 'Vitals',
     'vitals.subtitle': 'Live biometric data from your devices',
     'vitals.lastSynced': 'Last synced',

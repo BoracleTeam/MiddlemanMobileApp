@@ -1,6 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Animated,
+  Modal,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import * as Network from 'expo-network';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
 
@@ -8,32 +27,174 @@ import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
-import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import {
+  getSharedPayloadStore,
+  getSharedSyncManager,
+} from '@/shared/storage/syncRuntime';
+
+/* ============================================================
+   Types
+   ============================================================ */
 
 type SyncCloudState = 'ok' | 'pending' | 'error';
+type SystemHealthStatus = 'ok' | 'degraded' | 'offline';
+type DataSource = 'ble' | 'healthkit' | 'healthconnect' | 'manual' | 'unknown';
 
-type HomeMetricState = {
-  heartRate: number | null;
-  heartSeries: Array<{ x: number; y: number }>;
-  bloodPressureText: string;
-  bloodPressureAt: number | null;
-  spo2: number | null;
-  spo2At: number | null;
-  temperature: number | null;
-  temperatureAt: number | null;
-  temperatureUnit: string;
-  bmi: number;
-  bodyFat: number;
-  vo2Max: number;
+/** All metric types supported on the Home screen. */
+type MetricKind =
+  | 'heartRate'
+  | 'bloodPressure'
+  | 'spo2'
+  | 'temperature'
+  | 'steps'
+  | 'calories'
+  | 'hrv'
+  | 'respiratoryRate'
+  | 'bmi'
+  | 'bodyFat'
+  | 'vo2Max';
+
+type MetricCardConfig = {
+  kind: MetricKind;
+  icon: React.ComponentProps<typeof MaterialIcons>['name'];
+  labelKey: string;
+  defaultVisible: boolean;
+  accentColor: string;
+  darkColor: string;
+  lightColor: string;
 };
 
-function todayStart() {
+type ResolvedMetric = {
+  value: number | string | null;
+  unit: string;
+  timestamp: number | null;
+  source: DataSource;
+  sourceLabel: string;
+};
+
+/* ============================================================
+   Constants: Available Metric Definitions
+   ============================================================ */
+
+/** Defines every metric card available in the selector. */
+const METRIC_DEFINITIONS: MetricCardConfig[] = [
+  {
+    kind: 'heartRate',
+    icon: 'favorite',
+    labelKey: 'home.metric.heartRate',
+    defaultVisible: true,
+    accentColor: '#ef4444',
+    darkColor: '#7f1d1d',
+    lightColor: '#fecaca',
+  },
+  {
+    kind: 'bloodPressure',
+    icon: 'monitor-heart',
+    labelKey: 'home.metric.bloodPressure',
+    defaultVisible: true,
+    accentColor: '#f97316',
+    darkColor: '#7c2d12',
+    lightColor: '#fed7aa',
+  },
+  {
+    kind: 'spo2',
+    icon: 'air',
+    labelKey: 'home.metric.spo2',
+    defaultVisible: true,
+    accentColor: '#06b6d4',
+    darkColor: '#164e63',
+    lightColor: '#cffafe',
+  },
+  {
+    kind: 'temperature',
+    icon: 'thermostat',
+    labelKey: 'home.metric.temperature',
+    defaultVisible: true,
+    accentColor: '#8b5cf6',
+    darkColor: '#4c1d95',
+    lightColor: '#ede9fe',
+  },
+  {
+    kind: 'steps',
+    icon: 'directions-walk',
+    labelKey: 'home.metric.steps',
+    defaultVisible: false,
+    accentColor: '#22c55e',
+    darkColor: '#14532d',
+    lightColor: '#bbf7d0',
+  },
+  {
+    kind: 'calories',
+    icon: 'local-fire-department',
+    labelKey: 'home.metric.calories',
+    defaultVisible: false,
+    accentColor: '#eab308',
+    darkColor: '#713f12',
+    lightColor: '#fef9c3',
+  },
+  {
+    kind: 'hrv',
+    icon: 'show-chart',
+    labelKey: 'home.metric.hrv',
+    defaultVisible: false,
+    accentColor: '#ec4899',
+    darkColor: '#831843',
+    lightColor: '#fbcfe8',
+  },
+  {
+    kind: 'respiratoryRate',
+    icon: 'wind-power',
+    labelKey: 'home.metric.respiratoryRate',
+    defaultVisible: false,
+    accentColor: '#14b8a6',
+    darkColor: '#134e4a',
+    lightColor: '#ccfbf1',
+  },
+  {
+    kind: 'bmi',
+    icon: 'straighten',
+    labelKey: 'profile.title.overview',
+    defaultVisible: false,
+    accentColor: '#64748b',
+    darkColor: '#334155',
+    lightColor: '#e2e8f0',
+  },
+  {
+    kind: 'bodyFat',
+    icon: 'percent',
+    labelKey: 'home.quick.bodyFat',
+    defaultVisible: false,
+    accentColor: '#a16207',
+    darkColor: '#713f12',
+    lightColor: '#fef08a',
+  },
+  {
+    kind: 'vo2Max',
+    icon: 'fitness-center',
+    labelKey: 'home.quick.vo2max',
+    defaultVisible: false,
+    accentColor: '#0284c7',
+    darkColor: '#0c4a6e',
+    lightColor: '#bae6fd',
+  },
+];
+
+/* ============================================================
+   AsyncStorage key for persisting user's metric selection
+   ============================================================ */
+const METRIC_SELECTION_KEY = '@home_metric_selection';
+
+/* ============================================================
+   Utility Helpers
+   ============================================================ */
+
+function todayStart(): number {
   const now = new Date();
   now.setHours(0, 0, 0, 0);
   return now.getTime();
 }
 
-function toShortAgo(ts: number | null) {
+function toShortAgo(ts: number | null): string {
   if (!ts) return '-';
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (sec < 60) return `${sec}s`;
@@ -44,17 +205,14 @@ function toShortAgo(ts: number | null) {
   return `${Math.floor(hour / 24)}d`;
 }
 
-function displayDate(language: 'vi' | 'en') {
-  return new Date().toLocaleDateString(language === 'vi' ? 'vi-VN' : 'en-GB', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+function formatCount(value: number, language: 'vi' | 'en'): string {
+  return value.toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US');
 }
 
-function formatCount(value: number, language: 'vi' | 'en') {
-  return value.toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US');
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function numberValue(payload: BoraclePayload | null): number | null {
@@ -63,203 +221,1479 @@ function numberValue(payload: BoraclePayload | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function toShortDeviceId(deviceId: string) {
+function detectSource(deviceId: string): DataSource {
+  if (deviceId.startsWith('healthkit:')) return 'healthkit';
+  if (deviceId.startsWith('healthconnect:')) return 'healthconnect';
+  if (deviceId.startsWith('manual:')) return 'manual';
+  if (deviceId.startsWith('ble:')) return 'ble';
+  return 'ble';
+}
+
+function toShortDeviceId(deviceId: string): string {
   if (!deviceId) return '-';
   if (deviceId.length <= 12) return deviceId;
   return `${deviceId.slice(0, 6)}...${deviceId.slice(-4)}`;
 }
 
-function bloodPressureString(payload: BoraclePayload | null) {
-  if (!payload) return '---';
+function parseBloodPressure(
+  payload: BoraclePayload | null
+): { text: string; sys: number | null; dia: number | null } {
+  if (!payload) return { text: '---', sys: null, dia: null };
   const sec = payload.payload?.secondary_values as Record<string, unknown>;
-  const sys = typeof sec?.systolic_mmHg === 'number' ? Math.round(sec.systolic_mmHg) : null;
-  const dia = typeof sec?.diastolic_mmHg === 'number' ? Math.round(sec.diastolic_mmHg) : null;
-  if (sys != null && dia != null) return `${sys}/${dia}`;
+  const sys =
+    typeof sec?.systolic_mmHg === 'number' ? Math.round(sec.systolic_mmHg) : null;
+  const dia =
+    typeof sec?.diastolic_mmHg === 'number'
+      ? Math.round(sec.diastolic_mmHg)
+      : null;
+  if (sys != null && dia != null) return { text: `${sys}/${dia}`, sys, dia };
   const v = numberValue(payload);
-  if (v != null) return `${Math.round(v)}`;
-  return '---';
+  if (v != null) return { text: `${Math.round(v)}`, sys: v, dia: null };
+  return { text: '---', sys: null, dia: null };
 }
 
+/** Returns the metric type string in SQLite for each MetricKind. */
+function metricKindToType(kind: MetricKind): string {
+  const map: Record<MetricKind, string> = {
+    heartRate: 'HEART_RATE',
+    bloodPressure: 'BLOOD_PRESSURE',
+    spo2: 'SPO2',
+    temperature: 'TEMPERATURE',
+    steps: 'STEPS',
+    calories: 'ACTIVE_ENERGY_BURNED',
+    hrv: 'HEART_RATE_VARIABILITY_SDNN',
+    respiratoryRate: 'RESPIRATION_RATE',
+    bmi: 'BODY_MASS_INDEX',
+    bodyFat: 'BODY_FAT_PERCENTAGE',
+    vo2Max: 'VO2_MAX',
+  };
+  return map[kind] ?? kind.toUpperCase();
+}
+
+function getGreetingKey():
+  | 'home.greeting.morning'
+  | 'home.greeting.afternoon'
+  | 'home.greeting.evening' {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'home.greeting.morning';
+  if (hour < 18) return 'home.greeting.afternoon';
+  return 'home.greeting.evening';
+}
+
+/* ============================================================
+   Goal Settings Modal — user sets daily steps / calories targets
+   ============================================================ */
+
+function GoalSettingsModal({
+  visible,
+  currentGoals,
+  onSave,
+  onClose,
+  t,
+  isDark,
+}: {
+  visible: boolean;
+  currentGoals: { steps: number; calories: number };
+  onSave: (goals: { steps: number; calories: number }) => void;
+  onClose: () => void;
+  t: (key: string) => string;
+  isDark: boolean;
+}) {
+  const [steps, setSteps] = useState(String(currentGoals.steps));
+  const [calories, setCalories] = useState(String(currentGoals.calories));
+
+  // Sync local state when modal opens with updated props.
+  useEffect(() => {
+    if (visible) {
+      setSteps(String(currentGoals.steps));
+      setCalories(String(currentGoals.calories));
+    }
+  }, [visible, currentGoals]);
+
+  const handleSave = () => {
+    const stepsNum = Math.max(100, parseInt(steps, 10) || 10000);
+    const calNum = Math.max(10, parseInt(calories, 10) || 500);
+    onSave({ steps: stepsNum, calories: calNum });
+    onClose();
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.modalSheet, { backgroundColor: isDark ? '#0f1b2d' : '#f8fafc' }]}>
+          <View style={styles.modalHandle} />
+          <Text style={[styles.modalTitle, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
+            {t('home.goal.title')}
+          </Text>
+
+          {/* Steps goal */}
+          <View style={styles.goalRow}>
+            <View style={styles.goalLabelRow}>
+              <MaterialIcons name="directions-walk" size={18} color="#22c55e" />
+              <Text style={[styles.goalLabel, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
+                {t('home.goal.steps')}
+              </Text>
+            </View>
+            <View style={[styles.goalInputWrap, { backgroundColor: isDark ? '#162032' : '#f1f5f9' }]}>
+              <TextInput
+                value={steps}
+                onChangeText={setSteps}
+                keyboardType="number-pad"
+                style={[styles.goalInput, { color: isDark ? '#e8edf3' : '#0f172a' }]}
+                placeholderTextColor={isDark ? '#5a7a99' : '#94a3b8'}
+              />
+              <Text style={[styles.goalInputSuffix, { color: isDark ? '#5a7a99' : '#64748b' }]}>
+                steps
+              </Text>
+            </View>
+          </View>
+
+          {/* Calories goal */}
+          <View style={styles.goalRow}>
+            <View style={styles.goalLabelRow}>
+              <MaterialIcons name="local-fire-department" size={18} color="#f97316" />
+              <Text style={[styles.goalLabel, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
+                {t('home.goal.calories')}
+              </Text>
+            </View>
+            <View style={[styles.goalInputWrap, { backgroundColor: isDark ? '#162032' : '#f1f5f9' }]}>
+              <TextInput
+                value={calories}
+                onChangeText={setCalories}
+                keyboardType="number-pad"
+                style={[styles.goalInput, { color: isDark ? '#e8edf3' : '#0f172a' }]}
+                placeholderTextColor={isDark ? '#5a7a99' : '#94a3b8'}
+              />
+              <Text style={[styles.goalInputSuffix, { color: isDark ? '#5a7a99' : '#64748b' }]}>
+                kcal
+              </Text>
+            </View>
+          </View>
+
+          {/* Actions */}
+          <View style={styles.goalActions}>
+            <Pressable
+              onPress={onClose}
+              style={({ pressed }) => [
+                styles.goalCancelBtn,
+                { borderColor: isDark ? '#1e3050' : '#e2e8f0' },
+                pressed && styles.cardPressed,
+              ]}>
+              <Text style={[styles.goalCancelBtnText, { color: isDark ? '#8fa8bf' : '#475569' }]}>
+                {t('home.goal.cancel')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handleSave}
+              style={({ pressed }) => [
+                styles.goalSaveBtn,
+                { backgroundColor: isDark ? '#1e88e5' : '#0f4c81' },
+                pressed && styles.cardPressed,
+              ]}>
+              <Text style={styles.goalSaveBtnText}>{t('home.goal.save')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   Notification Banner — health alert cards that slide in from top
+   ============================================================ */
+
+function NotificationBanner({
+  alerts,
+  onDismiss,
+  onView,
+  isDark,
+}: {
+  alerts: Array<{
+    id: string;
+    type: 'warning' | 'success' | 'critical';
+    icon: string;
+    iconBg: string;
+    title: string;
+    message: string;
+  }>;
+  onDismiss: (id: string) => void;
+  onView: (id: string) => void;
+  isDark: boolean;
+}) {
+  if (alerts.length === 0) return null;
+
+  return (
+    <View style={styles.notificationContainer}>
+      {alerts.map((alert) => {
+        const borderColor =
+          alert.type === 'critical'
+            ? '#ef4444'
+            : alert.type === 'success'
+            ? '#22c55e'
+            : '#f59e0b';
+
+        return (
+          <View
+            key={alert.id}
+            style={[
+              styles.notificationCard,
+              {
+                backgroundColor: isDark ? '#1a0a0a' : '#fff7ed',
+                borderLeftColor: borderColor,
+                borderColor: isDark ? '#2a1010' : '#fed7aa',
+              },
+            ]}>
+            <View style={[styles.notificationIconWrap, { backgroundColor: alert.iconBg }]}>
+              <MaterialIcons name={alert.icon as any} size={16} color="#fff" />
+            </View>
+            <View style={styles.notificationContent}>
+              <Text
+                style={[
+                  styles.notificationTitle,
+                  { color: isDark ? '#fca5a5' : '#7c2d12' },
+                ]}>
+                {alert.title}
+              </Text>
+              <Text
+                style={[
+                  styles.notificationMessage,
+                  { color: isDark ? '#fca5a5' : '#9a3412' },
+                ]}
+                numberOfLines={2}>
+                {alert.message}
+              </Text>
+            </View>
+            <View style={styles.notificationActions}>
+              <Pressable
+                onPress={() => onView(alert.id)}
+                style={({ pressed }) => [
+                  styles.notificationViewBtn,
+                  { backgroundColor: `${alert.iconBg}20` },
+                  pressed && styles.cardPressed,
+                ]}>
+                <Text style={[styles.notificationViewBtnText, { color: alert.iconBg }]}>
+                  View
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onDismiss(alert.id)}
+                style={({ pressed }) => [
+                  styles.notificationDismissBtn,
+                  pressed && styles.cardPressed,
+                ]}>
+                <MaterialIcons name="close" size={16} color={isDark ? '#5a7a99' : '#94a3b8'} />
+              </Pressable>
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/* ============================================================
+   Sub-Components
+   ============================================================ */
+
+/** Animated pulse ring that simulates a heart-beat ripple. */
+function PulseRing({ color }: { color: string }) {
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const opacityAnim = useRef(new Animated.Value(0.55)).current;
+
+  useEffect(() => {
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.parallel([
+          Animated.timing(scaleAnim, {
+            toValue: 1.4,
+            duration: 950,
+            useNativeDriver: true,
+          }),
+          Animated.timing(opacityAnim, {
+            toValue: 0,
+            duration: 950,
+            useNativeDriver: true,
+          }),
+        ]),
+        Animated.parallel([
+          Animated.timing(scaleAnim, { toValue: 1, duration: 0, useNativeDriver: true }),
+          Animated.timing(opacityAnim, { toValue: 0.55, duration: 0, useNativeDriver: true }),
+        ]),
+      ])
+    );
+    pulse.start();
+    return () => pulse.stop();
+  }, [scaleAnim, opacityAnim]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.pulseRing,
+        {
+          backgroundColor: color,
+          transform: [{ scale: scaleAnim }],
+          opacity: opacityAnim,
+        },
+      ]}
+    />
+  );
+}
+
+/** System-level status dot with label. */
+function SystemStatusDot({
+  status,
+  t,
+}: {
+  status: SystemHealthStatus;
+  t: (key: string) => string;
+}) {
+  const colorMap: Record<SystemHealthStatus, string> = {
+    ok: '#22c55e',
+    degraded: '#f59e0b',
+    offline: '#ef4444',
+  };
+  const keyMap: Record<SystemHealthStatus, string> = {
+    ok: 'home.status.systemOk',
+    degraded: 'home.status.systemDegraded',
+    offline: 'home.status.systemOffline',
+  };
+
+  return (
+    <View style={styles.statusDotWrap}>
+      <View style={[styles.statusDot, { backgroundColor: colorMap[status] }]} />
+      <Text style={styles.statusDotLabel}>{t(keyMap[status])}</Text>
+    </View>
+  );
+}
+
+/**
+ * Ultra-premium metric card inspired by Apple Fitness+.
+ * Features: colored glass header, large value with unit, arc progress ring,
+ * ambient glow bottom, and subtle shadow for depth.
+ */
+function ModernMetricCard({
+  title,
+  icon,
+  iconColor,
+  value,
+  unit,
+  subtitle,
+  freshnessMinutes,
+  accentColor,
+  cardBg,
+  isDark,
+  onPress,
+}: {
+  title: string;
+  icon: React.ComponentProps<typeof MaterialIcons>['name'];
+  iconColor: string;
+  value: string;
+  unit: string;
+  subtitle: string;
+  freshnessMinutes: number | null;
+  accentColor: string;
+  cardBg: string;
+  isDark: boolean;
+  onPress?: () => void;
+}) {
+  const hasValue = value !== '--' && value !== '---';
+
+  const freshnessColor = useMemo(() => {
+    if (freshnessMinutes == null) return '#64748b';
+    if (freshnessMinutes < 5) return '#22c55e';
+    if (freshnessMinutes < 30) return '#eab308';
+    if (freshnessMinutes < 120) return '#f97316';
+    return '#ef4444';
+  }, [freshnessMinutes]);
+
+  const numericValue = useMemo(() => {
+    const parsed = parseFloat(value.replace(/,/g, ''));
+    return isNaN(parsed) ? null : parsed;
+  }, [value]);
+
+  const progressPct = useMemo(() => {
+    if (numericValue == null) return 0;
+    const ranges: Record<string, [number, number]> = {
+      '%': [80, 100],
+      '°C': [35, 40],
+      steps: [0, 10000],
+      kcal: [0, 1000],
+      ms: [0, 100],
+      '/min': [8, 30],
+      bpm: [40, 180],
+      BPM: [40, 180],
+      mmHg: [60, 200],
+    };
+    const range = ranges[unit] ?? ranges['BPM'];
+    return Math.min(1, Math.max(0, (numericValue - range[0]) / (range[1] - range[0])));
+  }, [numericValue, unit]);
+
+  // Parse accent color for ambient glow
+  const glowColor = useMemo(() => {
+    const hex = accentColor.replace('#', '');
+    const r = parseInt(hex.substring(0, 2), 16);
+    const g = parseInt(hex.substring(2, 4), 16);
+    const b = parseInt(hex.substring(4, 6), 16);
+    return `rgba(${r},${g},${b},0.18)`;
+  }, [accentColor]);
+
+  // Arc ring dimensions
+  const ringSize = 56;
+  const ringStroke = 5;
+  const radius = (ringSize - ringStroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const gap = 42; // degrees gap at the top
+  const gapRad = (gap / 360) * circumference;
+  const fillLength = Math.max(0, (circumference - gapRad) * progressPct);
+
+  const cx = ringSize / 2;
+  const cy = ringSize / 2;
+
+  // Compute arc path for SVG-like ring using a dash approach
+  // We'll use 4 arc segments: bottom-right, bottom-left, top-left, top-right
+  // Simplified: just show fill as a partial border approach
+  const halfCirc = circumference / 2;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.fitnessCard,
+        {
+          backgroundColor: isDark ? '#162032' : '#ffffff',
+          shadowColor: accentColor,
+        },
+        pressed && styles.cardPressed,
+      ]}>
+      {/* Colored ambient glow strip at bottom */}
+      <View
+        style={[
+          styles.fitnessCardGlow,
+          { backgroundColor: glowColor },
+        ]}
+      />
+
+      <View style={styles.fitnessCardInner}>
+        {/* HEADER: icon + title + freshness */}
+        <View style={styles.fitnessCardHeader}>
+          <View style={styles.fitnessCardHeaderLeft}>
+            <View
+              style={[
+                styles.fitnessCardIconWrap,
+                { backgroundColor: `${accentColor}15` },
+              ]}>
+              <MaterialIcons name={icon} size={13} color={accentColor} />
+            </View>
+            <Text
+              style={[
+                styles.fitnessCardTitle,
+                { color: isDark ? '#8fa8bf' : '#64748b' },
+              ]}
+              numberOfLines={1}>
+              {title}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.fitnessFreshnessDot,
+              {
+                backgroundColor: freshnessColor,
+                borderColor: isDark ? '#162032' : '#ffffff',
+              },
+            ]}
+          />
+        </View>
+
+        {/* BODY: value + ring side by side */}
+        <View style={styles.fitnessCardBody}>
+          {/* Left: value + unit + source */}
+          <View style={styles.fitnessCardValueSide}>
+            {hasValue ? (
+              <>
+                <Text
+                  style={[
+                    styles.fitnessCardValue,
+                    { color: isDark ? '#e8edf3' : '#0f172a' },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit>
+                  {value}
+                </Text>
+                <Text
+                  style={[
+                    styles.fitnessCardUnit,
+                    { color: isDark ? '#5a7a99' : '#94a3b8' },
+                  ]}>
+                  {unit}
+                </Text>
+                {subtitle ? (
+                  <View
+                    style={[
+                      styles.fitnessSourceBadge,
+                      { backgroundColor: `${accentColor}15` },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.fitnessSourceText,
+                        { color: accentColor },
+                      ]}>
+                      {subtitle}
+                    </Text>
+                  </View>
+                ) : null}
+              </>
+            ) : (
+              <Text
+                style={[
+                  styles.fitnessCardEmpty,
+                  { color: isDark ? '#2a4060' : '#cbd5e1' },
+                ]}>
+                --
+              </Text>
+            )}
+          </View>
+
+          {/* Right: arc progress ring */}
+          <View style={styles.fitnessRingWrap}>
+            {/* Ring background */}
+            <View
+              style={[
+                styles.fitnessRingTrack,
+                {
+                  width: ringSize,
+                  height: ringSize,
+                  borderRadius: ringSize / 2,
+                  borderWidth: ringStroke,
+                  borderColor: `${accentColor}18`,
+                },
+              ]}
+            />
+            {/* Fill arc: uses 4 segments to simulate an arc */}
+            {hasValue && progressPct > 0 && (
+              <ArcProgress
+                size={ringSize}
+                strokeWidth={ringStroke}
+                progress={progressPct}
+                color={accentColor}
+              />
+            )}
+            {/* Percentage text in center */}
+            <View style={styles.fitnessRingCenter}>
+              <Text
+                style={[
+                  styles.fitnessRingPct,
+                  { color: accentColor },
+                ]}>
+                {Math.round(progressPct * 100)}%
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+/** Draws a circular progress ring using border + borderRadius segments. */
+function ArcProgress({
+  size,
+  strokeWidth,
+  progress,
+  color,
+}: {
+  size: number;
+  strokeWidth: number;
+  progress: number;
+  color: string;
+}) {
+  const r = (size - strokeWidth) / 2; // inner radius
+  const outerR = size / 2; // half of size
+
+  // 330° arc starting at -90deg (12 o'clock), gap of 30° at top
+  // progress=0 → full gap, progress=1 → full 330° arc
+  const totalDeg = 330;
+  const gapDeg = (1 - progress) * totalDeg;
+
+  // Each quarter: 0-90°, 90-180°, 180-270°, 270-330°
+  const q1 = Math.min(90, Math.max(0, 90 - Math.min(gapDeg, 90)));
+  const q2 = Math.min(90, Math.max(0, 90 - Math.max(0, gapDeg - 90)));
+  const q3 = Math.min(90, Math.max(0, 90 - Math.max(0, gapDeg - 180)));
+  const q4 = Math.min(60, Math.max(0, 60 - Math.max(0, gapDeg - 270)));
+
+  return (
+    <View style={[styles.arcRoot, { width: size, height: size }]}>
+      {/* Quarter 1: 0°→90° (bottom-right) */}
+      {q1 > 0 && (
+        <View
+          style={[
+            styles.arcSeg,
+            {
+              width: outerR,
+              height: outerR,
+              right: 0,
+              bottom: 0,
+              borderRightWidth: strokeWidth,
+              borderBottomWidth: strokeWidth,
+              borderColor: color,
+              borderTopLeftRadius: outerR,
+              borderTopRightRadius: 0,
+              borderBottomLeftRadius: 0,
+              borderBottomRightRadius: outerR,
+              opacity: q1 / 90,
+            },
+          ]}
+        />
+      )}
+      {/* Quarter 2: 90°→180° (bottom-left) */}
+      {q2 > 0 && (
+        <View
+          style={[
+            styles.arcSeg,
+            {
+              width: outerR,
+              height: outerR,
+              left: 0,
+              bottom: 0,
+              borderLeftWidth: strokeWidth,
+              borderBottomWidth: strokeWidth,
+              borderColor: color,
+              borderTopLeftRadius: 0,
+              borderTopRightRadius: outerR,
+              borderBottomLeftRadius: outerR,
+              borderBottomRightRadius: 0,
+              opacity: q2 / 90,
+            },
+          ]}
+        />
+      )}
+      {/* Quarter 3: 180°→270° (top-left) */}
+      {q3 > 0 && (
+        <View
+          style={[
+            styles.arcSeg,
+            {
+              width: outerR,
+              height: outerR,
+              left: 0,
+              top: 0,
+              borderLeftWidth: strokeWidth,
+              borderTopWidth: strokeWidth,
+              borderColor: color,
+              borderTopLeftRadius: outerR,
+              borderTopRightRadius: 0,
+              borderBottomLeftRadius: 0,
+              borderBottomRightRadius: outerR,
+              opacity: q3 / 90,
+            },
+          ]}
+        />
+      )}
+      {/* Quarter 4: 270°→330° (top-right partial) */}
+      {q4 > 0 && (
+        <View
+          style={[
+            styles.arcSeg,
+            {
+              width: outerR,
+              height: outerR,
+              right: 0,
+              top: 0,
+              borderRightWidth: strokeWidth,
+              borderTopWidth: strokeWidth,
+              borderColor: color,
+              borderTopLeftRadius: outerR,
+              borderTopRightRadius: outerR,
+              borderBottomLeftRadius: outerR,
+              borderBottomRightRadius: 0,
+              opacity: q4 / 60,
+            },
+          ]}
+        />
+      )}
+    </View>
+  );
+}
+
+/** Activity ring / bar component for steps/calories. */
+function ActivityBar({
+  value,
+  max,
+  color,
+  label,
+  unit,
+  isDark,
+}: {
+  value: number;
+  max: number;
+  color: string;
+  label: string;
+  unit: string;
+  isDark: boolean;
+}) {
+  const fillPct = Math.min(1, value / max);
+  const barColor = isDark
+    ? `${color}cc`
+    : color;
+
+  return (
+    <View style={[styles.activityBarWrap, { borderColor: isDark ? '#1e3050' : '#e2e8f0' }]}>
+      <View style={styles.activityBarHeader}>
+        <Text style={[styles.activityBarLabel, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
+          {label}
+        </Text>
+        <Text style={[styles.activityBarValue, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
+          {formatCount(Math.round(value), 'en')} <Text style={styles.activityBarUnit}>{unit}</Text>
+        </Text>
+      </View>
+      <View style={[styles.activityBarTrack, { backgroundColor: isDark ? '#1e3050' : '#e2e8f0' }]}>
+        <View
+          style={[
+            styles.activityBarFill,
+            { backgroundColor: barColor, width: `${fillPct * 100}%` },
+          ]}
+        />
+      </View>
+      <Text style={[styles.activityBarMax, { color: isDark ? '#5a7a99' : '#94a3b8' }]}>
+        Goal: {formatCount(max, 'en')} {unit}
+      </Text>
+    </View>
+  );
+}
+
+/** Smart suggestion card. */
+function SuggestionCard({
+  icon,
+  iconBg,
+  text,
+  isDark,
+}: {
+  icon: string;
+  iconBg: string;
+  text: string;
+  isDark: boolean;
+}) {
+  return (
+    <View
+      style={[
+        styles.suggestionCard,
+        {
+          backgroundColor: isDark ? '#0f1b2d' : '#ffffff',
+          borderColor: isDark ? '#1e3050' : '#e2e8f0',
+        },
+      ]}>
+      <View style={[styles.suggestionIcon, { backgroundColor: iconBg }]}>
+        <MaterialIcons name={icon as any} size={16} color="#fff" />
+      </View>
+      <Text
+        style={[styles.suggestionText, { color: isDark ? '#8fa8bf' : '#475569' }]}
+        numberOfLines={2}>
+        {text}
+      </Text>
+    </View>
+  );
+}
+
+/** Metric selector modal for customizing displayed metrics. */
+function MetricSelectorModal({
+  visible,
+  selectedKinds,
+  allDefinitions,
+  t,
+  isDark,
+  onToggle,
+  onDone,
+}: {
+  visible: boolean;
+  selectedKinds: MetricKind[];
+  allDefinitions: MetricCardConfig[];
+  t: (key: string) => string;
+  isDark: boolean;
+  onToggle: (kind: MetricKind) => void;
+  onDone: () => void;
+}) {
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onDone}>
+      <View style={styles.modalBackdrop}>
+        <View
+          style={[
+            styles.modalSheet,
+            { backgroundColor: isDark ? '#0f1b2d' : '#f8fafc' },
+          ]}>
+          {/* Handle bar */}
+          <View style={styles.modalHandle} />
+
+          {/* Header */}
+          <View style={styles.modalHeader}>
+            <Text
+              style={[
+                styles.modalTitle,
+                { color: isDark ? '#e8edf3' : '#0f172a' },
+              ]}>
+              {t('home.metricSelector.title')}
+            </Text>
+            <Text
+              style={[
+                styles.modalSubtitle,
+                { color: isDark ? '#5a7a99' : '#64748b' },
+              ]}>
+              {t('home.metricSelector.subtitle')}
+            </Text>
+          </View>
+
+          {/* Metric list */}
+          <ScrollView style={styles.modalList} showsVerticalScrollIndicator={false}>
+            {allDefinitions.map((def) => {
+              const isSelected = selectedKinds.includes(def.kind);
+              return (
+                <Pressable
+                  key={def.kind}
+                  onPress={() => onToggle(def.kind)}
+                  style={[
+                    styles.metricOptionRow,
+                    {
+                      backgroundColor: isDark ? '#162032' : '#ffffff',
+                      borderColor: isDark ? '#1e3050' : '#e2e8f0',
+                    },
+                  ]}>
+                  <View style={styles.metricOptionLeft}>
+                    <View
+                      style={[
+                        styles.metricOptionDot,
+                        { backgroundColor: def.accentColor },
+                      ]}
+                    />
+                    <MaterialIcons
+                      name={def.icon}
+                      size={18}
+                      color={def.accentColor}
+                    />
+                    <Text
+                      style={[
+                        styles.metricOptionLabel,
+                        { color: isDark ? '#e8edf3' : '#0f172a' },
+                      ]}>
+                      {t(def.labelKey as any)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.metricOptionToggle,
+                      {
+                        backgroundColor: isSelected
+                          ? def.accentColor
+                          : isDark
+                          ? '#1e3050'
+                          : '#e2e8f0',
+                      },
+                    ]}>
+                    <MaterialIcons
+                      name={isSelected ? 'check' : 'add'}
+                      size={16}
+                      color={isSelected ? '#fff' : isDark ? '#8fa8bf' : '#64748b'}
+                    />
+                  </View>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Done button */}
+          <Pressable
+            onPress={onDone}
+            style={({ pressed }) => [
+              styles.modalDoneBtn,
+              { backgroundColor: isDark ? '#1e88e5' : '#0f4c81' },
+              pressed && styles.cardPressed,
+            ]}>
+            <Text style={styles.modalDoneBtnText}>
+              {t('home.metricSelector.done')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   Main HomeScreen Component
+   ============================================================ */
 export default function HomeScreen() {
   const { language, t } = useAppPreferences();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
 
+  /* ---- Colour palette ---- */
   const ui = useMemo(
     () => ({
-      page: isDark ? '#0b1220' : '#eef3f9',
-      card: isDark ? '#0f1a2a' : '#ffffff',
-      textPrimary: isDark ? '#e5e7eb' : '#0f172a',
-      textSecondary: isDark ? '#a8bdd1' : '#475569',
-      border: isDark ? '#35506d' : '#d8e2ee',
-      hero: isDark ? '#133150' : '#0f4c81',
-      chipBg: isDark ? '#132235' : '#f8fafc',
-      chipBorder: isDark ? '#3e5876' : '#d1d5db',
-      accent: isDark ? '#2f74ad' : '#0f4c81',
-      accentSoft: isDark ? '#0b3150' : '#eff6ff',
-      inputBg: isDark ? '#132235' : '#ffffff',
-      inputIcon: isDark ? '#a8bdd1' : '#64748b',
-      noticeBg: isDark ? '#1d3a56' : '#e2e8f0',
-      metricHeart: isDark ? '#3e84ba' : '#3b7aa7',
-      metricPressure: isDark ? '#3f8f88' : '#2f7b76',
-      metricSpo2: isDark ? '#4a93a6' : '#3a8598',
-      metricTemp: isDark ? '#5d88cd' : '#4a78bb',
+      page: isDark ? '#080d14' : '#f0f4f9',
+      card: isDark ? '#0f1b2d' : '#ffffff',
+      cardElevated: isDark ? '#162032' : '#ffffff',
+
+      textPrimary: isDark ? '#e8edf3' : '#0f172a',
+      textSecondary: isDark ? '#8fa8bf' : '#475569',
+      textTertiary: isDark ? '#5a7a99' : '#94a3b8',
+
+      border: isDark ? '#1e3050' : '#e2e8f0',
+
+      heroBg1: isDark ? '#0d2040' : '#0f3460',
+      heroBg2: isDark ? '#0a1c38' : '#0a2647',
+      heroAccent: isDark ? '#1a6fa8' : '#0f4c81',
+
+      statusOk: '#22c55e',
+      statusWarning: '#f59e0b',
+      statusError: '#ef4444',
+
       pipelineBg: isDark ? '#154a75' : '#1f5e94',
       pipelineLine: isDark ? '#bfdbfe' : '#93c5fd',
-      statusOk: '#22c55e',
-      statusPending: '#f59e0b',
-      statusError: '#ef4444',
+
+      chipBg: isDark ? '#1a2d45' : '#f1f5f9',
+      chipBorder: isDark ? '#2a4060' : '#d1d5db',
+
+      accent: isDark ? '#1e88e5' : '#0f4c81',
+      accentText: '#ffffff',
+
+      accentSoft: isDark ? '#0d2a45' : '#eff6ff',
+
+      appBarBg: isDark ? '#0b1520' : '#ffffff',
+      appBarBorder: isDark ? '#162030' : '#e2e8f0',
+
+      syncHubBg: isDark ? '#0d1f30' : '#f0f8ff',
+      syncHubBorder: isDark ? '#1a3050' : '#cce4f7',
+
+      liveGreen: '#16a34a',
     }),
     [isDark]
   );
 
   const store = useMemo(() => getSharedPayloadStore(), []);
 
+  /* ---- User goals (persisted) ---- */
+  const [goals, setGoals] = useState({ steps: 10000, calories: 500 });
+  const [goalLoaded, setGoalLoaded] = useState(false);
+  const [goalModalVisible, setGoalModalVisible] = useState(false);
+
+  /* ---- Notification alerts (threshold-based, ephemeral) ---- */
+  type NotificationAlert = {
+    id: string;
+    type: 'warning' | 'success' | 'critical';
+    icon: string;
+    iconBg: string;
+    title: string;
+    message: string;
+    metricKind?: MetricKind;
+  };
+  const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
+
+  /* ---- User profile ---- */
   const [userName, setUserName] = useState<string | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
 
+  /* ---- BLE device state ---- */
   const [deviceLive, setDeviceLive] = useState(false);
-  const [deviceName, setDeviceName] = useState('No active device');
-  const [deviceIdShort, setDeviceIdShort] = useState('-');
+  const [deviceName, setDeviceName] = useState<string>('No active device');
+  const [deviceIdShort, setDeviceIdShort] = useState<string>('-');
   const [battery, setBattery] = useState<number | null>(null);
+  const [latestMetricType, setLatestMetricType] = useState<string | null>(null);
 
+  /* ---- Sync state ---- */
   const [unsynced, setUnsynced] = useState(0);
+  const [dbBytes, setDbBytes] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [syncState, setSyncState] = useState<SyncCloudState>('ok');
-  const [lastSyncLabelState, setLastSyncLabelState] = useState<'justNow' | 'fewSecAgo'>('justNow');
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+  const [networkType, setNetworkType] = useState<string>('unknown');
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
 
-  const [metrics, setMetrics] = useState<HomeMetricState>({
+  /* ---- Resolved metrics from data-fusion ---- */
+  const [metrics, setMetrics] = useState<Record<MetricKind, ResolvedMetric | null>>({
     heartRate: null,
-    heartSeries: [],
-    bloodPressureText: '---',
-    bloodPressureAt: null,
+    bloodPressure: null,
     spo2: null,
-    spo2At: null,
     temperature: null,
-    temperatureAt: null,
-    temperatureUnit: 'C',
-    bmi: 22.4,
-    bodyFat: 18,
-    vo2Max: 48.5,
+    steps: null,
+    calories: null,
+    hrv: null,
+    respiratoryRate: null,
+    bmi: null,
+    bodyFat: null,
+    vo2Max: null,
   });
 
+  /* ---- Activity stats (aggregated today) ---- */
+  const [activitySteps, setActivitySteps] = useState(0);
+  const [activityCalories, setActivityCalories] = useState(0);
+
+  /* ---- Customizable metric selection ---- */
+  const [selectedMetricKinds, setSelectedMetricKinds] = useState<MetricKind[]>([]);
+  const [selectorVisible, setSelectorVisible] = useState(false);
+  const [selectorLoaded, setSelectorLoaded] = useState(false);
+
+  /* ---- System health ---- */
+  const systemStatus = useMemo((): SystemHealthStatus => {
+    if (!isOnline) return 'offline';
+    if (!deviceLive && unsynced > 50) return 'degraded';
+    return 'ok';
+  }, [isOnline, deviceLive, unsynced]);
+
+  /* ================================================================
+     Load persisted metric selection from AsyncStorage
+     ================================================================ */
+  useEffect(() => {
+    if (selectorLoaded) return;
+    (async () => {
+      try {
+        const AsyncStorage = await import('@react-native-async-storage/async-storage');
+        const saved = await AsyncStorage.default.getItem(METRIC_SELECTION_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as MetricKind[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setSelectedMetricKinds(parsed);
+          } else {
+            setSelectedMetricKinds(
+              METRIC_DEFINITIONS.filter((d) => d.defaultVisible).map((d) => d.kind)
+            );
+          }
+        } else {
+          setSelectedMetricKinds(
+            METRIC_DEFINITIONS.filter((d) => d.defaultVisible).map((d) => d.kind)
+          );
+        }
+      } catch {
+        setSelectedMetricKinds(
+          METRIC_DEFINITIONS.filter((d) => d.defaultVisible).map((d) => d.kind)
+        );
+      }
+      setSelectorLoaded(true);
+    })();
+  }, [selectorLoaded]);
+
+  /* ================================================================
+     Load persisted daily goals from AsyncStorage
+     ================================================================ */
+  useEffect(() => {
+    if (goalLoaded) return;
+    (async () => {
+      try {
+        const AsyncStorage = await import('@react-native-async-storage/async-storage');
+        const saved = await AsyncStorage.default.getItem('@home_daily_goals');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed?.steps > 0 && parsed?.calories > 0) {
+            setGoals({ steps: parsed.steps, calories: parsed.calories });
+          }
+        }
+      } catch {
+        // Use defaults.
+      }
+      setGoalLoaded(true);
+    })();
+  }, [goalLoaded]);
+
+  const persistGoals = useCallback(async (newGoals: { steps: number; calories: number }) => {
+    try {
+      const AsyncStorage = await import('@react-native-async-storage/async-storage');
+      await AsyncStorage.default.setItem('@home_daily_goals', JSON.stringify(newGoals));
+    } catch {
+      // Non-critical.
+    }
+  }, []);
+
+  /* ================================================================
+     Persist metric selection to AsyncStorage
+     ================================================================ */
+  const persistMetricSelection = useCallback(async (kinds: MetricKind[]) => {
+    try {
+      const AsyncStorage = await import('@react-native-async-storage/async-storage');
+      await AsyncStorage.default.setItem(METRIC_SELECTION_KEY, JSON.stringify(kinds));
+    } catch {
+      // Non-critical; silently ignore storage errors.
+    }
+  }, []);
+
+  const handleToggleMetric = useCallback(
+    (kind: MetricKind) => {
+      setSelectedMetricKinds((prev) => {
+        const next = prev.includes(kind)
+          ? prev.filter((k) => k !== kind)
+          : [...prev, kind];
+        void persistMetricSelection(next);
+        return next;
+      });
+    },
+    [persistMetricSelection]
+  );
+
+  /* ================================================================
+     Data Fusion: fetch all metrics for today from SQLite
+     ================================================================ */
+  const resolveAllMetrics = useCallback(
+    async (
+      storeInstance: ReturnType<typeof getSharedPayloadStore>
+    ): Promise<Record<MetricKind, ResolvedMetric | null>> => {
+      const todayMs = todayStart();
+      const WINDOW_MS = 60_000;
+      const PRIORITY: Record<DataSource, number> = {
+        ble: 0,
+        healthkit: 1,
+        healthconnect: 2,
+        manual: 3,
+        unknown: 4,
+      };
+
+      async function fetchLatestForType(
+        metricType: string
+      ): Promise<ResolvedMetric | null> {
+        const records = await storeInstance.recentByMetric(
+          metricType as any,
+          30,
+          todayMs
+        );
+        if (records.length === 0) return null;
+
+        records.sort((a, b) => b.timestamp - a.timestamp);
+
+        // Bucket into 60-second windows.
+        const buckets = new Map<number, BoraclePayload[]>();
+        for (const rec of records) {
+          const bucket = Math.floor(rec.timestamp / WINDOW_MS);
+          const existing = buckets.get(bucket) ?? [];
+          existing.push(rec);
+          buckets.set(bucket, existing);
+        }
+
+        const sortedBuckets = [...buckets.keys()].sort((a, b) => b - a);
+        const newestBucket = sortedBuckets[0];
+        if (newestBucket == null) return null;
+        const bucketRecords = buckets.get(newestBucket)!;
+
+        bucketRecords.sort(
+          (a, b) =>
+            PRIORITY[detectSource(a.device_id)] -
+            PRIORITY[detectSource(b.device_id)]
+        );
+
+        const winner = bucketRecords[0];
+        const source = detectSource(winner.device_id);
+        const sourceLabel =
+          source === 'ble'
+            ? 'BLE'
+            : source === 'healthkit'
+            ? 'HealthKit'
+            : source === 'healthconnect'
+            ? 'Health Connect'
+            : source === 'manual'
+            ? 'Manual'
+            : 'Unknown';
+
+        const val = numberValue(winner);
+        const sec = winner.payload?.secondary_values as Record<string, unknown>;
+        const unit = winner.unit ?? '';
+
+        return {
+          value: val ?? null,
+          unit,
+          timestamp: winner.timestamp,
+          source,
+          sourceLabel,
+        };
+      }
+
+      // Fetch all metric types in parallel.
+      const [hr, bp, spo2, temp, steps, calories, hrv, respRate] =
+        await Promise.all([
+          fetchLatestForType('HEART_RATE'),
+          fetchLatestForType('BLOOD_PRESSURE'),
+          fetchLatestForType('SPO2'),
+          fetchLatestForType('TEMPERATURE'),
+          fetchLatestForType('STEPS'),
+          fetchLatestForType('ACTIVE_ENERGY_BURNED'),
+          fetchLatestForType('HEART_RATE_VARIABILITY_SDNN'),
+          fetchLatestForType('RESPIRATION_RATE'),
+        ]);
+
+      return {
+        heartRate: hr,
+        bloodPressure: bp,
+        spo2: spo2,
+        temperature: temp,
+        steps,
+        calories,
+        hrv,
+        respiratoryRate: respRate,
+        bmi: null,
+        bodyFat: null,
+        vo2Max: null,
+      };
+    },
+    []
+  );
+
+  /* ================================================================
+     Aggregate today's activity: sum of steps + calories
+     ================================================================ */
+  const resolveActivityStats = useCallback(
+    async (
+      storeInstance: ReturnType<typeof getSharedPayloadStore>
+    ): Promise<{ steps: number; calories: number }> => {
+      const todayMs = todayStart();
+      try {
+        // Sum all STEP_COUNT records for today.
+        const [stepRecs, calRecs] = await Promise.all([
+          storeInstance.recentByMetric('STEPS' as any, 500, todayMs),
+          storeInstance.recentByMetric('ACTIVE_ENERGY_BURNED' as any, 500, todayMs),
+        ]);
+
+        const totalSteps = stepRecs.reduce((sum, rec) => {
+          const v = numberValue(rec);
+          return sum + (v ?? 0);
+        }, 0);
+
+        const totalCal = calRecs.reduce((sum, rec) => {
+          const v = numberValue(rec);
+          return sum + (v ?? 0);
+        }, 0);
+
+        return {
+          steps: Math.round(totalSteps),
+          calories: Math.round(totalCal),
+        };
+      } catch {
+        return { steps: 0, calories: 0 };
+      }
+    },
+    []
+  );
+
+  /* ================================================================
+     Main refresh function
+     ================================================================ */
   const refreshHome = useCallback(async () => {
     await store.init();
 
     const [
       currentUser,
       latestPayload,
-      batteryPayload,
       unsyncedCount,
-      heartRecent,
-      bpLatest,
-      spo2Latest,
-      tempLatest,
-      heartToday,
+      dbSizeBytes,
+      latestSyncTimestamp,
     ] = await Promise.all([
       getCurrentUserProfile(),
       store.latestPayload(),
-      store.latestByMetric('BATTERY'),
       store.unsyncedCount(),
-      store.recentByMetric('HEART_RATE', 40, Date.now() - 2 * 60 * 1000),
-      store.latestByMetric('BLOOD_PRESSURE'),
-      store.latestByMetric('SPO2'),
-      store.latestByMetric('TEMPERATURE'),
-      store.recentByMetric('HEART_RATE', 400, todayStart()),
+      store.getDatabaseSizeBytes(),
+      store.latestPayloadTimestamp(),
     ]);
 
+    // User profile.
     if (currentUser) {
       setUserName(currentUser.fullName || null);
       setAvatarUri(currentUser.avatarUri ?? null);
     }
 
-    const live = !!latestPayload && Date.now() - latestPayload.timestamp < 15000;
+    // BLE device state.
+    const now = Date.now();
+    const live = !!latestPayload && now - latestPayload.timestamp < 15000;
     setDeviceLive(live);
     setDeviceName(latestPayload?.device_name ?? t('home.device.noActive'));
     setDeviceIdShort(toShortDeviceId(latestPayload?.device_id ?? ''));
-    setBattery(numberValue(batteryPayload));
+    setLatestMetricType(latestPayload?.metric_type ?? null);
 
+    // Sync state.
     setUnsynced(unsyncedCount);
-    if (!syncing) setSyncState(unsyncedCount === 0 ? 'ok' : 'pending');
+    setDbBytes(dbSizeBytes);
+    setLastSyncAt(latestSyncTimestamp);
+    if (!syncing) {
+      setSyncState(unsyncedCount === 0 ? 'ok' : 'pending');
+    }
 
-    const heartSeries = heartRecent
-      .map((it) => {
-        const value = numberValue(it);
-        return value == null ? null : { x: it.timestamp, y: value };
-      })
-      .filter((it): it is { x: number; y: number } => !!it)
-      .reverse();
+    // Data-fusion resolved metrics.
+    const resolved = await resolveAllMetrics(store);
+    setMetrics(resolved);
 
-    const heartNow = heartSeries.length > 0 ? heartSeries[heartSeries.length - 1].y : null;
-    const spo2Now = numberValue(spo2Latest);
-    const tempNow = numberValue(tempLatest);
+    // Today's activity aggregates.
+    const activity = await resolveActivityStats(store);
+    setActivitySteps(activity.steps);
+    setActivityCalories(activity.calories);
 
-    const valuesToday = heartToday
-      .map((it) => numberValue(it))
-      .filter((it): it is number => typeof it === 'number');
-    const avgToday = valuesToday.length > 0 ? valuesToday.reduce((a, b) => a + b, 0) / valuesToday.length : null;
-    const maxToday = valuesToday.length > 0 ? Math.max(...valuesToday) : null;
+    // ── Threshold-based health alert system ─────────────────────────────────
+    // Evaluates real metrics against safe thresholds and generates
+    // ephemeral alerts. Each alert is de-duplicated by id so the same
+    // condition does not spam the user repeatedly within a session.
+    const generatedAlerts: NotificationAlert[] = [];
+    const isVi = language === 'vi';
 
-    setMetrics((prev) => ({
-      ...prev,
-      heartRate: heartNow,
-      heartSeries,
-      bloodPressureText: bloodPressureString(bpLatest),
-      bloodPressureAt: bpLatest?.timestamp ?? null,
-      spo2: spo2Now,
-      spo2At: spo2Latest?.timestamp ?? null,
-      temperature: tempNow,
-      temperatureAt: tempLatest?.timestamp ?? null,
-      temperatureUnit: tempLatest?.unit ?? 'C',
-      bmi: avgToday ? Math.max(18, Math.min(32, avgToday / 3.4)) : prev.bmi,
-      bodyFat: avgToday ? Math.max(10, Math.min(29, avgToday / 4.2)) : prev.bodyFat,
-      vo2Max: maxToday ? Math.max(30, Math.min(62, maxToday / 1.6)) : prev.vo2Max,
-    }));
-  }, [store, syncing, t]);
+    const hr = resolved.heartRate?.value as number | null;
+    const spo2 = resolved.spo2?.value as number | null;
+    const temp = resolved.temperature?.value as number | null;
 
+    if (hr != null) {
+      if (hr > 120) {
+        generatedAlerts.push({
+          id: 'hr-high',
+          type: 'warning',
+          icon: 'favorite',
+          iconBg: '#ef4444',
+          title: isVi ? 'Nhịp tim cao' : 'High Heart Rate',
+          message: isVi
+            ? `Nhịp tim ${hr} BPM — cao hơn bình thường.`
+            : `Heart rate ${hr} BPM — above normal.`,
+          metricKind: 'heartRate',
+        });
+      } else if (hr > 0 && hr < 50) {
+        generatedAlerts.push({
+          id: 'hr-low',
+          type: 'critical',
+          icon: 'favorite-border',
+          iconBg: '#7c3aed',
+          title: isVi ? 'Nhịp tim thấp' : 'Low Heart Rate',
+          message: isVi
+            ? `Nhịp tim ${hr} BPM — có thể bradycardia.`
+            : `Heart rate ${hr} BPM — possible bradycardia.`,
+          metricKind: 'heartRate',
+        });
+      }
+    }
+
+    if (spo2 != null && spo2 < 92) {
+      generatedAlerts.push({
+        id: 'spo2-low',
+        type: 'critical',
+        icon: 'air',
+        iconBg: '#0369a1',
+        title: isVi ? 'SpO2 thấp' : 'Low SpO2',
+        message: isVi
+          ? `Mức oxy máu ${spo2}% — cần hít thở sâu.`
+          : `Oxygen level ${spo2}% — take deep breaths.`,
+        metricKind: 'spo2',
+      });
+    } else if (spo2 != null && spo2 < 95) {
+      generatedAlerts.push({
+        id: 'spo2-warning',
+        type: 'warning',
+        icon: 'air',
+        iconBg: '#0891b2',
+        title: isVi ? 'SpO2 hơi thấp' : 'SpO2 Slightly Low',
+        message: isVi
+          ? `Mức oxy máu ${spo2}% — theo dõi thêm.`
+          : `Oxygen level ${spo2}% — monitor closely.`,
+        metricKind: 'spo2',
+      });
+    }
+
+    if (temp != null && temp > 38.5) {
+      generatedAlerts.push({
+        id: 'temp-high',
+        type: 'warning',
+        icon: 'thermostat',
+        iconBg: '#d97706',
+        title: isVi ? 'Sốt cao' : 'High Temperature',
+        message: isVi
+          ? `Nhiệt độ ${temp.toFixed(1)}°C — có thể sốt.`
+          : `Temperature ${temp.toFixed(1)}°C — possible fever.`,
+        metricKind: 'temperature',
+      });
+    } else if (temp != null && temp < 35.5) {
+      generatedAlerts.push({
+        id: 'temp-low',
+        type: 'warning',
+        icon: 'thermostat',
+        iconBg: '#0891b2',
+        title: isVi ? 'Hạ thân nhiệt' : 'Low Temperature',
+        message: isVi
+          ? `Nhiệt độ ${temp.toFixed(1)}°C — có thể hạ thân nhiệt.`
+          : `Temperature ${temp.toFixed(1)}°C — possible hypothermia.`,
+        metricKind: 'temperature',
+      });
+    }
+
+    // Goal-completion alerts.
+    if (activity.steps >= goals.steps) {
+      generatedAlerts.push({
+        id: 'steps-goal',
+        type: 'success',
+        icon: 'directions-walk',
+        iconBg: '#16a34a',
+        title: isVi ? 'Mục tiêu bước chân!' : 'Steps Goal!',
+        message: isVi
+          ? `${formatCount(activity.steps, language)} bước — mục tiêu đạt!`
+          : `${formatCount(activity.steps, 'en')} steps — goal reached!`,
+      });
+    }
+    if (activity.calories >= goals.calories) {
+      generatedAlerts.push({
+        id: 'cal-goal',
+        type: 'success',
+        icon: 'local-fire-department',
+        iconBg: '#ea580c',
+        title: isVi ? 'Mục tiêu năng lượng!' : 'Calories Goal!',
+        message: isVi
+          ? `${formatCount(activity.calories, language)} kcal — mục tiêu đạt!`
+          : `${formatCount(activity.calories, 'en')} kcal — goal reached!`,
+      });
+    }
+
+    // Replace alerts with the new set (don't accumulate).
+    setAlerts(generatedAlerts);
+
+    // Network state.
+    try {
+      const state = await Network.getNetworkStateAsync();
+      const online = Boolean(
+        state.isConnected && state.isInternetReachable !== false
+      );
+      setIsOnline(online);
+      setNetworkType(String(state.type ?? 'unknown').toLowerCase());
+    } catch {
+      setIsOnline(true);
+      setNetworkType('unknown');
+    }
+  }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
+
+  /* ================================================================
+     Setup: mount + 2s polling
+     ================================================================ */
   useEffect(() => {
     let cancelled = false;
-
     const boot = async () => {
       await refreshHome();
       if (cancelled) return;
     };
-
     boot().catch(() => {});
 
-    const realtimeTimer = setInterval(() => {
+    const ticker = setInterval(() => {
       void refreshHome();
-    }, 500);
-
-    const labelTimer = setInterval(() => {
-      setLastSyncLabelState((prev) => (prev === 'justNow' ? 'fewSecAgo' : prev));
-    }, 15000);
+    }, 2000);
 
     return () => {
       cancelled = true;
-      clearInterval(realtimeTimer);
-      clearInterval(labelTimer);
+      clearInterval(ticker);
     };
   }, [refreshHome]);
 
+  /* ---- Force Sync ---- */
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
     setSyncState('pending');
-
     try {
       const manager = getSharedSyncManager();
       const ok = await manager.flushOnce();
       await refreshHome();
       setSyncState(ok ? 'ok' : 'error');
-      setLastSyncLabelState('justNow');
     } catch {
       setSyncState('error');
     } finally {
       setSyncing(false);
     }
-  }, [refreshHome, store, t]);
+  }, [refreshHome, t]);
 
+  /* ---- Pull-to-refresh ---- */
   const handlePullRefresh = useCallback(async () => {
     setIsPullRefreshing(true);
     try {
@@ -269,751 +1703,1661 @@ export default function HomeScreen() {
     }
   }, [refreshHome]);
 
-  const healthScore = useMemo(() => {
-    const hr = metrics.heartRate ?? 72;
-    const spo2Bonus = metrics.spo2 != null ? Math.max(0, Math.min(8, Math.round(metrics.spo2 - 92))) : 2;
-    return Math.max(60, Math.min(99, Math.round(70 + (90 - Math.abs(75 - hr)) / 5 + spo2Bonus)));
-  }, [metrics.heartRate, metrics.spo2]);
+  /* ---- Goal settings handlers ---- */
+  const handleSaveGoals = useCallback(
+    (newGoals: { steps: number; calories: number }) => {
+      setGoals(newGoals);
+      void persistGoals(newGoals);
+    },
+    [persistGoals]
+  );
 
-  const realtimeBars = useMemo(() => {
-    const points = metrics.heartSeries.slice(-20);
-    if (points.length === 0) return [];
-    const ys = points.map((it) => it.y);
-    const min = Math.min(...ys);
-    const max = Math.max(...ys);
-    const span = Math.max(1, max - min);
-    return points.map((it) => 8 + ((it.y - min) / span) * 30);
-  }, [metrics.heartSeries]);
+  /* ---- Notification handlers ---- */
+  const handleDismissAlert = useCallback((id: string) => {
+    setAlerts((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  const handleViewAlert = useCallback(
+    (id: string) => {
+      const alert = alerts.find((a) => a.id === id);
+      if (alert?.metricKind) {
+        router.push('/(tabs)/vital');
+      }
+      handleDismissAlert(id);
+    },
+    [alerts, handleDismissAlert]);
+
+  /* ================================================================
+     Derived UI values
+     ================================================================ */
+  const greetingKey = useMemo(() => getGreetingKey(), []);
+  const greetingText = useMemo(
+    () => (userName ? `${t(greetingKey)}, ${userName}` : t(greetingKey)),
+    [greetingKey, userName, t]
+  );
+
+  const lastSyncLabel = useMemo(() => {
+    if (!lastSyncAt) return t('home.metric.noData');
+    const sec = Math.floor((Date.now() - lastSyncAt) / 1000);
+    if (sec < 30) return t('home.metric.justNow');
+    if (sec < 60) return `${sec}s ${t('home.metric.ago')}`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ${t('home.metric.ago')}`;
+    return `${Math.floor(min / 60)}h ${t('home.metric.ago')}`;
+  }, [lastSyncAt, t]);
+
+  const networkStatusLabel = useMemo(() => {
+    if (!isOnline) return t('home.sync.networkOffline');
+    if (networkType !== 'unknown' && networkType !== 'none') {
+      return `${t('home.sync.networkOnline')} (${networkType})`;
+    }
+    return t('home.sync.networkUnknown');
+  }, [isOnline, networkType, t]);
 
   const capabilityTags = useMemo(() => {
-    const tags = [t('home.tag.medicalSensor')];
+    const tags: string[] = [];
     if (battery != null) tags.push(`${t('home.tag.battery')} ${Math.round(battery)}%`);
-    tags.push(deviceLive ? t('home.tag.liveStream') : t('home.tag.idle'));
+    if (deviceLive) tags.push(t('home.tag.liveStream'));
+    else if (latestMetricType) tags.push(t('home.tag.idle'));
     return tags;
-  }, [battery, deviceLive, t]);
+  }, [battery, deviceLive, latestMetricType, t]);
 
-  const lastSyncLabel = lastSyncLabelState === 'justNow' ? t('home.pipeline.justNow') : t('home.pipeline.fewSecAgo');
+  const liveBpm =
+    metrics.heartRate?.value != null
+      ? Math.round(metrics.heartRate.value as number)
+      : '--';
 
+  /** Smart suggestions based on resolved metrics. */
+  const suggestions = useMemo(() => {
+    const list: Array<{ icon: string; iconBg: string; text: string }> = [];
+    const isVi = language === 'vi';
+
+    const stepsGoal = 10000;
+    if (activitySteps > 0 && activitySteps < stepsGoal) {
+      list.push({
+        icon: 'directions-walk',
+        iconBg: '#22c55e',
+        text: isVi
+          ? `Nên đi thêm ${formatCount(stepsGoal - activitySteps, 'vi')} bước nữa để đạt mục tiêu!`
+          : `Walk ${formatCount(stepsGoal - activitySteps, 'en')} more steps to reach your goal!`,
+      });
+    }
+
+    if (metrics.spo2?.value != null && (metrics.spo2.value as number) < 95) {
+      list.push({
+        icon: 'water-drop',
+        iconBg: '#06b6d4',
+        text: isVi
+          ? 'SpO2 hơi thấp. Uống thêm nước và hít thở sâu.'
+          : 'SpO2 is slightly low. Stay hydrated and take deep breaths.',
+      });
+    }
+
+    if (metrics.heartRate?.value != null) {
+      const hr = metrics.heartRate.value as number;
+      if (hr > 100) {
+        list.push({
+          icon: 'self-improvement',
+          iconBg: '#ec4899',
+          text: isVi
+            ? 'Nhịp tim hơi cao. Hãy thư giãn vài phút.'
+            : 'Heart rate is slightly elevated. Take a moment to relax.',
+        });
+      }
+    }
+
+    return list;
+  }, [metrics, activitySteps, language]);
+
+  /* ================================================================
+     Render
+     ================================================================ */
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: ui.page }}
-      contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={isPullRefreshing} onRefresh={handlePullRefresh} />}>
-      <View style={styles.heroWrap}>
-        <View style={[styles.heroCard, { backgroundColor: ui.hero }]}> 
-          <View style={styles.heroTopRow}>
-            <View style={styles.dateRow}>
-              <MaterialIcons name="calendar-month" size={15} color="#dbeafe" />
-              <Text style={styles.dateText}>{displayDate(language)}</Text>
-            </View>
-            <View style={[styles.noticeBtn, { backgroundColor: ui.noticeBg }]}>
-              <MaterialIcons name="notifications-none" size={18} color={ui.accent} />
-            </View>
-          </View>
+    <Fragment>
+      {/* Floating notification alerts — always on top, above everything. */}
+      <NotificationBanner
+        alerts={alerts}
+        onDismiss={handleDismissAlert}
+        onView={handleViewAlert}
+        isDark={isDark}
+      />
 
-          <View style={styles.profileRow}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: ui.page }}
+        contentContainerStyle={styles.page}
+        refreshControl={
+          <RefreshControl
+            refreshing={isPullRefreshing}
+            onRefresh={handlePullRefresh}
+            tintColor={ui.accent}
+          />
+        }>
+        {/* ---- APP BAR ---- */}
+        <View
+          style={[
+            styles.appBar,
+            {
+              backgroundColor: ui.appBarBg,
+              borderBottomColor: ui.appBarBorder,
+            },
+          ]}>
+          <View style={styles.appBarLeft}>
+            <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
+              {greetingText}
+            </Text>
+            <SystemStatusDot
+              status={systemStatus}
+              t={t as (key: string) => string}
+            />
+          </View>
+          <View style={styles.appBarRight}>
+            <Pressable
+              onPress={() => {}}
+              style={({ pressed }) => [
+                styles.notificationBellBtn,
+                { backgroundColor: ui.chipBg },
+                pressed && styles.cardPressed,
+              ]}
+              accessibilityLabel="Notifications"
+              accessibilityRole="button">
+              <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
+              {alerts.length > 0 && (
+                <View style={styles.notificationBadge}>
+                  <Text style={styles.notificationBadgeText}>
+                    {alerts.length > 9 ? '9+' : alerts.length}
+                  </Text>
+                </View>
+              )}
+            </Pressable>
             {avatarUri ? (
-              <Image source={{ uri: avatarUri }} style={styles.avatar} contentFit="cover" />
+              <Image
+                source={{ uri: avatarUri }}
+                style={styles.appBarAvatar}
+                contentFit="cover"
+              />
             ) : (
-              <View style={[styles.avatarFallback, { backgroundColor: ui.noticeBg }]}>
-                <MaterialIcons name="person" size={38} color={ui.accent} />
+              <View
+                style={[
+                  styles.appBarAvatarFallback,
+                  { backgroundColor: ui.chipBg },
+                ]}>
+                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
               </View>
             )}
-            <View style={{ flex: 1 }}>
-              <Text style={styles.helloTitle}>{t('home.greeting')}, {userName || t('home.userFallback')}</Text>
-              <Text style={styles.helloSub}>{t('home.subtitle')}</Text>
-              <View style={styles.healthScoreHintRow}>
-                <MaterialIcons name="add-chart" size={14} color="#a5f3fc" />
-                <Text style={styles.healthScoreHint}>{healthScore}% - {t('home.healthScoreLabel')}</Text>
+          </View>
+        </View>
+
+        {/* ---- HERO: REAL-TIME MONITOR ---- */}
+        <View style={[styles.heroCard, { backgroundColor: ui.heroBg1 }]}>
+          <View style={styles.heroLabelRow}>
+            <MaterialIcons name="sensors" size={13} color="rgba(255,255,255,0.5)" />
+            <Text style={styles.heroLabel}>{t('home.zone.realtimeStatus')}</Text>
+            {deviceLive && (
+              <View style={styles.heroLiveBadge}>
+                <View style={styles.heroLiveDot} />
+                <Text style={styles.heroLiveText}>{t('home.live')}</Text>
+              </View>
+            )}
+          </View>
+
+          {deviceLive ? (
+            <View style={styles.heroLiveContent}>
+              {/* Pulse rings */}
+              {deviceLive && (
+                <>
+                  <PulseRing color="rgba(22,163,74,0.22)" />
+                  <PulseRing color="rgba(22,163,74,0.12)" />
+                </>
+              )}
+
+              {/* BPM circle */}
+              <View
+                style={[
+                  styles.heroBpmCircle,
+                  { borderColor: 'rgba(255,255,255,0.1)' },
+                ]}>
+                <MaterialIcons
+                  name="favorite"
+                  size={18}
+                  color={ui.liveGreen}
+                  style={{ marginBottom: 2 }}
+                />
+                <Text style={styles.heroBpmValue}>{liveBpm}</Text>
+                <Text style={styles.heroBpmUnit}>BPM</Text>
+              </View>
+
+              {/* Device info */}
+              <View style={styles.heroDeviceInfo}>
+                <View style={styles.heroDeviceInfoLeft}>
+                  <Text style={styles.heroDeviceName} numberOfLines={1}>
+                    {deviceName}
+                  </Text>
+                  <Text style={styles.heroDeviceId}>
+                    {t('home.device.macId')}: {deviceIdShort}
+                  </Text>
+                </View>
+                <View style={styles.heroCapabilityTags}>
+                  {capabilityTags.map((tag, idx) => (
+                    <View key={`${tag}-${idx}`} style={styles.heroTagChip}>
+                      <Text style={styles.heroTagText}>{tag}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            </View>
+          ) : (
+            <Pressable
+              onPress={() => router.push('/(tabs)/ble')}
+              style={({ pressed }) => [
+                styles.heroIdleContent,
+                pressed && styles.cardPressed,
+              ]}>
+              <View style={styles.heroIdleIconWrap}>
+                <MaterialIcons
+                  name="bluetooth-searching"
+                  size={32}
+                  color="rgba(255,255,255,0.45)"
+                />
+              </View>
+              <Text style={styles.heroIdleHint}>{t('home.noDevice.hint')}</Text>
+              <View style={styles.heroIdleAction}>
+                <MaterialIcons
+                  name="add-circle-outline"
+                  size={15}
+                  color="rgba(255,255,255,0.4)"
+                />
+                <Text style={styles.heroIdleActionText}>
+                  {t('home.noDevice.action')}
+                </Text>
+              </View>
+            </Pressable>
+          )}
+        </View>
+
+        {/* ---- MIDDLEMAN SYNC HUB ---- */}
+        <View
+          style={[
+            styles.syncHubCard,
+            {
+              backgroundColor: ui.syncHubBg,
+              borderColor: ui.syncHubBorder,
+            },
+          ]}>
+          <View style={styles.syncHubHeader}>
+            <View style={styles.syncHubTitleRow}>
+              <MaterialIcons name="hub" size={16} color={ui.accent} />
+              <Text style={[styles.syncHubTitle, { color: ui.textPrimary }]}>
+                {t('home.zone.middlemanHub')}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.syncHubStatsRow}>
+            <View style={[styles.syncHubStat, { borderRightColor: ui.border }]}>
+              <MaterialIcons name="inventory-2" size={18} color={ui.accent} />
+              <View style={styles.syncHubStatText}>
+                <Text style={[styles.syncHubStatValue, { color: ui.textPrimary }]}>
+                  {formatCount(unsynced, language)}
+                </Text>
+                <Text
+                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
+                  {t('home.sync.localQueue')}
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.syncHubStat, { borderRightColor: ui.border }]}>
+              <MaterialIcons name="sd-storage" size={18} color={ui.textSecondary} />
+              <View style={styles.syncHubStatText}>
+                <Text style={[styles.syncHubStatValue, { color: ui.textPrimary }]}>
+                  {formatBytes(dbBytes)}
+                </Text>
+                <Text
+                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
+                  Local DB
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.syncHubStat}>
+              <MaterialIcons
+                name={isOnline ? 'wifi' : 'wifi-off'}
+                size={18}
+                color={isOnline ? ui.statusOk : ui.statusError}
+              />
+              <View style={styles.syncHubStatText}>
+                <Text
+                  style={[
+                    styles.syncHubStatValue,
+                    { color: isOnline ? ui.statusOk : ui.statusError },
+                  ]}>
+                  {networkStatusLabel}
+                </Text>
+                <Text
+                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
+                  {t('home.sync.networkStatus')}
+                </Text>
               </View>
             </View>
           </View>
 
-          <Pressable style={[styles.searchBar, { backgroundColor: ui.inputBg }]} onPress={() => router.push('/(tabs)/vital')}>
-            <MaterialIcons name="search" size={18} color={ui.inputIcon} />
-            <Text style={[styles.searchText, { color: ui.inputIcon }]}>{t('home.searchPlaceholder')}</Text>
+          <View style={styles.syncHubFooter}>
+            <View style={styles.syncHubFooterLeft}>
+              <MaterialIcons
+                name="cloud-done"
+                size={14}
+                color={syncState === 'ok' ? ui.statusOk : ui.statusWarning}
+              />
+              <Text style={[styles.syncHubLastSync, { color: ui.textSecondary }]}>
+                {t('home.pipeline.lastSync')}: {lastSyncLabel}
+              </Text>
+            </View>
+            <Pressable
+              onPress={handleSyncNow}
+              disabled={syncing}
+              style={({ pressed }) => [
+                styles.syncHubButton,
+                { backgroundColor: ui.accent },
+                (pressed || syncing) && styles.cardPressed,
+              ]}>
+              <MaterialIcons
+                name={syncing ? 'sync' : 'cloud-upload'}
+                size={13}
+                color={ui.accentText}
+              />
+              <Text style={styles.syncHubButtonText}>
+                {syncing ? t('home.sync.syncing') : t('home.sync.forceSync')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* ---- TODAY'S SNAPSHOT: Metric Grid ---- */}
+        <View style={styles.snapshotHeader}>
+          <View>
+            <Text style={[styles.snapshotTitle, { color: ui.textPrimary }]}>
+              {t('home.zone.todaySnapshot')}
+            </Text>
+            <Text style={[styles.snapshotDate, { color: ui.textTertiary }]}>
+              {new Date().toLocaleDateString(
+                language === 'vi' ? 'vi-VN' : 'en-GB',
+                { weekday: 'long', day: '2-digit', month: 'long' }
+              )}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setSelectorVisible(true)}
+            style={({ pressed }) => [
+              styles.addMetricBtn,
+              { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+              pressed && styles.cardPressed,
+            ]}>
+            <MaterialIcons name="add" size={14} color={ui.accent} />
+            <Text style={[styles.addMetricBtnText, { color: ui.accent }]}>
+              {t('home.metricCard.moreMetrics')}
+            </Text>
           </Pressable>
         </View>
-      </View>
 
-      <View style={[styles.realtimeCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-        <Text style={[styles.zoneTitle, { color: ui.textPrimary }]}>{t('home.zone.realtimeStatus')}</Text>
+        {/* Metric grid: 2 columns */}
+        <View style={styles.metricsGrid}>
+          {selectedMetricKinds.map((kind) => {
+            const def = METRIC_DEFINITIONS.find((d) => d.kind === kind);
+            if (!def) return null;
 
-        {deviceLive ? (
-          <>
-            <View style={styles.realtimeHeadRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.realtimeName, { color: ui.textPrimary }]}>{deviceName}</Text>
-                <Text style={[styles.realtimeId, { color: ui.textSecondary }]}>{t('home.device.macId')}: {deviceIdShort}</Text>
+            const metric = metrics[kind];
+            const freshnessMinutes =
+              metric?.timestamp != null
+                ? Math.round((Date.now() - metric.timestamp) / 60_000)
+                : null;
+
+            // Resolve display value + unit.
+            let displayValue = '--';
+            let displayUnit = '';
+            if (metric?.value != null) {
+              if (kind === 'bloodPressure' && metric.source === 'unknown') {
+                // bloodPressure metric.value is the parsed text string
+                displayValue = String(metric.value);
+                displayUnit = 'mmHg';
+              } else if (kind === 'temperature') {
+                displayValue = (metric.value as number).toFixed(1);
+                displayUnit = metric.unit || '°C';
+              } else if (kind === 'spo2') {
+                displayValue = String(Math.round(metric.value as number));
+                displayUnit = '%';
+              } else if (kind === 'steps' || kind === 'calories') {
+                displayValue = formatCount(Math.round(metric.value as number), language);
+                displayUnit = kind === 'steps'
+                  ? t('home.metric.stepsUnit')
+                  : t('home.metric.caloriesUnit');
+              } else if (kind === 'hrv' || kind === 'respiratoryRate') {
+                displayValue = String(Math.round(metric.value as number));
+                displayUnit = kind === 'hrv' ? 'ms' : '/min';
+              } else if (typeof metric.value === 'number') {
+                displayValue = String(Math.round(metric.value));
+                displayUnit = metric.unit || 'BPM';
+              }
+            }
+
+            // Light mode: white card + colored left bar + colored text. Always crisp.
+            // Dark mode: elevated surface + colored left bar + white text.
+            const cardBg = isDark ? '#1a2d3e' : '#ffffff';
+            const accentColor = def.accentColor;
+            const iconColor = def.accentColor;
+
+            // Source label from data-fusion.
+            const sourceText = metric?.sourceLabel ?? '';
+
+            return (
+              <ModernMetricCard
+                key={kind}
+                title={t(def.labelKey as any)}
+                icon={def.icon}
+                iconColor={iconColor}
+                value={displayValue}
+                unit={displayUnit}
+                subtitle={sourceText}
+                freshnessMinutes={freshnessMinutes}
+                accentColor={accentColor}
+                cardBg={cardBg}
+                isDark={isDark}
+                onPress={() => router.push('/(tabs)/vital')}
+              />
+            );
+          })}
+
+          {/* "Add Metric" placeholder card */}
+          {selectedMetricKinds.length < METRIC_DEFINITIONS.length && (
+            <Pressable
+              onPress={() => setSelectorVisible(true)}
+              style={({ pressed }) => [
+                styles.addMetricCard,
+                {
+                  backgroundColor: isDark ? '#0f1b2d' : '#ffffff',
+                  borderColor: ui.border,
+                },
+                pressed && styles.cardPressed,
+              ]}>
+              <View
+                style={[
+                  styles.addMetricCardIconWrap,
+                  { backgroundColor: isDark ? '#1a3050' : '#f1f5f9' },
+                ]}>
+                <MaterialIcons name="add" size={22} color={ui.textTertiary} />
               </View>
-              <Text style={styles.liveBadge}>{deviceLive ? t('home.live') : t('home.idle')}</Text>
+              <Text style={[styles.addMetricCardLabel, { color: ui.textTertiary }]}>
+                {t('home.metricCard.addMetric')}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        {/* ---- GOAL SETTINGS ---- */}
+        <View
+          style={[
+            styles.goalSettingsCard,
+            { backgroundColor: ui.card, borderColor: ui.border },
+          ]}>
+          <View style={styles.goalSettingsHeader}>
+            <View style={styles.goalSettingsHeaderLeft}>
+              <MaterialIcons name="flag" size={16} color={ui.accent} />
+              <Text style={[styles.goalSettingsTitle, { color: ui.textPrimary }]}>
+                {t('home.goal.title')}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setGoalModalVisible(true)}
+              style={({ pressed }) => [
+                styles.goalSettingsEditBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}>
+              <MaterialIcons name="edit" size={12} color={ui.accent} />
+              <Text style={[styles.goalSettingsEditText, { color: ui.accent }]}>Edit</Text>
+            </Pressable>
+          </View>
+          <View style={styles.goalSettingsRow}>
+            <View style={styles.goalSettingsItem}>
+              <View style={[styles.goalSettingsIconWrap, { backgroundColor: '#dcfce7' }]}>
+                <MaterialIcons name="directions-walk" size={15} color="#22c55e" />
+              </View>
+              <View style={styles.goalSettingsItemContent}>
+                <Text style={[styles.goalSettingsItemValue, { color: ui.textPrimary }]}>
+                  {formatCount(goals.steps, language)}
+                </Text>
+                <Text style={[styles.goalSettingsItemLabel, { color: ui.textSecondary }]}>
+                  {t('home.goal.steps')}
+                </Text>
+              </View>
+            </View>
+            <View style={[styles.goalSettingsDivider, { backgroundColor: ui.border }]} />
+            <View style={styles.goalSettingsItem}>
+              <View style={[styles.goalSettingsIconWrap, { backgroundColor: '#ffedd5' }]}>
+                <MaterialIcons name="local-fire-department" size={15} color="#f97316" />
+              </View>
+              <View style={styles.goalSettingsItemContent}>
+                <Text style={[styles.goalSettingsItemValue, { color: ui.textPrimary }]}>
+                  {formatCount(goals.calories, language)}
+                </Text>
+                <Text style={[styles.goalSettingsItemLabel, { color: ui.textSecondary }]}>
+                  {t('home.goal.calories')}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        {/* ---- ACTIVITY ROW (Steps + Calories progress bars) ---- */}
+        {(activitySteps > 0 || activityCalories > 0) && (
+          <View
+            style={[
+              styles.activityCard,
+              { backgroundColor: ui.card, borderColor: ui.border },
+            ]}>
+            <View style={styles.activityCardHeader}>
+              <View style={styles.activityCardHeaderLeft}>
+                <MaterialIcons name="directions-run" size={16} color={ui.accent} />
+                <Text style={[styles.activityCardTitle, { color: ui.textPrimary }]}>
+                  {t('home.activity.title')}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setGoalModalVisible(true)}
+                style={({ pressed }) => [
+                  styles.setGoalBtn,
+                  { borderColor: ui.chipBorder },
+                  pressed && styles.cardPressed,
+                ]}>
+                <MaterialIcons name="edit" size={13} color={ui.accent} />
+                <Text style={[styles.setGoalBtnText, { color: ui.accent }]}>Set Goal</Text>
+              </Pressable>
             </View>
 
-            <View style={styles.tagsRow}>
-              {capabilityTags.map((tag) => (
-                <View key={tag} style={[styles.tagChip, { backgroundColor: ui.chipBg, borderColor: ui.chipBorder }]}>
-                  <Text style={[styles.tagText, { color: ui.textPrimary }]}>{tag}</Text>
-                </View>
+            {activitySteps > 0 && (
+              <ActivityBar
+                value={activitySteps}
+                max={goals.steps}
+                color="#22c55e"
+                label={t('home.activity.steps')}
+                unit={t('home.metric.stepsUnit')}
+                isDark={isDark}
+              />
+            )}
+
+            {activityCalories > 0 && (
+              <ActivityBar
+                value={activityCalories}
+                max={goals.calories}
+                color="#f97316"
+                label={t('home.activity.calories')}
+                unit={t('home.metric.caloriesUnit')}
+                isDark={isDark}
+              />
+            )}
+          </View>
+        )}
+
+        {/* ---- SMART SUGGESTIONS ---- */}
+        {suggestions.length > 0 && (
+          <View style={styles.suggestionsSection}>
+            <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>
+              {t('home.suggestion.title')}
+            </Text>
+            <View style={styles.suggestionsRow}>
+              {suggestions.slice(0, 2).map((s, i) => (
+                <SuggestionCard
+                  key={i}
+                  icon={s.icon}
+                  iconBg={s.iconBg}
+                  text={s.text}
+                  isDark={isDark}
+                />
               ))}
             </View>
-
-            <View style={styles.realtimeBpmRow}>
-              <Text style={[styles.realtimeBpm, { color: ui.textPrimary }]}>{metrics.heartRate != null ? Math.round(metrics.heartRate) : '--'}</Text>
-              <Text style={[styles.realtimeUnit, { color: ui.textSecondary }]}>BPM</Text>
-            </View>
-
-            <View style={styles.sparkRow}>
-              {realtimeBars.length > 0
-                ? realtimeBars.map((h, idx) => <View key={`rt-${idx}`} style={[styles.sparkBar, { height: h, backgroundColor: ui.accent }]} />)
-                : [12, 18, 14, 22, 15, 20, 13].map((h, idx) => <View key={`rt-fallback-${idx}`} style={[styles.sparkBar, { height: h, backgroundColor: ui.accent }]} />)}
-            </View>
-          </>
-        ) : (
-          <Pressable style={({ pressed }) => [styles.connectBtn, { backgroundColor: ui.accent }, pressed && styles.pressed]} onPress={() => router.push('/(tabs)/ble')}>
-            <MaterialIcons name="bluetooth-searching" size={18} color="#fff" />
-            <Text style={styles.connectBtnText}>{t('home.device.connectNew')}</Text>
-          </Pressable>
+          </View>
         )}
-      </View>
 
-      <View style={[styles.syncControlCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-        <Text style={[styles.zoneTitle, { color: ui.textPrimary }]}>{t('home.zone.dataControl')}</Text>
-        <Text style={[styles.syncPendingText, { color: ui.textSecondary }]}>{t('home.sync.unsyncedRecords')}: {formatCount(unsynced, language)}</Text>
-        <View style={styles.syncStatusRow}>
-          <MaterialIcons
-            name="cloud"
-            size={18}
-            color={syncState === 'ok' ? ui.statusOk : syncState === 'pending' ? ui.statusPending : ui.statusError}
-          />
-          <Text style={[styles.syncStatusText, { color: ui.textSecondary }]}>
-            {syncState === 'ok' ? t('home.sync.cloudSynced') : syncState === 'pending' ? t('home.sync.pending') : t('home.sync.error')}
+        {/* ---- QUICK ACTIONS ---- */}
+        <View
+          style={[
+            styles.quickActionsCard,
+            { backgroundColor: ui.card, borderColor: ui.border },
+          ]}>
+          <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>
+            {t('home.zone.quickActions')}
           </Text>
-        </View>
-        <Pressable style={({ pressed }) => [styles.syncNowButton, { backgroundColor: ui.accent }, pressed && styles.pressed, syncing && styles.disabled]} onPress={handleSyncNow}>
-          <MaterialIcons name="sync" size={16} color="#fff" />
-          <Text style={styles.syncNowText}>{syncing ? t('home.sync.syncing') : t('home.sync.now')}</Text>
-        </Pressable>
-      </View>
-
-      <Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{t('home.section.healthScore')}</Text>
-      <View style={[styles.overallCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-        <View style={[styles.scoreTile, { backgroundColor: ui.accent }] }>
-          <Text style={styles.scoreTileValue}>{healthScore}</Text>
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.overallTitle, { color: ui.textPrimary }]}>{t('home.overall.title')}</Text>
-          <Text style={[styles.overallSub, { color: ui.textSecondary }]}>{t('home.overall.subtitle')}</Text>
-          <View style={styles.badgeRow}>
-            <Text style={styles.goodBadge}>{t('home.overall.excellent')}</Text>
-            <Text style={styles.trendBadge}>{t('home.overall.trendingUp')}</Text>
-          </View>
-        </View>
-      </View>
-
-      <View style={styles.quickRow}>
-        <View style={[styles.quickCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-          <Text style={styles.quickValue}>{metrics.bmi.toFixed(1)}</Text>
-          <Text style={[styles.quickLabel, { color: ui.textSecondary }]}>BMI</Text>
-        </View>
-        <View style={[styles.quickCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-          <Text style={styles.quickValue}>{Math.round(metrics.bodyFat)}%</Text>
-          <Text style={[styles.quickLabel, { color: ui.textSecondary }]}>{t('home.quick.bodyFat')}</Text>
-        </View>
-        <View style={[styles.quickCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-          <Text style={styles.quickValue}>{metrics.vo2Max.toFixed(1)}</Text>
-          <Text style={[styles.quickLabel, { color: ui.textSecondary }]}>{t('home.quick.vo2max')}</Text>
-        </View>
-      </View>
-
-      <View style={styles.metricsHeadRow}>
-        <Text style={[styles.sectionTitle, { color: ui.textPrimary, marginBottom: 0 }]}>{t('home.section.smartMetrics')}</Text>
-        <Pressable onPress={() => router.push('/(tabs)/health')}>
-          <Text style={[styles.seeAll, { color: ui.accent }]}>{t('home.seeAll')}</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.metricsGrid}>
-        <View style={[styles.metricCard, { backgroundColor: ui.metricHeart }]}> 
-          <Text style={styles.metricCardTitle}>{t('home.metric.heartRate')}</Text>
-          <View style={styles.barsRow}>
-            {realtimeBars.length > 0
-              ? realtimeBars.slice(-8).map((h, idx) => <View key={`hr-${idx}`} style={[styles.bar, { height: h }]} />)
-              : [16, 20, 14, 25, 19, 23, 17, 21].map((h, idx) => <View key={`hr-fallback-${idx}`} style={[styles.bar, { height: h }]} />)}
-          </View>
-          <Text style={styles.metricMain}>{metrics.heartRate != null ? metrics.heartRate.toFixed(1) : '--'} <Text style={styles.metricUnit}>BPM</Text></Text>
-        </View>
-
-        <View style={[styles.metricCard, { backgroundColor: ui.metricPressure }]}> 
-          <Text style={styles.metricCardTitle}>{t('home.metric.bloodPressure')}</Text>
-          <View style={styles.bpInnerBox}>
-            <Text style={styles.bpStatus}>{t('home.metric.normal')}</Text>
-          </View>
-          <Text style={styles.metricMain}>{metrics.bloodPressureText}<Text style={styles.metricUnit}> mmHg</Text></Text>
-          <Text style={styles.metricTiny}>{toShortAgo(metrics.bloodPressureAt)} {t('home.metric.agoSuffix')}</Text>
-        </View>
-
-        <View style={[styles.metricCard, { backgroundColor: ui.metricSpo2 }]}> 
-          <Text style={styles.metricCardTitle}>{t('home.metric.spo2')}</Text>
-          <View style={styles.waveBand} />
-          <Text style={styles.metricMain}>{metrics.spo2 != null ? Math.round(metrics.spo2) : '--'}<Text style={styles.metricUnit}> %</Text></Text>
-          <Text style={styles.metricTiny}>{metrics.spo2 != null ? `${t('home.metric.updated')} ${toShortAgo(metrics.spo2At)}` : t('home.metric.noData')}</Text>
-        </View>
-
-        <View style={[styles.metricCard, { backgroundColor: ui.metricTemp }]}> 
-          <Text style={styles.metricCardTitle}>{t('home.metric.temperature')}</Text>
-          <View style={styles.waveBand} />
-          <Text style={styles.metricMain}>{metrics.temperature != null ? metrics.temperature.toFixed(1) : '--'}<Text style={styles.metricUnit}> {metrics.temperatureUnit}</Text></Text>
-          <Text style={styles.metricTiny}>{metrics.temperature != null ? `${t('home.metric.updated')} ${toShortAgo(metrics.temperatureAt)}` : t('home.metric.noData')}</Text>
-        </View>
-      </View>
-
-      <View style={[styles.quickActionsCard, { backgroundColor: ui.card, borderColor: ui.border }]}> 
-        <Text style={[styles.zoneTitle, { color: ui.textPrimary }]}>{t('home.zone.quickActions')}</Text>
-        <View style={styles.quickActionsRow}>
-          <Pressable style={({ pressed }) => [styles.quickActionBtn, { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft }, pressed && styles.pressed]} onPress={() => router.push('/(tabs)/vital')}>
-            <MaterialIcons name="edit-note" size={17} color={ui.accent} />
-            <Text style={[styles.quickActionText, { color: ui.accent }]}>{t('home.quick.addDeviceManual')}</Text>
-          </Pressable>
-          <Pressable style={({ pressed }) => [styles.quickActionBtn, { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft }, pressed && styles.pressed]} onPress={() => router.push('/(tabs)/health')}>
-            <MaterialIcons name="insights" size={17} color={ui.accent} />
-            <Text style={[styles.quickActionText, { color: ui.accent }]}>{t('home.quick.detailReport')}</Text>
-          </Pressable>
-          <Pressable style={({ pressed }) => [styles.quickActionBtn, { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft }, pressed && styles.pressed]} onPress={() => router.push('/profile-actions/connected-devices')}>
-            <MaterialIcons name="history" size={17} color={ui.accent} />
-            <Text style={[styles.quickActionText, { color: ui.accent }]}>{t('home.quick.connectionHistory')}</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      <View style={[styles.pipelineCard, { backgroundColor: ui.pipelineBg }]}>
-        <Text style={styles.pipelineTitle}>{t('home.pipeline.title')}</Text>
-        <Text style={styles.pipelineSub}>{t('home.pipeline.subtitle')}</Text>
-
-        <View style={styles.pipelineStepsRow}>
-          <View style={styles.stepWrap}>
-            <View style={styles.stepIcon}><MaterialIcons name="sensors" size={17} color="#fff" /></View>
-            <Text style={styles.stepLabel}>{t('home.pipeline.collect')}</Text>
-          </View>
-          <View style={[styles.stepLine, { backgroundColor: ui.pipelineLine }]} />
-          <View style={styles.stepWrap}>
-            <View style={styles.stepIcon}><MaterialIcons name="air" size={17} color="#fff" /></View>
-            <Text style={styles.stepLabel}>{t('home.pipeline.process')}</Text>
-          </View>
-          <View style={[styles.stepLine, { backgroundColor: ui.pipelineLine }]} />
-          <View style={styles.stepWrap}>
-            <View style={styles.stepIcon}><MaterialIcons name="storage" size={17} color="#fff" /></View>
-            <Text style={styles.stepLabel}>{t('home.pipeline.store')}</Text>
+          <View style={styles.quickActionsRow}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.quickActionBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}
+              onPress={() => router.push('/(tabs)/vital')}>
+              <MaterialIcons name="edit-note" size={17} color={ui.accent} />
+              <Text style={[styles.quickActionText, { color: ui.accent }]}>
+                {t('home.quick.addDeviceManual')}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [
+                styles.quickActionBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}
+              onPress={() => router.push('/(tabs)/health')}>
+              <MaterialIcons name="insights" size={17} color={ui.accent} />
+              <Text style={[styles.quickActionText, { color: ui.accent }]}>
+                {t('home.quick.detailReport')}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [
+                styles.quickActionBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}
+              onPress={() => router.push('/profile-actions/connected-devices')}>
+              <MaterialIcons name="history" size={17} color={ui.accent} />
+              <Text style={[styles.quickActionText, { color: ui.accent }]}>
+                {t('home.quick.connectionHistory')}
+              </Text>
+            </Pressable>
           </View>
         </View>
 
-        <View style={styles.syncFooterRow}>
-          <Text style={styles.syncFooterText}>{t('home.pipeline.lastSync')}: {lastSyncLabel}</Text>
-          <MaterialIcons
-            name="cloud"
-            size={18}
-            color={syncState === 'ok' ? ui.statusOk : syncState === 'pending' ? ui.statusPending : ui.statusError}
-          />
-          <Pressable onPress={handleSyncNow} disabled={syncing}>
-            <Text style={[styles.syncNowInline, syncing && { opacity: 0.65 }]}>{syncing ? t('home.sync.syncing') : `${t('home.pipeline.syncNowWithCount')} (${formatCount(unsynced, language)})`}</Text>
-          </Pressable>
+        {/* ---- BORACLE DATA PIPELINE ---- */}
+        <View style={[styles.pipelineCard, { backgroundColor: ui.pipelineBg }]}>
+          <View style={styles.pipelineTopRow}>
+            <View>
+              <Text style={styles.pipelineTitle}>{t('home.pipeline.title')}</Text>
+              <Text style={styles.pipelineSub}>{t('home.pipeline.subtitle')}</Text>
+            </View>
+            <View style={styles.pipelineSyncIndicator}>
+              <MaterialIcons
+                name={
+                  syncState === 'ok'
+                    ? 'check-circle'
+                    : syncState === 'pending'
+                    ? 'sync'
+                    : 'error'
+                }
+                size={20}
+                color={
+                  syncState === 'ok'
+                    ? '#4ade80'
+                    : syncState === 'pending'
+                    ? '#fde047'
+                    : '#f87171'
+                }
+              />
+              <Text style={styles.pipelineSyncIndicatorText}>
+                {syncState === 'ok'
+                  ? t('home.sync.cloudSynced')
+                  : syncState === 'pending'
+                  ? `${formatCount(unsynced, language)} pending`
+                  : t('home.sync.error')}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.pipelineStepsRow}>
+            {[
+              { icon: 'sensors' as const, label: t('home.pipeline.collect'), sub: 'BLE · HealthKit' },
+              { icon: 'memory' as const, label: t('home.pipeline.process'), sub: 'Dedupe · Normalize' },
+              { icon: 'cloud-upload' as const, label: t('home.pipeline.store'), sub: 'Backend API' },
+            ].map((step, idx) => (
+              <Fragment key={step.label}>
+                {idx > 0 && (
+                  <View
+                    style={[
+                      styles.pipelineStepLine,
+                      { backgroundColor: ui.pipelineLine },
+                    ]}
+                  />
+                )}
+                <View style={styles.pipelineStepWrap}>
+                  <View style={styles.pipelineStepIconWrap}>
+                    <MaterialIcons name={step.icon} size={17} color="rgba(255,255,255,0.9)" />
+                  </View>
+                  <Text style={styles.pipelineStepLabel}>{step.label}</Text>
+                  <Text style={styles.pipelineStepSub}>{step.sub}</Text>
+                </View>
+              </Fragment>
+            ))}
+          </View>
+
+          <View style={styles.pipelineFooter}>
+            <Text style={styles.pipelineLastSync}>
+              {t('home.pipeline.lastSync')}: {lastSyncLabel}
+            </Text>
+            <Pressable
+              onPress={handleSyncNow}
+              disabled={syncing}
+              style={({ pressed }) => [
+                styles.pipelineSyncButton,
+                pressed && styles.cardPressed,
+              ]}>
+              <MaterialIcons
+                name="sync"
+                size={14}
+                color="#ffffff"
+              />
+              <Text style={styles.pipelineSyncButtonText}>
+                {syncing
+                  ? t('home.sync.syncing')
+                  : `${t('home.pipeline.syncNowWithCount')} (${formatCount(unsynced, language)})`}
+              </Text>
+            </Pressable>
+          </View>
         </View>
-      </View>
-    </ScrollView>
+
+        <View style={{ height: 24 }} />
+      </ScrollView>
+
+      {/* ---- METRIC SELECTOR MODAL ---- */}
+      <MetricSelectorModal
+        visible={selectorVisible}
+        selectedKinds={selectedMetricKinds}
+        allDefinitions={METRIC_DEFINITIONS}
+        t={t as (key: string) => string}
+        isDark={isDark}
+        onToggle={handleToggleMetric}
+        onDone={() => setSelectorVisible(false)}
+      />
+
+      {/* ---- GOAL SETTINGS MODAL ---- */}
+      <GoalSettingsModal
+        visible={goalModalVisible}
+        currentGoals={goals}
+        onSave={handleSaveGoals}
+        onClose={() => setGoalModalVisible(false)}
+        t={t as (key: string) => string}
+        isDark={isDark}
+      />
+    </Fragment>
   );
 }
 
+/* ============================================================
+   Styles
+   ============================================================ */
+
 const styles = StyleSheet.create({
+  /* ---- Page & app bar ---- */
   page: {
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingTop: 8,
     paddingBottom: 24,
   },
-  heroWrap: {
-    borderRadius: 20,
-    marginBottom: 10,
+  appBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    marginBottom: 14,
   },
+  appBarLeft: { flex: 1, gap: 4 },
+  appBarRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  notificationBellBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  notificationBadge: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    backgroundColor: '#ef4444',
+    borderRadius: 999,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+    borderWidth: 1.5,
+    borderColor: '#fff',
+  },
+  notificationBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '700',
+    lineHeight: 12,
+  },
+  greetingText: {
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
+  statusDotWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusDotLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+  },
+  appBarAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#e2e8f0',
+  },
+  appBarAvatarFallback: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  /* ---- Goal Settings ---- */
+  goalSettingsCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+  },
+  goalSettingsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  goalSettingsHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  goalSettingsTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  goalSettingsEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  goalSettingsEditText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  goalSettingsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  goalSettingsItem: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+  },
+  goalSettingsIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  goalSettingsItemContent: {
+    gap: 1,
+  },
+  goalSettingsItemValue: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  goalSettingsItemLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  goalSettingsDivider: {
+    width: 1,
+    height: 36,
+    marginHorizontal: 10,
+  },
+
+  /* ---- Hero ---- */
   heroCard: {
     borderRadius: 20,
+    padding: 16,
+    marginBottom: 14,
+    overflow: 'hidden',
+  },
+  heroLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 14,
+  },
+  heroLabel: {
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
+  },
+  heroLiveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(22,163,74,0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  heroLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#16a34a',
+  },
+  heroLiveText: {
+    color: '#4ade80',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pulseRing: {
+    position: 'absolute',
+    width: 160,
+    height: 160,
+    borderRadius: 80,
+    top: '50%',
+    left: '50%',
+    marginTop: -80,
+    marginLeft: -80,
+  },
+  heroLiveContent: { alignItems: 'center' },
+  heroBpmCircle: {
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    borderWidth: 2,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    marginBottom: 16,
+    zIndex: 1,
+  },
+  heroBpmValue: {
+    color: '#ffffff',
+    fontSize: 36,
+    fontWeight: '700',
+    lineHeight: 40,
+    letterSpacing: -1,
+  },
+  heroBpmUnit: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  heroDeviceInfo: { width: '100%', gap: 6 },
+  heroDeviceInfoLeft: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  heroDeviceName: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+  },
+  heroDeviceId: {
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  heroCapabilityTags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  heroTagChip: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  heroTagText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  heroIdleContent: {
+    alignItems: 'center',
+    paddingVertical: 20,
+    gap: 8,
+  },
+  heroIdleIconWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  heroIdleHint: {
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  heroIdleAction: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  heroIdleActionText: {
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+
+  /* ---- Sync Hub ---- */
+  syncHubCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+  },
+  syncHubHeader: { marginBottom: 12 },
+  syncHubTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  syncHubTitle: { fontSize: 15, fontWeight: '700' },
+  syncHubStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    backgroundColor: 'rgba(0,0,0,0.06)',
+    borderRadius: 12,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  syncHubStat: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 8,
+    borderRightWidth: 1,
+    borderRightColor: 'rgba(0,0,0,0.08)',
+  },
+  syncHubStatText: { flex: 1 },
+  syncHubStatValue: { fontSize: 13, fontWeight: '700', lineHeight: 17 },
+  syncHubStatLabel: { fontSize: 10, fontWeight: '500', marginTop: 1 },
+  syncHubFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  syncHubFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
+  syncHubLastSync: { fontSize: 11, fontWeight: '600' },
+  syncHubButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  syncHubButtonText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+
+  /* ---- Snapshot header ---- */
+  snapshotHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    marginBottom: 10,
+    gap: 8,
+  },
+  snapshotTitle: { fontSize: 17, fontWeight: '700' },
+  snapshotDate: { fontSize: 12, fontWeight: '500' },
+  addMetricBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  addMetricBtnText: { fontSize: 12, fontWeight: '700' },
+
+  /* ---- Modern metric cards ---- */
+  metricsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 14,
+  },
+  /* ---- Ultra Premium Fitness Card ---- */
+  fitnessCard: {
+    width: '48.5%',
+    borderRadius: 20,
+    minHeight: 160,
+    overflow: 'hidden',
+    position: 'relative',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(0,0,0,0.06)',
+  },
+  fitnessCardGlow: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 6,
+  },
+  fitnessCardInner: {
+    flex: 1,
     padding: 14,
   },
-  heroTopRow: {
+  fitnessCardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 10,
   },
-  dateRow: {
+  fitnessCardHeaderLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
+    flex: 1,
   },
-  dateText: {
-    color: '#dbeafe',
+  fitnessCardIconWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fitnessCardTitle: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    flex: 1,
+  },
+  fitnessFreshnessDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 2,
+  },
+  fitnessCardBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  fitnessCardValueSide: {
+    flex: 1,
+    gap: 2,
+  },
+  fitnessCardValue: {
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -1.2,
+    lineHeight: 34,
+  },
+  fitnessCardUnit: {
     fontSize: 12,
     fontWeight: '600',
   },
-  noticeBtn: {
-    backgroundColor: '#e2e8f0',
+  fitnessCardEmpty: {
+    fontSize: 30,
+    fontWeight: '800',
+  },
+  fitnessSourceBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginTop: 2,
+  },
+  fitnessSourceText: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  fitnessRingWrap: {
+    width: 56,
+    height: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  fitnessRingTrack: {
+    position: 'absolute',
+  },
+  fitnessRingCenter: {
+    position: 'absolute',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fitnessRingPct: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  arcRoot: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  arcSeg: {
+    position: 'absolute',
+  },
+
+  /* ---- Add metric placeholder card ---- */
+  addMetricCard: {
+    width: '48.5%',
+    borderRadius: 16,
+    padding: 12,
+    minHeight: 130,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  addMetricCardIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addMetricCardLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+
+  /* ---- Activity bars ---- */
+  activityCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+    gap: 12,
+  },
+  activityCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 4,
+  },
+  activityCardTitle: { fontSize: 15, fontWeight: '700' },
+  activityBarWrap: { gap: 5 },
+  activityBarHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  activityBarLabel: { fontSize: 12, fontWeight: '600' },
+  activityBarValue: { fontSize: 13, fontWeight: '700' },
+  activityBarUnit: { fontSize: 11, fontWeight: '500', color: '#94a3b8' },
+  activityBarTrack: {
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  activityBarFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  activityBarMax: { fontSize: 11, fontWeight: '500' },
+
+  /* ---- Suggestions ---- */
+  suggestionsSection: { marginBottom: 14, gap: 8 },
+  sectionTitle: { fontSize: 15, fontWeight: '700', marginBottom: 8 },
+  suggestionsRow: { flexDirection: 'row', gap: 8 },
+  suggestionCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+  },
+  suggestionIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  suggestionText: { fontSize: 11, fontWeight: '500', lineHeight: 15, flex: 1 },
+
+  /* ---- Quick Actions ---- */
+  quickActionsCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+  },
+  quickActionsRow: { gap: 8 },
+  quickActionBtn: {
+    minHeight: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  quickActionText: { fontSize: 12, fontWeight: '700' },
+
+  /* ---- Pipeline ---- */
+  pipelineCard: { borderRadius: 20, padding: 16 },
+  pipelineTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 16,
+    gap: 10,
+  },
+  pipelineTitle: {
+    color: '#ffffff',
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  pipelineSub: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  pipelineSyncIndicator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    alignSelf: 'flex-start',
+  },
+  pipelineSyncIndicatorText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
+  pipelineStepsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  pipelineStepWrap: { alignItems: 'center', width: 88 },
+  pipelineStepIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  pipelineStepLabel: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  pipelineStepSub: {
+    color: 'rgba(255,255,255,0.35)',
+    fontSize: 10,
+    fontWeight: '500',
+    marginTop: 2,
+    textAlign: 'center',
+  },
+  pipelineStepLine: {
+    flex: 1,
+    height: 1.5,
+    marginHorizontal: 4,
+    borderRadius: 1,
+  },
+  pipelineFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  pipelineLastSync: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
+  },
+  pipelineSyncButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  pipelineSyncButtonText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+
+  /* ---- Metric Selector Modal ---- */
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 34,
+    maxHeight: '80%',
+  },
+  modalHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#94a3b8',
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  modalHeader: { marginBottom: 16, gap: 4 },
+  modalTitle: { fontSize: 18, fontWeight: '700' },
+  modalSubtitle: { fontSize: 13, fontWeight: '500' },
+  modalList: { maxHeight: 400 },
+  metricOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 8,
+  },
+  metricOptionLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  metricOptionDot: { width: 8, height: 8, borderRadius: 4 },
+  metricOptionLabel: { fontSize: 14, fontWeight: '600' },
+  metricOptionToggle: {
     width: 30,
     height: 30,
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  profileRow: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  avatar: {
-    width: 74,
-    height: 74,
-    borderRadius: 18,
-    backgroundColor: '#e2e8f0',
-  },
-  avatarFallback: {
-    width: 74,
-    height: 74,
-    borderRadius: 18,
-    backgroundColor: '#dbeafe',
+  modalDoneBtn: {
+    marginTop: 16,
+    minHeight: 48,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  helloTitle: {
+  modalDoneBtnText: {
     color: '#ffffff',
-    fontSize: 20,
+    fontSize: 15,
     fontWeight: '700',
-    letterSpacing: -0.2,
   },
-  helloSub: {
-    color: '#cbd5e1',
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 2,
-    fontWeight: '600',
+
+  /* ---- Goal Settings Modal ---- */
+  goalRow: {
+    marginBottom: 20,
+    gap: 8,
   },
-  healthScoreHintRow: {
-    marginTop: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  healthScoreHint: {
-    color: '#a5f3fc',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  searchBar: {
-    minHeight: 42,
-    borderRadius: 11,
-    backgroundColor: '#ffffff',
-    paddingHorizontal: 12,
+  goalLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  searchText: {
-    color: '#64748b',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  realtimeCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 12,
-    marginBottom: 10,
-  },
-  zoneTitle: {
-    fontSize: 16,
-    fontWeight: '700',
     marginBottom: 8,
   },
-  realtimeHeadRow: {
+  goalLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  goalInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
   },
-  realtimeName: {
+  goalInput: {
+    flex: 1,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  goalInputSuffix: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  goalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 8,
+  },
+  goalCancelBtn: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  goalCancelBtnText: {
     fontSize: 14,
     fontWeight: '700',
   },
-  realtimeId: {
-    marginTop: 2,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  liveBadge: {
-    backgroundColor: '#16a34a',
-    color: '#fff',
-    fontSize: 11,
-    fontWeight: '800',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  tagsRow: {
-    marginTop: 8,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  tagChip: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-  },
-  tagText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  realtimeBpmRow: {
-    marginTop: 6,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-  },
-  realtimeBpm: {
-    fontSize: 30,
-    fontWeight: '700',
-    lineHeight: 34,
-  },
-  realtimeUnit: {
-    fontSize: 12,
-    marginBottom: 6,
-    fontWeight: '600',
-  },
-  sparkRow: {
-    marginTop: 6,
-    minHeight: 38,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 4,
-  },
-  sparkBar: {
-    width: 6,
-    borderRadius: 3,
-    backgroundColor: '#0f4c81',
-  },
-  connectBtn: {
-    marginTop: 8,
-    minHeight: 42,
-    borderRadius: 10,
-    backgroundColor: '#0f4c81',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  connectBtnText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  syncControlCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 12,
-    marginBottom: 10,
-  },
-  syncPendingText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  syncStatusRow: {
-    marginTop: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  syncStatusText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  syncNowButton: {
-    marginTop: 10,
-    minHeight: 40,
-    borderRadius: 10,
-    backgroundColor: '#0f4c81',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  syncNowText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 10,
-  },
-  overallCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 10,
-  },
-  scoreTile: {
-    width: 78,
-    height: 78,
-    borderRadius: 14,
-    backgroundColor: '#7e22ce',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scoreTileValue: {
-    color: '#fff',
-    fontSize: 28,
-    fontWeight: '700',
-  },
-  overallTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  overallSub: {
-    marginTop: 2,
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '600',
-  },
-  badgeRow: {
-    marginTop: 6,
-    flexDirection: 'row',
-    gap: 6,
-  },
-  goodBadge: {
-    backgroundColor: '#86efac',
-    color: '#052e16',
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 9,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  trendBadge: {
-    backgroundColor: '#dbeafe',
-    color: '#1e3a8a',
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 9,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  quickRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  quickCard: {
+  goalSaveBtn: {
     flex: 1,
-    minHeight: 92,
+    minHeight: 48,
     borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-  },
-  quickValue: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  quickLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  metricsHeadRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-end',
-    marginBottom: 8,
-  },
-  seeAll: {
-    color: '#0f4c81',
-    fontWeight: '700',
-    fontSize: 13,
-    marginBottom: 8,
-  },
-  metricsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 12,
-  },
-  metricCard: {
-    width: '48.5%',
-    minHeight: 165,
-    borderRadius: 12,
-    padding: 10,
-  },
-  metricCardTitle: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  metricMain: {
-    color: '#ffffff',
-    fontSize: 26,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  metricUnit: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  metricTiny: {
-    color: '#e2e8f0',
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  barsRow: {
-    marginTop: 14,
-    minHeight: 52,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 5,
-  },
-  bar: {
-    width: 10,
-    borderRadius: 3,
-    backgroundColor: '#ffffff',
-  },
-  bpInnerBox: {
-    marginTop: 10,
-    borderWidth: 4,
-    borderColor: '#ffffff',
-    borderRadius: 9,
-    minHeight: 58,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bpStatus: {
+  goalSaveBtnText: {
     color: '#ffffff',
-    fontSize: 18,
+    fontSize: 14,
     fontWeight: '700',
-    letterSpacing: 0.3,
   },
-  waveBand: {
-    marginTop: 20,
-    height: 44,
-    borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.22)',
+
+  /* ---- Notification Banner ---- */
+  notificationContainer: {
+    position: 'absolute',
+    top: 60,
+    left: 16,
+    right: 16,
+    zIndex: 999,
+    gap: 8,
   },
-  quickActionsCard: {
-    borderRadius: 14,
+  notificationCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 12,
     borderWidth: 1,
+    borderLeftWidth: 4,
     padding: 12,
-    marginBottom: 12,
+    gap: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    elevation: 6,
   },
-  quickActionsRow: {
-    gap: 8,
-  },
-  quickActionBtn: {
-    minHeight: 42,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#d1d5db',
-    backgroundColor: '#f8fafc',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-  },
-  quickActionText: {
-    color: '#0f4c81',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  pipelineCard: {
+  notificationIconWrap: {
+    width: 32,
+    height: 32,
     borderRadius: 16,
-    padding: 12,
-  },
-  pipelineTitle: {
-    color: '#ffffff',
-    fontSize: 24,
-    fontWeight: '700',
-  },
-  pipelineSub: {
-    marginTop: 2,
-    color: '#dbeafe',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  pipelineStepsRow: {
-    marginTop: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  stepWrap: {
-    alignItems: 'center',
-    width: 95,
-  },
-  stepIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.25)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 5,
+    flexShrink: 0,
   },
-  stepLabel: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  stepLine: {
+  notificationContent: {
     flex: 1,
-    height: 1,
-    marginHorizontal: 4,
+    gap: 2,
   },
-  syncFooterRow: {
-    marginTop: 14,
-    minHeight: 34,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  syncFooterText: {
-    color: '#ffffff',
+  notificationTitle: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  notificationMessage: {
+    fontSize: 11,
+    fontWeight: '500',
+    lineHeight: 15,
+  },
+  notificationActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  notificationViewBtn: {
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  notificationViewBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  notificationDismissBtn: {
+    padding: 4,
+  },
+
+  /* ---- Activity card header ---- */
+  activityCardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     flex: 1,
   },
-  syncNowInline: {
-    color: '#f8fafc',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  pressed: {
-    opacity: 0.87,
-  },
-  disabled: {
-    opacity: 0.7,
-  },
-  logoutContainer: {
-    marginTop: 12,
-    marginBottom: 24,
-  },
-  logoutButton: {
-    backgroundColor: '#D32F2F',
-    paddingVertical: 12,
-    borderRadius: 10,
+  setGoalBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
   },
-  logoutButtonText: {
-    color: '#FFFFFF',
+  setGoalBtnText: {
+    fontSize: 11,
     fontWeight: '700',
   },
+  cardPressed: { opacity: 0.82 },
 });
