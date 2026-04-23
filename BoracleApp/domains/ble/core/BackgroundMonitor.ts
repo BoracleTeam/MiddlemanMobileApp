@@ -11,30 +11,34 @@
  * - Stops retrying after MAX_ATTEMPTS or until device is discovered
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, type AppStateStatus } from "react-native";
 
-import { devicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
+import { devicePersistenceService } from "@/domains/device-dashboard/services/DevicePersistenceService";
 
 const BASE_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_ATTEMPTS = 8;
 
 export type BackgroundMonitorStatus =
-  | 'idle'
-  | 'watching'
-  | 'reconnecting'
-  | 'paused';
+  | "idle"
+  | "watching"
+  | "reconnecting"
+  | "paused";
 
 type BackgroundMonitorArgs = {
   /** IDs of currently connected devices (from useBleEdgeStream) */
   connectedDeviceIds: string[];
   /** Current scan list from useBleEdgeStream */
-  scanList: Array<{ id: string; name?: string | null; localName?: string | null }>;
+  scanList: {[]
+    id: string;
+    name?: string | null;
+    localName?: string | null;
+  }>;
   /** Whether BLE is actively scanning */
   isScanning: boolean;
   /** Connect by device ID – from useBleEdgeStream */
-  connectById: (deviceId: string) => void;
+  connectById: (deviceId: string) => void | Promise<unknown>;
   /** Start scanning – from useBleEdgeStream */
   startScan: () => void;
   /** Whether auto-reconnect is enabled (from user preference) */
@@ -58,13 +62,17 @@ export function useBackgroundMonitor({
   enabled,
 }: BackgroundMonitorArgs): BackgroundMonitorResult {
   const [knownDeviceIds, setKnownDeviceIds] = useState<string[]>([]);
-  const [status, setStatus] = useState<BackgroundMonitorStatus>('idle');
-  const [lastReconnectAttemptAt, setLastReconnectAttemptAt] = useState<number | null>(null);
+  const [status, setStatus] = useState<BackgroundMonitorStatus>("idle");
+  const [lastReconnectAttemptAt, setLastReconnectAttemptAt] = useState<
+    number | null
+  >(null);
   const [reconnectAttempts, setReconnectAttempts] = useState(0);
 
   const attemptsRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  // Track whether we're returning from background so we can fast-path the scan
+  const returningFromBackgroundRef = useRef(false);
 
   // Load known devices from local cache on mount
   useEffect(() => {
@@ -74,7 +82,7 @@ export function useBackgroundMonitor({
       if (!cancelled) {
         setKnownDeviceIds(ids);
         if (ids.length > 0) {
-          setStatus('watching');
+          setStatus("watching");
         }
       }
     })();
@@ -85,15 +93,24 @@ export function useBackgroundMonitor({
 
   // Track foreground/background app state
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const prevState = appStateRef.current;
       appStateRef.current = nextState;
-      if (nextState === 'active') {
-        // App came back to foreground – resume watching
-        if (knownDeviceIds.length > 0 && enabled) {
-          setStatus('watching');
+      if (nextState === "active") {
+        // Returning from background: reset attempt counter so we get a fresh reconnect window
+        if (prevState === "background" || prevState === "inactive") {
+          attemptsRef.current = 0;
+          setReconnectAttempts(0);
+          returningFromBackgroundRef.current = true;
         }
-      } else if (nextState === 'background') {
-        setStatus('paused');
+        if (knownDeviceIds.length > 0 && enabled) {
+          setStatus("watching");
+        }
+      } else if (nextState === "background") {
+        // Keep status as 'watching' — the native Android Foreground Service manages
+        // the actual BLE connection while JS is suspended. We only pause JS-side
+        // retry timers since the JS thread isn't running anyway.
+        setStatus("watching");
       }
     });
     return () => subscription.remove();
@@ -115,12 +132,12 @@ export function useBackgroundMonitor({
 
   // Core: watch scanList for known devices that are not connected
   useEffect(() => {
-    if (!enabled || status === 'paused') return;
+    if (!enabled || status === "paused") return;
     if (knownDeviceIds.length === 0) return;
-
     // Find known devices visible in scan but not connected
     const reconnectCandidates = scanList.filter(
-      (d) => knownDeviceIds.includes(d.id) && !connectedDeviceIds.includes(d.id)
+      (d) =>
+        knownDeviceIds.includes(d.id) && !connectedDeviceIds.includes(d.id),
     );
 
     if (reconnectCandidates.length === 0) return;
@@ -136,8 +153,12 @@ export function useBackgroundMonitor({
       attemptsRef.current += 1;
       setReconnectAttempts(attemptsRef.current);
       setLastReconnectAttemptAt(Date.now());
-      setStatus('reconnecting');
-      connectById(target.id);
+      setStatus("reconnecting");
+      // connectById is async; swallow BLE errors here — BackgroundMonitor will
+      // retry on the next scan cycle via the exponential-backoff timer.
+      void (connectById(target.id) as unknown as Promise<unknown>).catch(() => {
+        setStatus("watching");
+      });
     }, delay);
   }, [
     clearRetryTimer,
@@ -152,12 +173,14 @@ export function useBackgroundMonitor({
 
   // When a device connects successfully, reset attempt counter and update persistence
   useEffect(() => {
-    const justConnected = connectedDeviceIds.filter((id) => knownDeviceIds.includes(id));
+    const justConnected = connectedDeviceIds.filter((id) =>
+      knownDeviceIds.includes(id),
+    );
     if (justConnected.length === 0) return;
 
     attemptsRef.current = 0;
     setReconnectAttempts(0);
-    setStatus('watching');
+    setStatus("watching");
     clearRetryTimer();
 
     // Update lastConnectedAt in local cache for reconnected devices
@@ -169,17 +192,23 @@ export function useBackgroundMonitor({
   // When not scanning and we have known devices but none connected → start scan
   useEffect(() => {
     if (!enabled) return;
-    if (appStateRef.current !== 'active') return;
+    if (appStateRef.current !== "active") return;
     if (knownDeviceIds.length === 0) return;
 
-    const allKnownConnected = knownDeviceIds.every((id) => connectedDeviceIds.includes(id));
+    const allKnownConnected = knownDeviceIds.every((id) =>
+      connectedDeviceIds.includes(id),
+    );
     if (allKnownConnected) return;
     if (isScanning) return;
 
-    // Debounce scan start: only trigger after 3s of not scanning
+    // When returning from background, fast-path the scan start (500ms).
+    // In steady-state foreground, use a 3s debounce to avoid scan storms.
+    const delay = returningFromBackgroundRef.current ? 500 : 3_000;
+    returningFromBackgroundRef.current = false;
+
     const timer = setTimeout(() => {
       startScan();
-    }, 3_000);
+    }, delay);
 
     return () => clearTimeout(timer);
   }, [connectedDeviceIds, enabled, isScanning, knownDeviceIds, startScan]);
@@ -198,7 +227,7 @@ export function useBackgroundMonitor({
     const ids = await devicePersistenceService.getKnownBleDeviceIds();
     setKnownDeviceIds(ids);
     if (ids.length > 0) {
-      setStatus('watching');
+      setStatus("watching");
     }
   }, []);
 
