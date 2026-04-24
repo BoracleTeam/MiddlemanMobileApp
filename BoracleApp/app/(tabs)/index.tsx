@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Modal,
@@ -261,7 +262,7 @@ function metricKindToType(kind: MetricKind): string {
     bloodPressure: 'BLOOD_PRESSURE',
     spo2: 'SPO2',
     temperature: 'TEMPERATURE',
-    steps: 'STEPS',
+    steps: 'STEP_COUNT',
     calories: 'ACTIVE_ENERGY_BURNED',
     hrv: 'HEART_RATE_VARIABILITY_SDNN',
     respiratoryRate: 'RESPIRATION_RATE',
@@ -1207,17 +1208,34 @@ export default function HomeScreen() {
       }
 
       // Fetch all metric types in parallel.
-      const [hr, bp, spo2, temp, steps, calories, hrv, respRate] =
+      const [hr, bpSys, bpDia, spo2, temp, steps, calories, hrv, respRate] =
         await Promise.all([
           fetchLatestForType('HEART_RATE'),
-          fetchLatestForType('BLOOD_PRESSURE'),
+          fetchLatestForType('BLOOD_PRESSURE_SYSTOLIC'),
+          fetchLatestForType('BLOOD_PRESSURE_DIASTOLIC'),
           fetchLatestForType('SPO2'),
           fetchLatestForType('TEMPERATURE'),
-          fetchLatestForType('STEPS'),
+          fetchLatestForType('STEP_COUNT'),
           fetchLatestForType('ACTIVE_ENERGY_BURNED'),
           fetchLatestForType('HEART_RATE_VARIABILITY_SDNN'),
           fetchLatestForType('RESPIRATION_RATE'),
         ]);
+
+      // bloodPressure needs both systolic + diastolic
+      let bp: ResolvedMetric | null = null;
+      if (bpSys?.value != null && bpDia?.value != null) {
+        bp = {
+          value: `${Math.round(bpSys.value as number)}/${Math.round(bpDia.value as number)}` as unknown as number,
+          unit: 'mmHg',
+          timestamp: Math.max(bpSys.timestamp ?? 0, bpDia.timestamp ?? 0),
+          source: bpSys.source,
+          sourceLabel: bpSys.sourceLabel,
+        };
+      } else if (bpSys) {
+        bp = bpSys;
+      } else if (bpDia) {
+        bp = bpDia;
+      }
 
       return {
         heartRate: hr,
@@ -1247,7 +1265,7 @@ export default function HomeScreen() {
       try {
         // Sum all STEP_COUNT records for today.
         const [stepRecs, calRecs] = await Promise.all([
-          storeInstance.recentByMetric('STEPS' as any, 500, todayMs),
+          storeInstance.recentByMetric('STEP_COUNT' as any, 500, todayMs),
           storeInstance.recentByMetric('ACTIVE_ENERGY_BURNED' as any, 500, todayMs),
         ]);
 
@@ -1592,6 +1610,28 @@ export default function HomeScreen() {
 
   const hasActiveDevices = heroDeviceCards.length > 0;
 
+  const { width: screenWidth } = useWindowDimensions();
+  const CARD_GAP = 10;
+  const CARD_PADDING = 12;
+  const CONTAINER_PADDING = 24;
+  const usableWidth = screenWidth - CONTAINER_PADDING * 2;
+  const { cardWidth, shouldScroll } = useMemo(() => {
+    const count = heroDeviceCards.length;
+    if (count === 0) return { cardWidth: 0, shouldScroll: false };
+    if (count === 1) {
+      return { cardWidth: usableWidth, shouldScroll: false };
+    }
+    if (count === 2) {
+      return {
+        cardWidth: (usableWidth - CARD_GAP) / 2,
+        shouldScroll: false,
+      };
+    }
+    // 3+ devices: scroll horizontally with fixed card width
+    const fixedCardW = 130;
+    return { cardWidth: fixedCardW, shouldScroll: true };
+  }, [heroDeviceCards.length, usableWidth]);
+
   /** Determine the primary metric to display on a device card, with priority order. */
   const getPrimaryMetric = (dev: typeof devices[string]) => {
     const m = dev.metrics;
@@ -1771,63 +1811,177 @@ export default function HomeScreen() {
           </View>
 
           {hasActiveDevices ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.heroDevicesScroll}
-            >
-              {heroDeviceCards.map((dev) => {
-                const primaryMetric = getPrimaryMetric(dev);
-                const isLive = dev.status === 'CONNECTED' || dev.status === 'RECONNECTING';
-                const isReconnecting = dev.status === 'RECONNECTING';
-                return (
-                  <View
-                    key={dev.deviceId}
-                    style={[
-                      styles.heroDeviceCard,
-                      isReconnecting && { opacity: 0.7 },
-                    ]}
-                  >
-                    {isLive && !isReconnecting && (
-                      <>
-                        <View style={[styles.heroDeviceCardPulse, { backgroundColor: 'rgba(22,163,74,0.15)' }]} />
-                        <View style={[styles.heroDeviceCardPulse, styles.heroDeviceCardPulseMid, { backgroundColor: 'rgba(22,163,74,0.08)' }]} />
-                      </>
-                    )}
-                    <View style={styles.heroDeviceCardContent}>
-                      <MaterialIcons
-                        name={(primaryMetric?.icon as any) ?? 'bluetooth'}
-                        size={16}
-                        color={primaryMetric?.color ?? 'rgba(255,255,255,0.4)'}
-                      />
-                      <Text style={styles.heroDeviceCardValue}>
-                        {primaryMetric?.value ?? '--'}
-                      </Text>
-                      <Text style={styles.heroDeviceCardUnit}>
-                        {primaryMetric?.unit ?? ''}
-                      </Text>
-                    </View>
-                    <View style={styles.heroDeviceCardDivider} />
-                    <View style={styles.heroDeviceCardInfo}>
-                      <View style={styles.heroDeviceCardNameRow}>
-                        <Text style={styles.heroDeviceCardName} numberOfLines={1}>
-                          {dev.deviceName}
+            heroDeviceCards.length <= 2 ? (
+              <View
+                style={[
+                  styles.heroCardsRow,
+                  { gap: heroDeviceCards.length === 2 ? CARD_GAP : 0 },
+                ]}
+              >
+                {heroDeviceCards.map((dev) => {
+                  const primaryMetric = getPrimaryMetric(dev);
+                  const isLive = dev.status === 'CONNECTED' || dev.status === 'RECONNECTING';
+                  const isReconnecting = dev.status === 'RECONNECTING';
+                  return (
+                    <View
+                      key={dev.deviceId}
+                      style={[
+                        styles.heroDeviceCard,
+                        { width: cardWidth },
+                        isReconnecting && { opacity: 0.7 },
+                        primaryMetric?.color && {
+                          borderColor: `${primaryMetric.color}30`,
+                        },
+                      ]}
+                    >
+                      {isLive && !isReconnecting && (
+                        <>
+                          <View
+                            style={[
+                              styles.heroDeviceCardPulse,
+                              {
+                                backgroundColor: 'rgba(22,163,74,0.15)',
+                                width: 60,
+                                height: 60,
+                                borderRadius: 30,
+                              },
+                            ]}
+                          />
+                          <View
+                            style={[
+                              styles.heroDeviceCardPulse,
+                              styles.heroDeviceCardPulseMid,
+                              {
+                                backgroundColor: 'rgba(22,163,74,0.08)',
+                                width: 90,
+                                height: 90,
+                                borderRadius: 45,
+                              },
+                            ]}
+                          />
+                        </>
+                      )}
+                      <View style={styles.heroDeviceCardContent}>
+                        <MaterialIcons
+                          name={(primaryMetric?.icon as any) ?? 'bluetooth'}
+                          size={20}
+                          color={primaryMetric?.color ?? 'rgba(255,255,255,0.4)'}
+                        />
+                        <Text style={styles.heroDeviceCardValue}>
+                          {primaryMetric?.value ?? '--'}
                         </Text>
-                        {isLive && !isReconnecting && (
-                          <View style={styles.heroDeviceCardLiveDot} />
-                        )}
-                        {isReconnecting && (
-                          <View style={[styles.heroDeviceCardLiveDot, { backgroundColor: '#fbbf24' }]} />
-                        )}
+                        <Text style={styles.heroDeviceCardUnit}>
+                          {primaryMetric?.unit ?? ''}
+                        </Text>
                       </View>
-                      <Text style={styles.heroDeviceCardId}>
-                        {toShortDeviceId(dev.deviceId)}
-                      </Text>
+                      <View style={styles.heroDeviceCardDivider} />
+                      <View style={styles.heroDeviceCardInfo}>
+                        <View style={styles.heroDeviceCardNameRow}>
+                          <Text
+                            style={styles.heroDeviceCardName}
+                            numberOfLines={1}
+                          >
+                            {dev.deviceName}
+                          </Text>
+                          {isLive && !isReconnecting && (
+                            <View style={styles.heroDeviceCardLiveDot} />
+                          )}
+                          {isReconnecting && (
+                            <View
+                              style={[
+                                styles.heroDeviceCardLiveDot,
+                                { backgroundColor: '#fbbf24' },
+                              ]}
+                            />
+                          )}
+                        </View>
+                        <Text style={styles.heroDeviceCardId}>
+                          {toShortDeviceId(dev.deviceId)}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
-                );
-              })}
-            </ScrollView>
+                  );
+                })}
+              </View>
+            ) : (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.heroDevicesScroll}
+              >
+                {heroDeviceCards.map((dev) => {
+                  const primaryMetric = getPrimaryMetric(dev);
+                  const isLive = dev.status === 'CONNECTED' || dev.status === 'RECONNECTING';
+                  const isReconnecting = dev.status === 'RECONNECTING';
+                  return (
+                    <View
+                      key={dev.deviceId}
+                      style={[
+                        styles.heroDeviceCard,
+                        { width: cardWidth },
+                        isReconnecting && { opacity: 0.7 },
+                      ]}
+                    >
+                      {isLive && !isReconnecting && (
+                        <>
+                          <View
+                            style={[
+                              styles.heroDeviceCardPulse,
+                              { backgroundColor: 'rgba(22,163,74,0.15)' },
+                            ]}
+                          />
+                          <View
+                            style={[
+                              styles.heroDeviceCardPulse,
+                              styles.heroDeviceCardPulseMid,
+                              { backgroundColor: 'rgba(22,163,74,0.08)' },
+                            ]}
+                          />
+                        </>
+                      )}
+                      <View style={styles.heroDeviceCardContent}>
+                        <MaterialIcons
+                          name={(primaryMetric?.icon as any) ?? 'bluetooth'}
+                          size={16}
+                          color={primaryMetric?.color ?? 'rgba(255,255,255,0.4)'}
+                        />
+                        <Text style={styles.heroDeviceCardValue}>
+                          {primaryMetric?.value ?? '--'}
+                        </Text>
+                        <Text style={styles.heroDeviceCardUnit}>
+                          {primaryMetric?.unit ?? ''}
+                        </Text>
+                      </View>
+                      <View style={styles.heroDeviceCardDivider} />
+                      <View style={styles.heroDeviceCardInfo}>
+                        <View style={styles.heroDeviceCardNameRow}>
+                          <Text
+                            style={styles.heroDeviceCardName}
+                            numberOfLines={1}
+                          >
+                            {dev.deviceName}
+                          </Text>
+                          {isLive && !isReconnecting && (
+                            <View style={styles.heroDeviceCardLiveDot} />
+                          )}
+                          {isReconnecting && (
+                            <View
+                              style={[
+                                styles.heroDeviceCardLiveDot,
+                                { backgroundColor: '#fbbf24' },
+                              ]}
+                            />
+                          )}
+                        </View>
+                        <Text style={styles.heroDeviceCardId}>
+                          {toShortDeviceId(dev.deviceId)}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            )
           ) : (
             <Pressable
               onPress={() => router.push('/(tabs)/ble')}
@@ -1968,18 +2122,34 @@ export default function HomeScreen() {
               )}
             </Text>
           </View>
-          <Pressable
-            onPress={() => setSelectorVisible(true)}
-            style={({ pressed }) => [
-              styles.addMetricBtn,
-              { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
-              pressed && styles.cardPressed,
-            ]}>
-            <MaterialIcons name="add" size={14} color={ui.accent} />
-            <Text style={[styles.addMetricBtnText, { color: ui.accent }]}>
-              {t('home.metricCard.moreMetrics')}
-            </Text>
-          </Pressable>
+          <View style={styles.snapshotHeaderActions}>
+            <Pressable
+              onPress={handlePullRefresh}
+              disabled={isPullRefreshing}
+              style={({ pressed }) => [
+                styles.snapshotRefreshBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}>
+              <MaterialIcons
+                name="refresh"
+                size={14}
+                color={isPullRefreshing ? ui.textTertiary : ui.accent}
+              />
+            </Pressable>
+            <Pressable
+              onPress={() => setSelectorVisible(true)}
+              style={({ pressed }) => [
+                styles.addMetricBtn,
+                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
+                pressed && styles.cardPressed,
+              ]}>
+              <MaterialIcons name="add" size={14} color={ui.accent} />
+              <Text style={[styles.addMetricBtnText, { color: ui.accent }]}>
+                {t('home.metricCard.moreMetrics')}
+              </Text>
+            </Pressable>
+          </View>
         </View>
 
         {/* Metric grid: 2 columns */}
@@ -1998,8 +2168,12 @@ export default function HomeScreen() {
             let displayValue = '--';
             let displayUnit = '';
             if (metric?.value != null) {
-              if (kind === 'bloodPressure' && metric.source === 'unknown') {
-                // bloodPressure metric.value is the parsed text string
+              if (kind === 'bloodPressure' && typeof metric.value === 'string' && metric.value.includes('/')) {
+                // bloodPressure from HK (BLOOD_PRESSURE_SYSTOLIC/DIASTOLIC) is a combined string "120/80"
+                displayValue = metric.value;
+                displayUnit = 'mmHg';
+              } else if (kind === 'bloodPressure' && metric.source === 'unknown') {
+                // Fallback: raw single-value BP record
                 displayValue = String(metric.value);
                 displayUnit = 'mmHg';
               } else if (kind === 'temperature') {
@@ -2596,8 +2770,13 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     gap: 10,
   },
+  heroCardsRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingVertical: 4,
+  },
   heroDeviceCard: {
-    width: 120,
+    minWidth: 120,
     backgroundColor: 'rgba(255,255,255,0.08)',
     borderRadius: 16,
     padding: 12,
@@ -2605,6 +2784,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.06)',
     overflow: 'hidden',
     position: 'relative',
+    flexGrow: 1,
   },
   heroDeviceCardPulse: {
     position: 'absolute',
@@ -2623,14 +2803,15 @@ const styles = StyleSheet.create({
   },
   heroDeviceCardContent: {
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 10,
     zIndex: 1,
+    flex: 1,
   },
   heroDeviceCardValue: {
     color: '#ffffff',
-    fontSize: 24,
+    fontSize: 28,
     fontWeight: '700',
-    lineHeight: 28,
+    lineHeight: 32,
     letterSpacing: -0.5,
     marginTop: 2,
   },
@@ -2729,6 +2910,19 @@ const styles = StyleSheet.create({
   },
   snapshotTitle: { fontSize: 17, fontWeight: '700' },
   snapshotDate: { fontSize: 12, fontWeight: '500' },
+  snapshotHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  snapshotRefreshBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   addMetricBtn: {
     flexDirection: 'row',
     alignItems: 'center',

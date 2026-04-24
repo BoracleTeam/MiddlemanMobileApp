@@ -1,5 +1,4 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
@@ -12,7 +11,7 @@ export function useHealthKitEdgeStream() {
   const [status, setStatus] = useState<'idle' | 'fetching'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [hasStartedSync, setHasStartedSync] = useState(false);
-  
+
   const [payloadLog, setPayloadLog] = useState<BoraclePayload[]>([]);
   const [sqliteState, setSqliteState] = useState<string>('Đang truy xuất...');
   const [syncLog, setSyncLog] = useState<Array<{id: string, timestamp: number, message: string, context?: any}>>([]);
@@ -48,7 +47,6 @@ export function useHealthKitEdgeStream() {
     } else if (authorizationStatusMap === 2) {
        auth = true;
     }
-    // Apple only returns 'sharingAuthorized' definitively; 'notDetermined' might mean they denied it, but for our UI we'll treat it as not authorized yet.
     setIsAuthorized(auth);
   }, [authorizationStatusMap]);
 
@@ -63,7 +61,12 @@ export function useHealthKitEdgeStream() {
     }
   }, [requestAuthorization]);
 
-  const lastFetchedRef = useRef<Record<string, number>>({});
+  /** In-memory dedup for SQLite insert: only insert if we haven't already inserted
+   *  this typeId+timestamp pair in this session. Reset when user clears memory.
+   *  This is SESSION-ONLY — does NOT survive app restarts, so stale data on disk
+   *  (from background tasks) is always re-presented to the UI. */
+  const insertedDedupRef = useRef<Record<string, number>>({});
+  const hasSetStartedOnFirstFetchRef = useRef(false);
 
   const fetchLatestData = useCallback(async (isAuto = false) => {
     if (!isAuthorized) {
@@ -71,6 +74,7 @@ export function useHealthKitEdgeStream() {
        logHkSync('BI LOI: isAuthorized=false, bo qua fetch. isAuto=' + String(isAuto));
        return;
     }
+
     logHkSync('BAT DAU fetchLatestData, isAuto=' + String(isAuto));
     try {
       if (!isAuto) {
@@ -78,63 +82,55 @@ export function useHealthKitEdgeStream() {
          setStatus('fetching');
       }
       setErrorMessage(null);
-      
+
       const uiPayloads: BoraclePayload[] = [];
       const newPayloadsForSqlite: BoraclePayload[] = [];
-      // Track which typeIds had new data, so we update their cache AFTER batchInsert succeeds.
-      const typeIdsToCache = new Map<string, number>();
-      
+
       for (const typeId of QUANTITY_TYPES) {
         try {
           const unit = UniversalHealthKitAdapter.getAppleHealthUnitForType(typeId as any);
           const sample = (await getMostRecentQuantitySample(typeId as any, unit || undefined)) as unknown as HealthKitQuantitySample | null;
 
           if (sample) {
-             const lastPersistTimestampStr = await AsyncStorage.getItem(`HK_SQL_SYNC_TS_${typeId}`);
-             const lastPersistTimestamp = lastPersistTimestampStr ? parseInt(lastPersistTimestampStr, 10) : 0;
-             
              const payload = UniversalHealthKitAdapter.mapQuantitySample(typeId as any, sample);
-             
-             // Only add to SQLite queue if this is genuinely newer than the last persisted timestamp.
-             if (payload.timestamp > lastPersistTimestamp) {
+
+             // Always add to UI log so Latest Realtime Metrics always shows fresh data.
+             uiPayloads.push(payload);
+
+             // Dedup for SQLite: only insert if we haven't already inserted this exact
+             // typeId+timestamp in this session. This prevents redundant SQLite writes
+             // when HealthKit returns the same sample across consecutive polls.
+             const prevInsertedTs = insertedDedupRef.current[typeId] ?? 0;
+             if (payload.timestamp > prevInsertedTs) {
+                 insertedDedupRef.current[typeId] = payload.timestamp;
                  newPayloadsForSqlite.push(payload);
-                 typeIdsToCache.set(typeId, payload.timestamp);
-             }
-             
-             // Always show in UI log if it's newer than what we last showed (memory ref).
-             const memoryRefTs = lastFetchedRef.current[typeId] || 0;
-             if (payload.timestamp > memoryRefTs) {
-                 uiPayloads.push(payload);
-                 lastFetchedRef.current[typeId] = payload.timestamp;
+                 logHkSync(`  ${typeId}: value=${payload.payload.value}, ts=${payload.timestamp} -> insert SQLite`);
+             } else {
+                 logHkSync(`  ${typeId}: value=${payload.payload.value}, ts=${payload.timestamp} -> skip SQLite (dedup)`);
              }
           }
-        } catch (e) {
+        } catch (e: any) {
           // Ignore API limits or unit mismatch crashes natively
         }
       }
-      
+
+      // Always update UI log so Latest Realtime Metrics reflects fresh data.
       if (uiPayloads.length > 0) {
         setPayloadLog(prev => [...uiPayloads, ...prev].slice(0, 350));
+        if (!hasSetStartedOnFirstFetchRef.current) {
+          hasSetStartedOnFirstFetchRef.current = true;
+          setHasStartedSync(true);
+        }
       }
 
       if (newPayloadsForSqlite.length > 0) {
         const store = getSharedPayloadStore();
-        logHkSync('Bat dau flush batch vao SQLite', {
-          lyDo: 'size',
+        const prefix = isAuto ? '[AUTO-POLL]' : '[MANUAL]';
+        logHkSync(`${prefix} Bat dau flush batch vao SQLite`, {
           soLuongBatch: newPayloadsForSqlite.length,
         });
 
         const insertedCount = await store.batchInsert(newPayloadsForSqlite, { skipContractValidation: true });
-
-        // CRITICAL: Only update the AsyncStorage cache AFTER batchInsert succeeds.
-        // This prevents the race where cache is written but SQLite insert fails,
-        // causing all future calls to skip data that was never actually persisted.
-        for (const [typeId, ts] of typeIdsToCache) {
-          await AsyncStorage.setItem(`HK_SQL_SYNC_TS_${typeId}`, ts.toString());
-        }
-        logHkSync('Da cap nhat cache timestamps sau khi insert thanh cong', {
-          soLuongCapNhat: typeIdsToCache.size,
-        });
 
         // Emit event so reactive UI re-queries SQLite immediately.
         const metricTypesSeen = [...new Set(newPayloadsForSqlite.map((p) => p.metric_type))];
@@ -148,7 +144,7 @@ export function useHealthKitEdgeStream() {
 
         const unsyncedAfterInsert = await store.unsyncedCount();
         const quarantinedAfterInsert = await store.quarantinedCount();
-        logHkSync('Da luu batch vao SQLite thanh cong', {
+        logHkSync(`${prefix} Da luu batch vao SQLite thanh cong`, {
           soLuongNhan: newPayloadsForSqlite.length,
           soLuongDaLuu: insertedCount,
           choDongBo: unsyncedAfterInsert,
@@ -156,27 +152,28 @@ export function useHealthKitEdgeStream() {
         });
 
         updateSqliteState();
+      }
 
-        logHkSync('Bat dau goi API dong bo ngay sau khi luu SQLite');
-        const syncManager = getSharedSyncManager();
-        const syncOk = await syncManager.flushOnce();
-        
-        const unsyncedAfterFlush = await store.unsyncedCount();
-        const quarantinedAfterFlush = await store.quarantinedCount();
+      // Always attempt API sync — both manual and auto-poll.
+      const syncManager = getSharedSyncManager();
+      const syncOk = await syncManager.flushOnce();
+
+      const store = getSharedPayloadStore();
+      const unsyncedAfterFlush = await store.unsyncedCount();
+      const quarantinedAfterFlush = await store.quarantinedCount();
+
+      if (isAuto) {
+        logHkSync(syncOk ? '[AUTO-POLL] Dong bo API thanh cong' : '[AUTO-POLL] Dong bo API ket thuc', {
+          ketQua: syncOk ? 'thanh_cong' : 'khong_co_data_hoac_that_bai',
+          conChoDongBo: unsyncedAfterFlush,
+          daCachLy: quarantinedAfterFlush,
+        });
+      } else {
         logHkSync(syncOk ? 'Dong bo API thanh cong' : 'Dong bo API chua thanh cong, se retry theo chinh sach', {
           ketQua: syncOk ? 'thanh_cong' : 'that_bai_tam_thoi',
           conChoDongBo: unsyncedAfterFlush,
           daCachLy: quarantinedAfterFlush,
         });
-
-      } else if (!isAuto) {
-        logHkSync('Khong tim thay moc du lieu moi hoac da cache, bo qua dong bo');
-      } else if (isAuto) {
-         // Auto background execution, periodically check if there are left over queued payloads
-         const syncManager = getSharedSyncManager();
-         syncManager.flushOnce().catch(e => {
-            logHkSync('Canh bao dong bo auto API', { loi: e.message });
-         });
       }
 
     } catch (e: any) {
@@ -186,7 +183,7 @@ export function useHealthKitEdgeStream() {
       if (!isAuto) setStatus('idle');
     }
   }, [isAuthorized, updateSqliteState, logHkSync]);
-  
+
   useEffect(() => {
     if (!isAuthorized) return;
     const autoFetchPoll = setInterval(() => {
@@ -194,7 +191,7 @@ export function useHealthKitEdgeStream() {
     }, 5000);
     return () => clearInterval(autoFetchPoll);
   }, [isAuthorized, fetchLatestData]);
-  
+
   useEffect(() => {
     updateSqliteState();
     const interval = setInterval(updateSqliteState, 10000);
@@ -206,12 +203,8 @@ export function useHealthKitEdgeStream() {
       setHasStartedSync(false);
       setPayloadLog([]);
       setSyncLog([]);
-      lastFetchedRef.current = {};
-      const keys = await AsyncStorage.getAllKeys();
-      const hkKeys = keys.filter(k => k.startsWith('HK_SQL_SYNC_TS_'));
-      if (hkKeys.length > 0) {
-        await AsyncStorage.multiRemove(hkKeys);
-      }
+      insertedDedupRef.current = {};
+      hasSetStartedOnFirstFetchRef.current = false;
       setSyncLog([{ id: 'reset', timestamp: Date.now(), message: 'Đã xóa toàn bộ bộ nhớ Cache HealthKit Local!' }]);
     } catch (e) {
       // ignore

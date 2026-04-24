@@ -17,6 +17,7 @@ import {
   scheduleSyncWork,
 } from "@/domains/ble/core/BleServiceBridge";
 import { initHealthKitBackgroundObservers } from "@/domains/healthkit/core/HealthKitBackgroundTask";
+import { HealthKitManagerService } from "@/domains/healthkit/core/HealthKitManagerService";
 import {
   cleanupPushNotifications,
   initPushNotifications,
@@ -28,8 +29,12 @@ import {
 import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
 
 // Initialize background observers here so headless JS can trigger them
+const healthKitManager = new HealthKitManagerService();
 if (Platform.OS === "ios") {
   initHealthKitBackgroundObservers();
+  // Register background delivery with HealthKit so iOS wakes the app when new data arrives.
+  // Call async function in fire-and-forget style; it will resolve or reject silently.
+  void healthKitManager.setupBackgroundDelivery().catch(() => {/* Background delivery setup may fail in simulator */});
 }
 
 async function safeRegisterBackgroundSyncTask() {

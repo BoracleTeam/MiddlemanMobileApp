@@ -15,6 +15,8 @@ import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
 
 const ANDROID_CHANNEL_ID = 'boracle_fcm_default';
+const DISABLE_REMOTE_PUSH =
+  String(process.env.EXPO_PUBLIC_DISABLE_REMOTE_PUSH || '').toLowerCase() === 'true';
 
 /**
  * Configure how notifications appear when the app is in the foreground.
@@ -116,6 +118,10 @@ export async function deregisterTokenFromBackend(): Promise<void> {
 }
 
 export async function initPushNotifications() {
+  if (DISABLE_REMOTE_PUSH) {
+    console.log('[FCM] Remote push disabled by EXPO_PUBLIC_DISABLE_REMOTE_PUSH=true');
+    return;
+  }
   if (initialized) return;
   initialized = true;
 
@@ -216,9 +222,9 @@ export async function getCachedFcmToken(): Promise<string | null> {
 
 /** Register cached token (if any) with backend. Useful to call after user login. */
 export async function registerCachedTokenWithBackend(): Promise<void> {
+  if (DISABLE_REMOTE_PUSH) return;
   const token = await getCachedFcmToken();
   if (!token) return;
 
   await registerTokenWithBackend(token);
 }
-
