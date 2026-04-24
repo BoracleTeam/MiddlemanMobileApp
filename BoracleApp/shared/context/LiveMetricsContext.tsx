@@ -45,6 +45,9 @@ export type LiveMetricValue = {
   [key: string]: number | undefined;
 };
 
+/** Source platform that last pushed data for this device. */
+export type DeviceSource = 'ble' | 'healthkit' | 'healthconnect' | 'sqlite';
+
 export type LiveDevice = {
   deviceId: string;
   deviceName: string;
@@ -52,6 +55,8 @@ export type LiveDevice = {
   metrics: LiveMetricValue;
   lastSeenAt: number;
   batteryPct?: number;
+  /** Platform that registered this device. undefined = legacy device (pre-source field). */
+  source?: DeviceSource;
 };
 
 type LiveMetricsState = {
@@ -65,10 +70,10 @@ type LiveMetricsActions = {
    * a new metric sample arrives from BLE / HealthKit.
    * This is the "Fast Path" — zero SQLite, pure RAM update.
    */
-  updateDeviceMetrics: (deviceId: string, metrics: Partial<LiveMetricValue>, deviceName?: string) => void;
+  updateDeviceMetrics: (deviceId: string, metrics: Partial<LiveMetricValue>, deviceName?: string, source?: DeviceSource) => void;
 
   /** Update connection status for a device. */
-  setDeviceStatus: (deviceId: string, status: DeviceStatus, deviceName?: string) => void;
+  setDeviceStatus: (deviceId: string, status: DeviceStatus, deviceName?: string, source?: DeviceSource) => void;
 
   /** Update battery level for a device. */
   setDeviceBattery: (deviceId: string, pct: number) => void;
@@ -207,7 +212,7 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const updateDeviceMetrics = useCallback(
-    (deviceId: string, metrics: Partial<LiveMetricValue>, deviceName?: string) => {
+    (deviceId: string, metrics: Partial<LiveMetricValue>, deviceName?: string, source?: DeviceSource) => {
       const now = Date.now();
       const existing = liveDevicesRef.current[deviceId];
       liveDevicesRef.current[deviceId] = {
@@ -217,6 +222,7 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
         metrics: { ...(existing?.metrics ?? {}), ...metrics },
         lastSeenAt: now,
         batteryPct: existing?.batteryPct,
+        source: source ?? existing?.source,
       };
       pendingSyncRef.current = true;
     },
@@ -224,7 +230,7 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
   );
 
   const setDeviceStatus = useCallback(
-    (deviceId: string, status: DeviceStatus, deviceName?: string) => {
+    (deviceId: string, status: DeviceStatus, deviceName?: string, source?: DeviceSource) => {
       const existing = liveDevicesRef.current[deviceId];
       liveDevicesRef.current[deviceId] = {
         deviceId,
@@ -233,6 +239,7 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
         metrics: existing?.metrics ?? {},
         lastSeenAt: existing?.lastSeenAt ?? Date.now(),
         batteryPct: existing?.batteryPct,
+        source: source ?? existing?.source,
       };
       pendingSyncRef.current = true;
     },
@@ -306,6 +313,7 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
                 [liveKey]: rec.payload.value as number,
               },
               lastSeenAt: rec.timestamp,
+              source: 'sqlite',
             };
           }
         }

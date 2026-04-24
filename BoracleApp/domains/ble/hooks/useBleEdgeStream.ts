@@ -192,6 +192,7 @@ export function useBleEdgeStream() {
             metrics: { ...(liveDevicesRef.current[deviceId]?.metrics ?? {}), [metricKey]: p.payload.value as number },
             lastSeenAt: p.timestamp,
             batteryPct: liveDevicesRef.current[deviceId]?.batteryPct,
+            source: 'ble',
           };
         }
       }
@@ -315,6 +316,7 @@ export function useBleEdgeStream() {
           status: 'CONNECTING',
           metrics: liveDevicesRef.current[deviceId]?.metrics ?? {},
           lastSeenAt: Date.now(),
+          source: 'ble',
         };
         // FLOW 2: stop scan -> connect -> discover services/characteristics
         const d = await bleService.connectAndDiscover(deviceId, 20000);
@@ -344,6 +346,7 @@ export function useBleEdgeStream() {
             ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
             deviceId: d.id,
             status: 'RECONNECTING',
+            source: 'ble',
           };
 
           connectingDeviceIdsRef.current.add(d.id);
@@ -362,6 +365,7 @@ export function useBleEdgeStream() {
               ...(liveDevicesRef.current[re.id] ?? { deviceId: re.id, metrics: {}, lastSeenAt: Date.now() }),
               deviceId: re.id,
               status: 'CONNECTED',
+              source: 'ble',
             };
             await adapter.attachToDevice(re, pushPayload, (line) => setErrorMessage(line));
             setErrorMessage(null);
@@ -374,6 +378,7 @@ export function useBleEdgeStream() {
               ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
               deviceId: d.id,
               status: 'DISCONNECTED',
+              source: 'ble',
             };
             setErrorMessage(`Reconnect failed: ${String(e)}`);
             refreshConnectedSummary();
@@ -392,6 +397,7 @@ export function useBleEdgeStream() {
           ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
           deviceId: d.id,
           status: 'CONNECTED',
+          source: 'ble',
         };
         connectingDeviceIdsRef.current.delete(d.id);
         refreshConnectedSummary();
@@ -402,6 +408,7 @@ export function useBleEdgeStream() {
           ...(liveDevicesRef.current[deviceId] ?? { deviceId, metrics: {}, lastSeenAt: Date.now() }),
           deviceId,
           status: 'DISCONNECTED',
+          source: 'ble',
         };
         setErrorMessage(String(e));
         refreshConnectedSummary();
@@ -432,6 +439,7 @@ export function useBleEdgeStream() {
           ...(liveDevicesRef.current[id] ?? { deviceId: id, metrics: {}, lastSeenAt: Date.now() }),
           deviceId: id,
           status: 'DISCONNECTED',
+          source: 'ble',
         };
 
         try {

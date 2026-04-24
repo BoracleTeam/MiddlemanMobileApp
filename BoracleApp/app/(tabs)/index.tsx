@@ -20,7 +20,6 @@ import {
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import * as Network from 'expo-network';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
 
@@ -30,10 +29,10 @@ import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
   getSharedPayloadStore,
-  getSharedSyncManager,
 } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
+import { useSyncHub } from '@/shared/context/SyncHubContext';
 
 /* ============================================================
    Types
@@ -996,15 +995,17 @@ export default function HomeScreen() {
   const [battery, setBattery] = useState<number | null>(null);
   const [latestMetricType, setLatestMetricType] = useState<string | null>(null);
 
-  /* ---- Sync state ---- */
-  const [unsynced, setUnsynced] = useState(0);
+  /* ---- Sync state — unified via SyncHubContext ---- */
   const [dbBytes, setDbBytes] = useState(0);
-  const [syncing, setSyncing] = useState(false);
-  const [syncState, setSyncState] = useState<SyncCloudState>('ok');
-  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
-  const [networkType, setNetworkType] = useState<string>('unknown');
-  const [isOnline, setIsOnline] = useState<boolean>(true);
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+
+  // Unified sync state from SyncHubContext (event-driven pendingCount, network-aware, locked).
+  const { pendingCount, networkStatus, syncState: hubSyncState, lastSyncAt, forceSync } = useSyncHub();
+  // Derive local-only UI state from SyncHub.
+  const syncing = hubSyncState === 'syncing';
+  const unsynced = pendingCount;
+  const isOnline = networkStatus === 'online';
+  const syncState: SyncCloudState = hubSyncState === 'syncing' ? 'pending' : hubSyncState === 'error' ? 'error' : 'ok';
 
   /* ---- Resolved metrics from data-fusion ---- */
   const [metrics, setMetrics] = useState<Record<MetricKind, ResolvedMetric | null>>({
@@ -1303,15 +1304,11 @@ export default function HomeScreen() {
     const [
       currentUser,
       latestPayload,
-      unsyncedCount,
       dbSizeBytes,
-      latestSyncTimestamp,
     ] = await Promise.all([
       getCurrentUserProfile(),
       store.latestPayload(),
-      store.unsyncedCount(),
       store.getDatabaseSizeBytes(),
-      store.latestPayloadTimestamp(),
     ]);
 
     // User profile.
@@ -1331,13 +1328,9 @@ export default function HomeScreen() {
     const latestMetricVal = primaryFromCtx?.metrics ? Object.values(primaryFromCtx.metrics)[0] ?? null : null;
     setLatestMetricType(latestMetricVal != null ? String(latestMetricVal) : null);
 
-    // Sync state.
-    setUnsynced(unsyncedCount);
+    // Sync state: managed by SyncHubContext (event-driven).
+    // Only dbBytes is local to this screen.
     setDbBytes(dbSizeBytes);
-    setLastSyncAt(latestSyncTimestamp);
-    if (!syncing) {
-      setSyncState(unsyncedCount === 0 ? 'ok' : 'pending');
-    }
 
     // Data-fusion resolved metrics.
     const resolved = await resolveAllMetrics(store);
@@ -1467,19 +1460,6 @@ export default function HomeScreen() {
 
     // Replace alerts with the new set (don't accumulate).
     setAlerts(generatedAlerts);
-
-    // Network state.
-    try {
-      const state = await Network.getNetworkStateAsync();
-      const online = Boolean(
-        state.isConnected && state.isInternetReachable !== false
-      );
-      setIsOnline(online);
-      setNetworkType(String(state.type ?? 'unknown').toLowerCase());
-    } catch {
-      setIsOnline(true);
-      setNetworkType('unknown');
-    }
   }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
 
   /* ================================================================
@@ -1508,20 +1488,15 @@ export default function HomeScreen() {
   }, [refreshHome]);
 
   /* ---- Force Sync ---- */
+  // Uses SyncHub: network check + locking are handled inside forceSync().
+  // We still call refreshHome() to update dbBytes.
   const handleSyncNow = useCallback(async () => {
-    setSyncing(true);
-    setSyncState('pending');
-    try {
-      const manager = getSharedSyncManager();
-      const ok = await manager.flushOnce();
-      await refreshHome();
-      setSyncState(ok ? 'ok' : 'error');
-    } catch {
-      setSyncState('error');
-    } finally {
-      setSyncing(false);
+    const result = await forceSync();
+    await refreshHome();
+    if (result === 'offline') {
+      // Toast is shown by the caller if needed; SyncHub already rejected the action.
     }
-  }, [refreshHome, t]);
+  }, [forceSync, refreshHome]);
 
   /* ---- Pull-to-refresh ---- */
   const handlePullRefresh = useCallback(async () => {
@@ -1578,11 +1553,8 @@ export default function HomeScreen() {
 
   const networkStatusLabel = useMemo(() => {
     if (!isOnline) return t('home.sync.networkOffline');
-    if (networkType !== 'unknown' && networkType !== 'none') {
-      return `${t('home.sync.networkOnline')} (${networkType})`;
-    }
-    return t('home.sync.networkUnknown');
-  }, [isOnline, networkType, t]);
+    return t('home.sync.networkOnline');
+  }, [isOnline, t]);
 
   const capabilityTags = useMemo(() => {
     const tags: string[] = [];
@@ -1600,10 +1572,14 @@ export default function HomeScreen() {
     return Object.values(devices).find(d => d.status !== 'DISCONNECTED') ?? null;
   }, [devices, primaryDeviceId]);
 
-  /** All non-disconnected devices for the multi-device hero card list. */
+  /** All non-disconnected BLE devices for the hero card list.
+   *  HealthKit / HealthConnect / sqlite data hydrates the Hero metrics via
+   *  syncFromSqliteStore but does NOT show as a separate device card — those
+   *  are "background sources" not real-time BLE devices. */
   const heroDeviceCards = useMemo(() => {
     const activeDevices = Object.values(devices).filter(
-      d => d.status !== 'DISCONNECTED' || d.metrics && Object.keys(d.metrics).length > 0
+      d => (d.status !== 'DISCONNECTED' || (d.metrics && Object.keys(d.metrics).length > 0))
+        && (d.source === 'ble' || d.source === undefined)
     );
     return activeDevices;
   }, [devices]);

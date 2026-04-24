@@ -12,6 +12,7 @@ import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { LiveMetricsProvider } from "@/shared/context/LiveMetricsContext";
+import { SyncHubProvider } from "@/shared/context/SyncHubContext";
 import {
   cancelSyncWork,
   scheduleSyncWork,
@@ -67,9 +68,11 @@ export default function RootLayout() {
   return (
     <AppPreferencesProvider>
       <LiveMetricsProvider>
-        <AuthProvider>
-          <RootNavigator />
-        </AuthProvider>
+        <SyncHubProvider>
+          <AuthProvider>
+            <RootNavigator />
+          </AuthProvider>
+        </SyncHubProvider>
       </LiveMetricsProvider>
     </AppPreferencesProvider>
   );
