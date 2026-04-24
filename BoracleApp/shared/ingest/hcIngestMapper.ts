@@ -13,8 +13,11 @@ import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
 import { Platform } from "react-native";
 
+import type { BoraclePayload } from "@/domains/ble/adapters/GattRegistry";
 import type { HealthConnectMetric } from "@/domains/healthconnect/services/HealthConnectService";
 import { getAuthCredentials } from "@/services/tokenManager";
+
+import type { BleSyncMode, UnifiedIngestPayloadV1 } from "./bleIngestMapper";
 
 // ─── JSON helpers ────────────────────────────────────────────────────────────
 
@@ -155,10 +158,12 @@ export async function mapHCMetricsToIngestPayloadV1(
           userId,
         }),
       );
+      const valueType: 'NUMBER' | 'STRING' | 'BOOLEAN' =
+        typeof m.value === 'number' ? 'NUMBER' : typeof m.value === 'boolean' ? 'BOOLEAN' : 'STRING';
       return {
         observationId: uuidFromHexHash(digest),
         metricKey: mapHCMetricKey(m.type),
-        valueType: "NUMBER" as const,
+        valueType,
         value: m.value,
         unit: mapHCUnit(m.unit),
         capturedAt,
@@ -367,4 +372,224 @@ function uuidFromHexHash(value: string): string {
     hex.slice(16, 20).join(""),
     hex.slice(20, 32).join(""),
   ].join("-");
+}
+
+// ─── SQLite batch mapper (for SyncManager) ─────────────────────────────────────
+
+/**
+ * Maps a batch of BoraclePayload (written by useHealthConnectStream via
+ * UniversalHealthConnectAdapter) into the UnifiedIngestPayloadV1 format
+ * that SyncManager uses for all three sources (BLE, HealthKit, HealthConnect).
+ */
+export async function mapHCBatchToUnifiedIngestPayloadV1(
+  batch: Array<BoraclePayload & { db_id?: number }>,
+  options: { syncMode?: BleSyncMode; networkType?: string; retryCount?: number } = {}
+): Promise<UnifiedIngestPayloadV1> {
+  const credentials = await getAuthCredentials();
+  const userId = credentials?.userId?.trim();
+  if (!userId) {
+    throw new Error('Missing signed-in user id for HealthConnect ingest');
+  }
+
+  const nowIso = new Date().toISOString();
+  const appVersion = Application.nativeApplicationVersion ?? '0.0.0';
+  const appBuildNumber = Application.nativeBuildVersion ?? undefined;
+  const platform = resolvePlatform();
+  const deviceId = await resolveDeviceId();
+  const deviceName =
+    typeof Constants.deviceName === 'string' && Constants.deviceName.trim().length > 0
+      ? Constants.deviceName.trim()
+      : undefined;
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+  const observationResults = await Promise.all(batch.map((item) => mapObservationFromPayload(item)));
+  const observations = observationResults.map((entry) => entry.observation);
+  const observationDbIdByObservationId = observationResults.reduce<Record<string, number>>((acc, entry) => {
+    if (typeof entry.dbId === 'number') {
+      acc[entry.observation.observationId] = entry.dbId;
+    }
+    return acc;
+  }, {});
+
+  const capturedAt = observations
+    .map((o) => o.capturedAt)
+    .filter(Boolean)
+    .sort()
+    .at(-1);
+
+  const batchSignature = JSON.stringify(
+    batch.map((item) => ({
+      device_id: item.device_id,
+      metric_type: item.metric_type,
+      unit: item.unit,
+      timestamp: item.timestamp,
+      value: item.payload?.value,
+      secondary_values: item.payload?.secondary_values ?? {},
+    }))
+  );
+
+  const idempotencyDigest = await sha256Hex(batchSignature);
+  const idempotencyKey = `hc-${idempotencyDigest}`;
+  const envelopeDigest = await sha256Hex(`${userId}:${batchSignature}`);
+  const envelopeId = uuidFromHexHash(envelopeDigest);
+
+  const envelope = {
+    schemaVersion: 1,
+    envelopeId,
+    idempotencyKey,
+    source: 'HEALTH_CONNECT' as const,
+    sourceVersion: `healthconnect-adapter-${appVersion}`,
+    userId,
+    device: {
+      deviceId,
+      deviceType: resolveDeviceType(),
+      osName: platform,
+      deviceName,
+      manufacturer: resolveManufacturer(),
+      model: resolveModel(),
+      osVersion: resolveOsVersion(),
+      appInstalledDeviceId: deviceId,
+    },
+    syncContext: {
+      appVersion,
+      platform,
+      syncMode: options.syncMode ?? 'BATCH',
+      timezone,
+      locale,
+      syncedAt: nowIso,
+      appBuildNumber,
+      networkType: normalizeNetworkType(options.networkType),
+      retryCount: Math.max(0, options.retryCount ?? 0),
+    },
+    observations: observations as any,
+    sentAt: nowIso,
+    capturedAt,
+    rawPayload: {
+      sourceRawType: 'HEALTHCONNECT_SQLITE_BATCH',
+      sourceRawVersion: '1',
+      payload: {
+        batchSize: batch.length,
+        dbIds: batch.map((item) => item.db_id).filter((v): v is number => typeof v === 'number'),
+      },
+      ingestWarnings: batch.length > 100 ? ['batch_aggregated_for_sync'] : [],
+    },
+    tags: { source: 'HEALTH_CONNECT' },
+    trace: {
+      platform,
+      syncMode: options.syncMode ?? 'BATCH',
+      networkType: normalizeNetworkType(options.networkType),
+      retryCount: Math.max(0, options.retryCount ?? 0),
+    },
+  } as any;
+
+  assertValidEnvelope(envelope);
+
+  return {
+    envelope: envelope as UnifiedIngestPayloadV1['envelope'],
+    observationDbIdByObservationId,
+  };
+}
+
+async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number }) {
+  const secondaryValues = normalizeObject(item.payload?.secondary_values ?? {});
+  const capturedAt = new Date(item.timestamp).toISOString();
+  const value = item.payload?.value;
+  const valueType: 'NUMBER' | 'STRING' | 'BOOLEAN' =
+    typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
+
+  const observationDigest = await sha256Hex(
+    JSON.stringify({
+      deviceId: item.device_id,
+      metricType: item.metric_type,
+      unit: item.unit,
+      timestamp: item.timestamp,
+      value,
+      dbId: item.db_id ?? null,
+    })
+  );
+
+  return {
+    dbId: item.db_id,
+    observation: {
+      observationId: uuidFromHexHash(observationDigest),
+      metricKey: mapHCMetricKeyFromPayload(item.metric_type),
+      valueType,
+      value: value as any,
+      unit: mapUnitFromPayload(item.unit),
+      capturedAt,
+      source: 'HEALTH_CONNECT' as const,
+      valueSource: 'health_connect_sdk' as const,
+      measurementMethod: 'SYSTEM_API' as const,
+      dataQuality: 'HIGH' as const,
+      secondaryValues,
+      rawRef: typeof item.db_id === 'number' ? `raw-${item.db_id}` : undefined,
+      vendorMetricKey: item.metric_type,
+      sensorType: item.metric_type,
+    },
+  };
+}
+
+function mapHCMetricKeyFromPayload(metricType: string): string {
+  const canonical: Record<string, string> = {
+    HEART_RATE: 'heart_rate',
+    BLOOD_PRESSURE_SYSTOLIC: 'blood_pressure',
+    SPO2: 'spo2',
+    STEP_COUNT: 'steps',
+    ACTIVE_ENERGY_BURNED: 'active_calories',
+    DISTANCE_WALKING_RUNNING: 'distance',
+  };
+  if (canonical[metricType]) return canonical[metricType];
+  return metricType.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown_metric';
+}
+
+function mapUnitFromPayload(unit: string | null | undefined): string {
+  const canonical: Record<string, string> = {
+    bpm: 'BPM', '%': 'PERCENT', mmHg: 'MMHG', kg: 'KG', lbs: 'LBS',
+    Celsius: 'CELSIUS', Fahrenheit: 'FAHRENHEIT', 'br/min': 'BR_PER_MIN',
+    W: 'WATT', raw: 'RAW', string: 'STRING', 'mg/dL': 'MG_DL', 'mmol/L': 'MMOL_L',
+    'm/s': 'MS', kcal: 'KCAL', count: 'COUNT', m: 'METER', km: 'KM',
+    steps: 'STEPS', calories: 'KCAL', meters: 'METER', meter: 'METER',
+  };
+  if (!unit) return 'UNKNOWN';
+  return canonical[unit] ?? 'UNKNOWN';
+}
+
+function normalizeObject(value: unknown): JsonObject {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: JsonObject = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = normalizeJsonValue(entry);
+    if (normalized !== undefined) out[key] = normalized;
+  }
+  return out;
+}
+
+function normalizeJsonValue(value: unknown): JsonValue | undefined {
+  if (value === null) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map((item) => normalizeJsonValue(item) ?? null) as any;
+  if (value && typeof value === 'object') return normalizeObject(value);
+  return undefined;
+}
+
+function normalizeNetworkType(value: string | undefined): string {
+  if (!value) return 'unknown';
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : 'unknown';
+}
+
+function assertValidEnvelope(envelope: unknown): void {
+  const e = envelope as Record<string, unknown>;
+  if ((e as any).schemaVersion !== 1) throw new Error('Invalid ingest envelope: schemaVersion must be 1');
+  if (!e.userId || typeof e.userId !== 'string' || (e.userId as string).trim().length === 0) {
+    throw new Error('Invalid ingest envelope: missing userId');
+  }
+  const ik = e.idempotencyKey as string;
+  if (!ik || ik.length < 16 || ik.length > 128) {
+    throw new Error('Invalid ingest envelope: idempotencyKey must be 16-128 chars');
+  }
+  if (!Array.isArray(e.observations) || (e.observations as unknown[]).length === 0) {
+    throw new Error('Invalid ingest envelope: observations cannot be empty');
+  }
 }

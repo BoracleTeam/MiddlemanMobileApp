@@ -65,7 +65,7 @@ export function useHealthKitEdgeStream() {
    *  this typeId+timestamp pair in this session. Reset when user clears memory.
    *  This is SESSION-ONLY — does NOT survive app restarts, so stale data on disk
    *  (from background tasks) is always re-presented to the UI. */
-  const insertedDedupRef = useRef<Record<string, number>>({});
+  const insertedDedupRef = useRef<Record<string, { ts: number; key: string }>>({});
   const hasSetStartedOnFirstFetchRef = useRef(false);
 
   const fetchLatestData = useCallback(async (isAuto = false) => {
@@ -98,11 +98,12 @@ export function useHealthKitEdgeStream() {
              uiPayloads.push(payload);
 
              // Dedup for SQLite: only insert if we haven't already inserted this exact
-             // typeId+timestamp in this session. This prevents redundant SQLite writes
-             // when HealthKit returns the same sample across consecutive polls.
-             const prevInsertedTs = insertedDedupRef.current[typeId] ?? 0;
-             if (payload.timestamp > prevInsertedTs) {
-                 insertedDedupRef.current[typeId] = payload.timestamp;
+             // typeId+timestamp+value triple in this session. This prevents redundant
+             // SQLite writes when HealthKit returns the same sample across consecutive polls.
+             const dedupKey = `${typeId}:${payload.timestamp}:${payload.payload.value}`;
+             const prevTs = insertedDedupRef.current[typeId]?.ts ?? 0;
+             if (payload.timestamp > prevTs) {
+                 insertedDedupRef.current[typeId] = { ts: payload.timestamp, key: dedupKey };
                  newPayloadsForSqlite.push(payload);
                  logHkSync(`  ${typeId}: value=${payload.payload.value}, ts=${payload.timestamp} -> insert SQLite`);
              } else {

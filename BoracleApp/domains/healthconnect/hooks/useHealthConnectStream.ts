@@ -1,12 +1,22 @@
+/**
+ * useHealthConnectStream — Health Connect sync via SQLite queue.
+ *
+ * Mirrors useHealthKitEdgeStream.ts: fetches HC data, writes BoraclePayload rows
+ * to SQLite, then lets SyncManager drain to the backend. This ensures:
+ * - Unified queue: BLE + HealthKit + HealthConnect all go through the same pipeline
+ * - Persistent dedup via SQLite (survives app restarts)
+ * - Retry / quarantine handled by SyncManager uniformly
+ * - SyncHub pendingCount reflects all three sources
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, AppStateStatus } from "react-native";
 
-import { getApiBaseUrl } from "@/config/api";
-import { getAccessToken } from "@/services/tokenManager";
-import {
-  mapHCMetricsToIngestPayloadV1,
-  type HCIngestResponse,
-} from "@/shared/ingest/hcIngestMapper";
+import { metricEventEmitter } from "@/shared/events/MetricEventEmitter";
+import { getSharedPayloadStore, getSharedSyncManager } from "@/shared/storage/syncRuntime";
+
+import type { BoraclePayload } from "@/domains/ble/adapters/GattRegistry";
+import { UniversalHealthConnectAdapter } from "../adapters/UniversalHealthConnectAdapter";
 import {
   healthConnectService,
   type HealthConnectMetric,
@@ -17,7 +27,7 @@ import {
 
 /**
  * HC data is written by health apps at human-scale intervals (minutes/hours),
- * so polling every 5 min is more than sufficient. The 30s default was wasteful.
+ * so polling every 5 min is more than sufficient.
  */
 const HC_POLL_MS_DEFAULT = 5 * 60 * 1000; // 5 min
 
@@ -27,27 +37,12 @@ const HC_POLL_MS_DEFAULT = 5 * 60 * 1000; // 5 min
  */
 const MIN_FOREGROUND_REFETCH_MS = 60 * 1000; // 1 min
 
-/** Backoff base for failed BE uploads. Doubles each failure, capped at MAX. */
-const BE_BACKOFF_BASE_MS = 60 * 1000; // 1 min
-const BE_BACKOFF_MAX_MS = 30 * 60 * 1000; // 30 min
-
-/** Ingest endpoint (same as BLE). */
-const INGEST_ENDPOINT = "/processing/ingest/v1";
-
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export type SyncLogEntry = {
   ts: number;
-  status: "success" | "error" | "skipped";
+  status: "success" | "error" | "skipped" | "no_data";
   count: number;
-  error?: string;
-};
-
-export type BeUploadLogEntry = {
-  ts: number;
-  status: "success" | "error" | "skipped";
-  count: number;
-  retryCount: number;
   error?: string;
 };
 
@@ -58,12 +53,8 @@ export type HealthConnectStreamState = {
   syncStatus: SyncStatus;
   isLoading: boolean;
   error: string | null;
-  requestSync: (options?: { daysBack?: number; forceUploadAll?: boolean }) => Promise<void>;
+  requestSync: (options?: { daysBack?: number }) => Promise<void>;
   syncLog: SyncLogEntry[];
-  // BE upload
-  beUploadStatus: "idle" | "uploading" | "success" | "error";
-  beUploadLog: BeUploadLogEntry[];
-  lastBeUploadTime: number | null;
 };
 
 // ─── Hook ────────────────────────────────────────────────────────────────────
@@ -71,7 +62,6 @@ export type HealthConnectStreamState = {
 export function useHealthConnectStream({
   pollEveryMs = HC_POLL_MS_DEFAULT,
 } = {}) {
-  // HC fetch state
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [metrics, setMetrics] = useState<HealthConnectMetric[]>([]);
   const [lastSyncTime, setLastSyncTime] = useState<number | null>(null);
@@ -80,14 +70,6 @@ export function useHealthConnectStream({
   const [error, setError] = useState<string | null>(null);
   const [syncLog, setSyncLog] = useState<SyncLogEntry[]>([]);
 
-  // BE upload state
-  const [beUploadStatus, setBeUploadStatus] = useState<
-    "idle" | "uploading" | "success" | "error"
-  >("idle");
-  const [beUploadLog, setBeUploadLog] = useState<BeUploadLogEntry[]>([]);
-  const [lastBeUploadTime, setLastBeUploadTime] = useState<number | null>(null);
-
-  // Refs
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
   const isAuthorizedRef = useRef(false);
@@ -95,182 +77,24 @@ export function useHealthConnectStream({
   const lastHcFetchAtRef = useRef<number>(0);
   const cancelledRef = useRef(false);
 
-  /**
-   * lastUploadedRef tracks, per metric type, the timestamp that was last
-   * successfully uploaded. We use this for dedup: skip BE push when metrics
-   * haven't changed since the last successful upload.
-   */
-  const lastUploadedRef = useRef<Map<string, number>>(new Map());
+  /** Session-level dedup: only insert into SQLite if timestamp is newer than last inserted. */
+  const insertedDedupRef = useRef<Record<string, number>>({});
 
-  /** BE upload backoff state. */
-  const beBackoffMsRef = useRef<number>(BE_BACKOFF_BASE_MS);
-  const beRetryCountRef = useRef<number>(0);
-  const beNextAllowedAtRef = useRef<number>(0);
-  const beUploadInFlightRef = useRef(false);
+  /** Updates local SQLite state shown in SyncHub UI. */
+  const updateSqliteState = useCallback(async () => {
+    const store = getSharedPayloadStore();
+    const count = await store.unsyncedCount();
+    metricEventEmitter.emitNewPayloads({ metricType: 'all', timestamp: Date.now(), source: 'healthconnect' });
+  }, []);
 
-  // ─── BE upload ─────────────────────────────────────────────────────────────
+  // ─── Core sync: fetch → SQLite → SyncManager drain ─────────────────────────
 
-  /**
-   * Filters metrics to those newer than last successfully uploaded timestamp.
-   * Returns only the "new" metrics to avoid re-posting stale data.
-   */
-  const filterNewMetrics = useCallback(
-    (candidates: HealthConnectMetric[]): HealthConnectMetric[] => {
-      return candidates.filter((m) => {
-        const lastTs = lastUploadedRef.current.get(m.type);
-        return lastTs === undefined || m.timestamp > lastTs;
-      });
-    },
-    [],
-  );
+  const performHcFetch = useCallback(async (isAuto = false) => {
+    if (!isAuthorizedRef.current) {
+      if (!isAuto) setError("Chưa có quyền Health Connect.");
+      return;
+    }
 
-  /**
-   * POST new metrics to the Boracle ingest endpoint.
-   * Handles backoff on error and dedup on success.
-   *
-   * @param newMetrics - already filtered to only "new" readings
-   * @param retryCount - pass current retry count for the envelope
-   */
-  const performBeUpload = useCallback(
-    async (newMetrics: HealthConnectMetric[], retryCount = 0) => {
-      if (beUploadInFlightRef.current) return;
-      if (newMetrics.length === 0) return;
-
-      const now = Date.now();
-      if (now < beNextAllowedAtRef.current) {
-        // Still in backoff window — skip silently
-        setBeUploadLog((prev) =>
-          [
-            {
-              ts: now,
-              status: "skipped",
-              count: 0,
-              retryCount,
-              error: "backoff",
-            },
-            ...prev,
-          ].slice(0, 50),
-        );
-        return;
-      }
-
-      beUploadInFlightRef.current = true;
-      setBeUploadStatus("uploading");
-
-      try {
-        const payload = await mapHCMetricsToIngestPayloadV1(newMetrics, {
-          retryCount,
-        });
-
-        // Use raw fetch to capture full error body for debugging.
-        const baseUrl = getApiBaseUrl();
-        const token = await getAccessToken();
-        const url = `${baseUrl}${INGEST_ENDPOINT}`;
-        const rawResponse = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            "X-Idempotency-Key": payload.envelope.idempotencyKey,
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(payload.envelope),
-        });
-
-        let responseBody: HCIngestResponse | null = null;
-        try {
-          responseBody = (await rawResponse.json()) as HCIngestResponse;
-        } catch {
-          // non-json body
-        }
-
-        if (!rawResponse.ok) {
-          console.error(
-            "[HC ingest] 422 full response body:",
-            JSON.stringify(responseBody, null, 2),
-          );
-          throw new Error(
-            `HTTP ${rawResponse.status}: ${JSON.stringify(responseBody)}`,
-          );
-        }
-
-        const response = responseBody;
-
-        if (response.status === "ACCEPTED" || response.status === "PARTIAL") {
-          // Mark each uploaded metric as "sent" for dedup
-          for (const m of newMetrics) {
-            const prev = lastUploadedRef.current.get(m.type) ?? 0;
-            if (m.timestamp > prev) {
-              lastUploadedRef.current.set(m.type, m.timestamp);
-            }
-          }
-
-          // Reset backoff on success
-          beBackoffMsRef.current = BE_BACKOFF_BASE_MS;
-          beRetryCountRef.current = 0;
-          beNextAllowedAtRef.current = 0;
-
-          const ts = Date.now();
-          if (!cancelledRef.current) {
-            setBeUploadStatus("success");
-            setLastBeUploadTime(ts);
-            setBeUploadLog((prev) =>
-              [
-                { ts, status: "success", count: newMetrics.length, retryCount },
-                ...prev,
-              ].slice(0, 50),
-            );
-          }
-          setTimeout(() => {
-            if (!cancelledRef.current) setBeUploadStatus("idle");
-          }, 3000);
-        } else {
-          throw new Error(`Ingest returned status: ${response.status}`);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "BE upload failed";
-        console.warn("[useHealthConnectStream] BE upload error:", msg);
-
-        // Exponential backoff
-        beRetryCountRef.current += 1;
-        beBackoffMsRef.current = Math.min(
-          beBackoffMsRef.current * 2,
-          BE_BACKOFF_MAX_MS,
-        );
-        beNextAllowedAtRef.current = Date.now() + beBackoffMsRef.current;
-
-        if (!cancelledRef.current) {
-          setBeUploadStatus("error");
-          setBeUploadLog((prev) =>
-            [
-              {
-                ts: Date.now(),
-                status: "error",
-                count: 0,
-                retryCount: beRetryCountRef.current,
-                error: msg,
-              },
-              ...prev,
-            ].slice(0, 50),
-          );
-        }
-        setTimeout(() => {
-          if (!cancelledRef.current) setBeUploadStatus("idle");
-        }, 3000);
-      } finally {
-        beUploadInFlightRef.current = false;
-      }
-    },
-    [],
-  );
-
-  // ─── HC fetch ──────────────────────────────────────────────────────────────
-
-  /**
-   * Fetches latest metrics from Health Connect, updates UI state,
-   * then triggers BE upload if new metrics are found.
-   */
-  const performHcFetch = useCallback(async () => {
     try {
       const freshMetrics = await healthConnectService.fetchLatestMetrics();
       lastHcFetchAtRef.current = Date.now();
@@ -280,17 +104,99 @@ export function useHealthConnectStream({
         setLastSyncTime(healthConnectService.getLastSyncTime());
       }
 
-      // Upload only metrics newer than last successful upload
-      const newMetrics = filterNewMetrics(freshMetrics);
-      if (newMetrics.length > 0) {
-        performBeUpload(newMetrics, beRetryCountRef.current).catch(() => {});
+      if (freshMetrics.length === 0) {
+        setSyncLog((prev) =>
+          [{ ts: Date.now(), status: "no_data" as const, count: 0 }, ...prev].slice(0, 30),
+        );
+        return;
       }
+
+      // Map HC metrics → BoraclePayload (same format as HealthKit / BLE)
+      const newPayloadsForSqlite: BoraclePayload[] = [];
+      for (const metric of freshMetrics) {
+        const payload = UniversalHealthConnectAdapter.mapMetric(metric);
+
+        // Session-level dedup: skip if we already inserted this type+timestamp
+        const typeId = metric.type;
+        const prevInsertedTs = insertedDedupRef.current[typeId] ?? 0;
+        if (payload.timestamp > prevInsertedTs) {
+          insertedDedupRef.current[typeId] = payload.timestamp;
+          newPayloadsForSqlite.push(payload);
+        }
+      }
+
+      if (newPayloadsForSqlite.length === 0) {
+        setSyncLog((prev) =>
+          [{ ts: Date.now(), status: "skipped" as const, count: 0 }, ...prev].slice(0, 30),
+        );
+        return;
+      }
+
+      // ── Write to SQLite queue ─────────────────────────────────────────────
+      const store = getSharedPayloadStore();
+      await store.batchInsert(newPayloadsForSqlite, { skipContractValidation: true });
+
+      // Emit so reactive UI re-queries SQLite immediately
+      const metricTypesSeen = [...new Set(newPayloadsForSqlite.map((p) => p.metric_type))];
+      for (const metricType of metricTypesSeen) {
+        metricEventEmitter.emitNewPayloads({
+          metricType,
+          timestamp: Date.now(),
+          source: "healthconnect",
+        });
+      }
+
+      const unsyncedAfterInsert = await store.unsyncedCount();
+      const quarantinedAfterInsert = await store.quarantinedCount();
+      const prefix = isAuto ? "[AUTO-POLL]" : "[MANUAL]";
+      console.log(
+        `${prefix} [HealthConnect] flush batch → SQLite:`,
+        newPayloadsForSqlite.length,
+        "pending:",
+        unsyncedAfterInsert,
+        "quarantine:",
+        quarantinedAfterInsert,
+      );
+
+      updateSqliteState();
+
+      // ── Drain SQLite → backend via SyncManager ──────────────────────────────
+      const syncManager = getSharedSyncManager();
+      const syncOk = await syncManager.flushOnce();
+
+      const unsyncedAfterFlush = await store.unsyncedCount();
+      const quarantinedAfterFlush = await store.quarantinedCount();
+
+      setSyncLog((prev) =>
+        [
+          {
+            ts: Date.now(),
+            status: (syncOk ? "success" : "error") as SyncLogEntry["status"],
+            count: newPayloadsForSqlite.length,
+            error: syncOk
+              ? undefined
+              : `pending=${unsyncedAfterFlush}, quarantine=${quarantinedAfterFlush}`,
+          },
+          ...prev,
+        ].slice(0, 30),
+      );
     } catch (err) {
       if (!cancelledRef.current) {
         setError(err instanceof Error ? err.message : "HC fetch failed");
+        setSyncLog((prev) =>
+          [
+            {
+              ts: Date.now(),
+              status: "error" as const,
+              count: 0,
+              error: err instanceof Error ? err.message : "Unknown error",
+            },
+            ...prev,
+          ].slice(0, 30),
+        );
       }
     }
-  }, [filterNewMetrics, performBeUpload]);
+  }, [updateSqliteState]);
 
   // ─── Main effect ───────────────────────────────────────────────────────────
 
@@ -309,23 +215,18 @@ export function useHealthConnectStream({
         setIsAuthorized(hasPermission);
 
         if (hasPermission) {
-          await performHcFetch();
+          await performHcFetch(false);
 
-          // Start periodic HC poll (every pollEveryMs, default 5 min)
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
           pollTimerRef.current = setInterval(() => {
-            if (!cancelledRef.current) {
-              performHcFetch().catch(() => {});
-            }
+            if (!cancelledRef.current) performHcFetch(true).catch(() => {});
           }, pollEveryMs);
         }
 
         if (!cancelledRef.current) setIsLoading(false);
       } catch (err) {
         if (!cancelledRef.current) {
-          setError(
-            err instanceof Error ? err.message : "Initialization failed",
-          );
+          setError(err instanceof Error ? err.message : "Initialization failed");
           setIsLoading(false);
         }
       }
@@ -333,9 +234,7 @@ export function useHealthConnectStream({
 
     init().catch(() => {});
 
-    // Foreground resume handler:
-    // - Re-check permissions (catches HC Settings grants)
-    // - Re-fetch HC data only if MIN_FOREGROUND_REFETCH_MS has elapsed since last fetch
+    // Foreground resume: re-check permissions + re-fetch if enough time elapsed
     const subscription = AppState.addEventListener(
       "change",
       async (nextState: AppStateStatus) => {
@@ -349,16 +248,15 @@ export function useHealthConnectStream({
         const hasPermission = await healthConnectService.hasPermissions();
 
         if (!isAuthorizedRef.current && hasPermission) {
-          // Newly authorized — start polling
           isAuthorizedRef.current = true;
           setIsAuthorized(true);
           setError(null);
 
-          await performHcFetch();
+          await performHcFetch(false);
 
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
           pollTimerRef.current = setInterval(() => {
-            if (!cancelledRef.current) performHcFetch().catch(() => {});
+            if (!cancelledRef.current) performHcFetch(true).catch(() => {});
           }, pollEveryMs);
           return;
         }
@@ -366,7 +264,7 @@ export function useHealthConnectStream({
         if (hasPermission) {
           const elapsed = Date.now() - lastHcFetchAtRef.current;
           if (elapsed >= MIN_FOREGROUND_REFETCH_MS) {
-            performHcFetch().catch(() => {});
+            performHcFetch(true).catch(() => {});
           }
         }
       },
@@ -379,15 +277,11 @@ export function useHealthConnectStream({
     };
   }, [pollEveryMs, performHcFetch]);
 
-  // ─── Manual sync (user-triggered) ─────────────────────────────────────────
+  // ─── Manual sync ─────────────────────────────────────────────────────────────
 
-  const requestSync = async (options?: {
-    daysBack?: number;
-    forceUploadAll?: boolean;
-  }) => {
+  const requestSync = useCallback(async (options?: { daysBack?: number }) => {
     try {
       const daysBack = options?.daysBack ?? 1;
-      const forceUploadAll = options?.forceUploadAll ?? false;
       setSyncStatus("syncing");
       setError(null);
 
@@ -415,68 +309,63 @@ export function useHealthConnectStream({
         return;
       }
 
-      // Manual sync: always fetch + always push all current metrics (bypass dedup)
-      const result = await healthConnectService.syncData(daysBack);
-      setSyncStatus(result.success ? "success" : "error");
-      if (!result.success && result.error) setError(result.error);
-
-      const newMetrics = await healthConnectService.fetchLatestMetrics(daysBack);
+      // Fetch fresh data and sync via the standard queue pipeline
+      const freshMetrics = await healthConnectService.fetchLatestMetrics(daysBack);
       lastHcFetchAtRef.current = Date.now();
-      setMetrics(newMetrics);
+      setMetrics(freshMetrics);
       setLastSyncTime(healthConnectService.getLastSyncTime());
 
-      setSyncLog((prev) =>
-        [
-          {
-            ts: Date.now(),
-            status: (result.success
-              ? "success"
-              : "error") as SyncLogEntry["status"],
-            count: result.count ?? newMetrics.length,
-            error: result.error,
-          },
-          ...prev,
-        ].slice(0, 30),
-      );
+      if (freshMetrics.length === 0) {
+        setSyncStatus("success");
+        setSyncLog((prev) =>
+          [{ ts: Date.now(), status: "no_data" as const, count: 0 }, ...prev].slice(0, 30),
+        );
+        setTimeout(() => setSyncStatus("idle"), 2000);
+        return;
+      }
 
-      // Force BE upload of all metrics (reset dedup refs for this call)
-      if (newMetrics.length > 0 && forceUploadAll) {
-        // Reset lastUploaded temporarily so all metrics are considered "new"
-        const savedUploaded = new Map(lastUploadedRef.current);
-        lastUploadedRef.current = new Map();
-        beNextAllowedAtRef.current = 0;
-        try {
-          await performBeUpload(newMetrics, 0);
-        } finally {
-          // Restore any timestamps that may have been set during upload
-          for (const [k, v] of savedUploaded) {
-            if (!lastUploadedRef.current.has(k)) {
-              lastUploadedRef.current.set(k, v);
-            }
-          }
+      // Map + dedup + insert
+      const payloads: BoraclePayload[] = [];
+      for (const metric of freshMetrics) {
+        const p = UniversalHealthConnectAdapter.mapMetric(metric);
+        const typeId = metric.type;
+        const prevTs = insertedDedupRef.current[typeId] ?? 0;
+        if (p.timestamp > prevTs) {
+          insertedDedupRef.current[typeId] = p.timestamp;
+          payloads.push(p);
         }
       }
 
+      if (payloads.length > 0) {
+        const store = getSharedPayloadStore();
+        await store.batchInsert(payloads, { skipContractValidation: true });
+        updateSqliteState();
+
+        const syncManager = getSharedSyncManager();
+        await syncManager.flushOnce();
+      }
+
+      setSyncStatus("success");
+      setSyncLog((prev) =>
+        [
+          { ts: Date.now(), status: "success" as const, count: freshMetrics.length },
+          ...prev,
+        ].slice(0, 30),
+      );
       setTimeout(() => setSyncStatus("idle"), 2000);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Sync request failed";
+      const message = err instanceof Error ? err.message : "Sync request failed";
       setSyncStatus("error");
       setError(message);
       setSyncLog((prev) =>
         [
-          {
-            ts: Date.now(),
-            status: "error" as const,
-            count: 0,
-            error: message,
-          },
+          { ts: Date.now(), status: "error" as const, count: 0, error: message },
           ...prev,
         ].slice(0, 30),
       );
       setTimeout(() => setSyncStatus("idle"), 2000);
     }
-  };
+  }, [isAuthorized, updateSqliteState]);
 
   return {
     isAuthorized,
@@ -487,8 +376,5 @@ export function useHealthConnectStream({
     error,
     requestSync,
     syncLog,
-    beUploadStatus,
-    beUploadLog,
-    lastBeUploadTime,
   } as HealthConnectStreamState;
 }

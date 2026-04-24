@@ -170,19 +170,22 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
 
       if (ok) {
         setLastSyncAt(Date.now());
-        setSyncState(pendingCount > 0 ? 'error' : 'idle');
-        return 'success';
-      } else {
-        setSyncState(pendingCount > 0 ? 'error' : 'idle');
-        return 'no_data';
       }
+
+      // Read the fresh pending count directly from the store (not from React
+      // closure) so syncState is set correctly even when refreshPendingCount's
+      // setState hasn't committed yet.
+      const freshCount = await getSharedPayloadStore().unsyncedCount();
+      setSyncState(freshCount > 0 ? 'error' : 'idle');
+      return ok ? 'success' : 'no_data';
     } catch {
-      setSyncState(pendingCount > 0 ? 'error' : 'idle');
+      const freshCount = await getSharedPayloadStore().unsyncedCount();
+      setSyncState(freshCount > 0 ? 'error' : 'idle');
       return 'error';
     } finally {
       setIsSyncing(false);
     }
-  }, [refreshPendingCount]); // Note: pendingCount dependency intentionally omitted — we refresh from DB in the body.
+  }, [refreshPendingCount]);
 
   const value = useMemo<SyncHubContextValue>(
     () => ({

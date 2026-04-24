@@ -2,6 +2,7 @@ import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { apiCall } from '@/services/apiClient';
 import { mapBleBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/bleIngestMapper';
 import { mapHealthKitBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/healthKitIngestMapper';
+import { mapHCBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/hcIngestMapper';
 import { getAuthCredentials } from '@/services/tokenManager';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
@@ -114,12 +115,17 @@ export class SyncManager {
       return true;
     }
 
-    const bleBatch = batch.filter(item => !item.device_id.startsWith('healthkit:'));
+    const bleBatch = batch.filter(item =>
+      !item.device_id.startsWith('healthkit:') &&
+      !item.device_id.startsWith('healthconnect:')
+    );
     const hkBatch = batch.filter(item => item.device_id.startsWith('healthkit:'));
+    const hcBatch = batch.filter(item => item.device_id.startsWith('healthconnect:'));
 
     const groups = [];
     if (bleBatch.length > 0) groups.push({ source: 'BLE', data: bleBatch });
     if (hkBatch.length > 0) groups.push({ source: 'HEALTH_KIT', data: hkBatch });
+    if (hcBatch.length > 0) groups.push({ source: 'HEALTH_CONNECT', data: hcBatch });
 
     let anySuccess = false;
 
@@ -127,12 +133,12 @@ export class SyncManager {
       const dbIds = group.data.map((it) => it.db_id).filter((v): v is number => typeof v === 'number');
 
       try {
-        if (group.source === 'HEALTH_KIT') {
+        if (group.source === 'HEALTH_KIT' || group.source === 'HEALTH_CONNECT') {
           const credentials = await getAuthCredentials();
           const userId = credentials?.userId?.trim();
           if (!userId) {
             await this.store.markSyncedAndDelete(dbIds);
-            this.logSyncEvent('SKIP_HEALTHKIT_UNAUTHENTICATED', {
+            this.logSyncEvent('SKIP_UNAUTHENTICATED', {
               source: group.source,
               droppedCount: dbIds.length,
             });
@@ -148,7 +154,9 @@ export class SyncManager {
 
         const mapped = group.source === 'BLE'
           ? await mapBleBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
-          : await mapHealthKitBatchToUnifiedIngestPayloadV1(group.data, syncOptions);
+          : group.source === 'HEALTH_CONNECT'
+            ? await mapHCBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
+            : await mapHealthKitBatchToUnifiedIngestPayloadV1(group.data, syncOptions);
 
         const response = await apiCall<IngestResponse>(this.endpoint, {
           method: 'POST',

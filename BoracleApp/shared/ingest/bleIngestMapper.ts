@@ -340,7 +340,6 @@ function resolveBleDeviceInfo(batch: { device_id: string; device_name: string }[
   deviceName: string | null;
   model: string | null;
 } {
-  // Find the most common device_id in the batch (usually all items are from one device)
   const idCounts = new Map<string, number>();
   for (const item of batch) {
     if (item.device_id) idCounts.set(item.device_id, (idCounts.get(item.device_id) ?? 0) + 1);
@@ -348,20 +347,37 @@ function resolveBleDeviceInfo(batch: { device_id: string; device_name: string }[
   const primaryId = [...idCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   const primaryItem = batch.find((item) => item.device_id === primaryId);
   const rawName = primaryItem?.device_name ?? '';
-  const cleanName = rawName.trim();
+  const cleanName = rawName.trim() || null;
 
-  if (!cleanName || cleanName === 'Unknown') {
-    return {
-      deviceId: null,
-      deviceType: 'Unknown',
-      deviceName: null,
-      model: null,
-    };
+  if (!cleanName) {
+    return { deviceId: null, deviceType: 'BLE_UNKNOWN', deviceName: null, model: null };
+  }
+
+  // Derive a canonical deviceType from the BLE device_id prefix pattern.
+  // BLE device_ids come from the adapter (e.g. "pol_xx:yy:zz:12:34:56" or "unknown").
+  const deviceId = primaryId ?? cleanName;
+  const idLower = deviceId.toLowerCase();
+
+  let deviceType: string;
+  if (idLower.startsWith('pol_')) {
+    deviceType = 'BLE_POLAR_H10';
+  } else if (idLower.startsWith('who_') || idLower.includes('heart')) {
+    deviceType = 'BLE_HEART_RATE_MONITOR';
+  } else if (idLower.includes('scale') || idLower.includes('weight')) {
+    deviceType = 'BLE_BODY_SCALE';
+  } else if (idLower.includes('oximeter') || idLower.includes('spo2')) {
+    deviceType = 'BLE_OXIMETER';
+  } else if (idLower.includes('bp_') || idLower.includes('bloodpressure')) {
+    deviceType = 'BLE_BLOOD_PRESSURE_MONITOR';
+  } else if (idLower.startsWith('ble_')) {
+    deviceType = 'BLE_GENERIC';
+  } else {
+    deviceType = 'BLE_UNKNOWN';
   }
 
   return {
-    deviceId: primaryId,
-    deviceType: cleanName,
+    deviceId,
+    deviceType,
     deviceName: cleanName,
     model: cleanName,
   };

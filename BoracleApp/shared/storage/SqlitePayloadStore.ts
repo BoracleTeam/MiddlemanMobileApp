@@ -66,14 +66,13 @@ export class SqlitePayloadStore {
     const skipValidation = opts?.skipContractValidation ?? false;
     try {
       const db = this.getDatabase();
-      const result = db.withTransactionSync(() => {
-        let inserted = 0;
+      let insertedCount = 0;
+      await db.withTransactionAsync(async () => {
         for (const p of payloads) {
           if (skipValidation) {
             // HealthKit / HealthConnect payloads may use metric types not defined in
             // BORACLE_PAYLOAD_CONTRACTS. Insert as-is without validation.
-            const stmt = db.prepareSync(QUERIES.INSERT_PAYLOAD);
-            stmt.executeSync([
+            await db.runAsync(QUERIES.INSERT_PAYLOAD, [
               p.device_id,
               p.device_name ?? 'Unknown',
               p.metric_type,
@@ -81,7 +80,7 @@ export class SqlitePayloadStore {
               p.unit ?? 'raw',
               p.timestamp,
             ]);
-            inserted++;
+            insertedCount++;
             continue;
           }
 
@@ -103,8 +102,7 @@ export class SqlitePayloadStore {
           }
 
           const normalized = validation.normalizedPayload;
-          const stmt = db.prepareSync(QUERIES.INSERT_PAYLOAD);
-          stmt.executeSync([
+          await db.runAsync(QUERIES.INSERT_PAYLOAD, [
             normalized.device_id,
             normalized.device_name,
             normalized.metric_type,
@@ -112,12 +110,11 @@ export class SqlitePayloadStore {
             normalized.unit,
             normalized.timestamp,
           ]);
-          inserted++;
+          insertedCount++;
         }
-        return inserted;
       });
 
-      const insertedCount = result ?? 0;
+      console.debug(`[SqlitePayloadStore] batchInsert: received=${payloads.length}, insertedCount=${insertedCount}`);
       if (insertedCount > 0) {
         // Guardrail: after every successful insert burst, enforce a physical DB-size cap.
         // This prevents long offline sessions from growing SQLite without bound.
@@ -205,46 +202,33 @@ export class SqlitePayloadStore {
       let retriedCount = 0;
       let quarantinedCount = 0;
 
-      db.withTransactionSync(() => {
-        const incrementStmt = db.prepareSync(`
-          UPDATE payloads
-          SET retry_count = COALESCE(retry_count, 0) + 1,
-              last_error_code = ?,
-              last_error_message = ?
-          WHERE id = ?
-            AND synced_at IS NULL
-            AND deleted_at IS NULL
-            AND quarantined_at IS NULL
-        `);
-
-        const quarantineStmt = db.prepareSync(`
-          UPDATE payloads
-          SET quarantined_at = ?,
-              quarantine_reason = ?
-          WHERE id = ?
-            AND synced_at IS NULL
-            AND deleted_at IS NULL
-            AND quarantined_at IS NULL
-            AND COALESCE(retry_count, 0) >= ?
-        `);
-
+      db.withTransactionAsync(async () => {
         for (const dbId of dbIds) {
-          const incrementResult = incrementStmt.executeSync([
-            options.errorCode ?? null,
-            options.errorMessage ?? null,
-            dbId,
-          ]);
+          const incrementResult = await db.runAsync(`
+            UPDATE payloads
+            SET retry_count = COALESCE(retry_count, 0) + 1,
+                last_error_code = ?,
+                last_error_message = ?
+            WHERE id = ?
+              AND synced_at IS NULL
+              AND deleted_at IS NULL
+              AND quarantined_at IS NULL
+          `, [options.errorCode ?? null, options.errorMessage ?? null, dbId]);
           const changedByRetry = Number((incrementResult as any)?.changes ?? 0);
           if (changedByRetry > 0) {
             retriedCount += 1;
           }
 
-          const quarantineResult = quarantineStmt.executeSync([
-            now,
-            options.quarantineReason,
-            dbId,
-            Math.max(1, options.maxRetryCount),
-          ]);
+          const quarantineResult = await db.runAsync(`
+            UPDATE payloads
+            SET quarantined_at = ?,
+                quarantine_reason = ?
+            WHERE id = ?
+              AND synced_at IS NULL
+              AND deleted_at IS NULL
+              AND quarantined_at IS NULL
+              AND COALESCE(retry_count, 0) >= ?
+          `, [now, options.quarantineReason, dbId, Math.max(1, options.maxRetryCount)]);
           const changedByQuarantine = Number((quarantineResult as any)?.changes ?? 0);
           if (changedByQuarantine > 0) {
             quarantinedCount += 1;
