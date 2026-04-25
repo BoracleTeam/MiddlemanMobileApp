@@ -14,7 +14,6 @@ import {
   initialize,
   openHealthConnectSettings,
   readRecords,
-  requestPermission,
 } from "react-native-health-connect";
 
 const PERMISSION_RECORD_TYPES = [
@@ -148,7 +147,10 @@ export class HealthConnectService {
   }
 
   /**
-   * Request permission to read health data
+   * Request permission to read health data.
+   * Opens Health Connect settings so user can grant permissions manually.
+   * This avoids calling the native requestPermission() which crashes on some devices
+   * due to HealthConnectPermissionDelegate not being initialized.
    */
   async requestPermissions(): Promise<boolean> {
     try {
@@ -158,32 +160,27 @@ export class HealthConnectService {
         return false;
       }
 
-      const requestedPermissions = PERMISSION_RECORD_TYPES.map(
-        (recordType) => ({
-          accessType: "read" as const,
-          recordType,
-        }),
+      // Open Health Connect settings for user to grant permissions manually.
+      // This avoids the native requestPermission() call which crashes on some devices.
+      console.log(
+        "[HealthConnectService] Opening Health Connect settings for manual permission grant",
       );
+      await openHealthConnectSettings();
 
-      const grantedPermissions = await requestPermission(requestedPermissions);
-
+      // Check permissions again after user returns from settings
+      const grantedPermissions = await getGrantedPermissions();
       const anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
         grantedPermissions.some(
           (p) => p.accessType === "read" && p.recordType === recordType,
         ),
       );
+
       console.log(
-        "[HealthConnectService] Permission request result:",
+        "[HealthConnectService] After settings open - Granted permissions:",
         JSON.stringify(grantedPermissions),
         "anyGranted:",
         anyGranted,
       );
-
-      if (!anyGranted) {
-        // Dialog was blocked (previously denied) or HC didn't recognise this app.
-        // Open HC settings so user can grant manually.
-        await this.tryOpenSettingsFallback("permission-not-granted");
-      }
 
       return anyGranted;
     } catch (error) {
