@@ -107,6 +107,24 @@ type AppTranslationKey =
   | 'home.pipeline.justNow'
   | 'home.pipeline.fewSecAgo'
   | 'home.pipeline.syncNowWithCount'
+  | 'home.pipeline.stages.collecting'
+  | 'home.pipeline.stages.collectingSub'
+  | 'home.pipeline.stages.queued'
+  | 'home.pipeline.stages.queuedSub'
+  | 'home.pipeline.stages.syncing'
+  | 'home.pipeline.stages.syncingSub'
+  | 'home.pipeline.stages.synced'
+  | 'home.pipeline.stages.syncedSub'
+  | 'home.pipeline.stages.error'
+  | 'home.pipeline.stages.errorSub'
+  | 'home.pipeline.stages.idle'
+  | 'home.pipeline.stages.idleSub'
+  | 'home.pipeline.noDataYet'
+  | 'home.pipeline.offline'
+  | 'home.pipeline.records'
+  | 'home.pipeline.ms'
+  | 'home.pipeline.syncNow'
+  | 'home.pipeline.syncing'
   | 'home.metricCard.addMetric'
   | 'home.metricCard.moreMetrics'
   | 'home.metric.steps'
@@ -351,6 +369,24 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'VỪA XONG',
     'home.pipeline.fewSecAgo': 'VÀI GIÂY TRƯỚC',
     'home.pipeline.syncNowWithCount': 'ĐỒNG BỘ NGAY',
+    'home.pipeline.stages.collecting': 'Thu thập',
+    'home.pipeline.stages.collectingSub': 'BLE · HealthKit',
+    'home.pipeline.stages.queued': 'Đã xếp hàng',
+    'home.pipeline.stages.queuedSub': 'SQLite buffer',
+    'home.pipeline.stages.syncing': 'Đang đồng bộ',
+    'home.pipeline.stages.syncingSub': 'Uploading...',
+    'home.pipeline.stages.synced': 'Đã đồng bộ',
+    'home.pipeline.stages.syncedSub': 'Backend confirmed',
+    'home.pipeline.stages.error': 'Lỗi',
+    'home.pipeline.stages.errorSub': 'Sync thất bại',
+    'home.pipeline.stages.idle': 'Đang chờ',
+    'home.pipeline.stages.idleSub': 'Không có dữ liệu',
+    'home.pipeline.noDataYet': 'Chưa có dữ liệu',
+    'home.pipeline.offline': 'Offline',
+    'home.pipeline.records': 'bản ghi',
+    'home.pipeline.ms': 'ms',
+    'home.pipeline.syncNow': 'ĐỒNG BỘ NGAY',
+    'home.pipeline.syncing': 'Đang đồng bộ...',
     'home.metricCard.addMetric': 'Thêm chỉ số',
     'home.metricCard.moreMetrics': 'Thêm metrics',
     'home.metric.steps': 'Số bước',
@@ -594,6 +630,24 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.pipeline.justNow': 'JUST NOW',
     'home.pipeline.fewSecAgo': 'A FEW SEC AGO',
     'home.pipeline.syncNowWithCount': 'SYNC NOW',
+    'home.pipeline.stages.collecting': 'Collection',
+    'home.pipeline.stages.collectingSub': 'BLE · HealthKit',
+    'home.pipeline.stages.queued': 'Queued',
+    'home.pipeline.stages.queuedSub': 'SQLite buffer',
+    'home.pipeline.stages.syncing': 'Syncing',
+    'home.pipeline.stages.syncingSub': 'Uploading...',
+    'home.pipeline.stages.synced': 'Synced',
+    'home.pipeline.stages.syncedSub': 'Backend confirmed',
+    'home.pipeline.stages.error': 'Error',
+    'home.pipeline.stages.errorSub': 'Sync failed',
+    'home.pipeline.stages.idle': 'Idle',
+    'home.pipeline.stages.idleSub': 'No data',
+    'home.pipeline.noDataYet': 'No data yet',
+    'home.pipeline.offline': 'Offline',
+    'home.pipeline.records': 'records',
+    'home.pipeline.ms': 'ms',
+    'home.pipeline.syncNow': 'SYNC NOW',
+    'home.pipeline.syncing': 'Syncing...',
     'home.metricCard.addMetric': 'Add Metric',
     'home.metricCard.moreMetrics': 'More Metrics',
     'home.metric.steps': 'Steps',

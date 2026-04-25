@@ -11,9 +11,15 @@
  * - networkStatus updates via expo-network listeners.
  * - syncState transitions happen on forceSync() calls.
  * - SyncManager.start() is called on mount, stop() on unmount.
+ *
+ * Pipeline events (for PipelineStageCard):
+ * - 'OFFLINE' emitted when network goes down
+ * - 'SYNCING' emitted when flushOnce() begins
+ * - 'SYNCED' emitted on successful flush (HTTP ACCEPTED/PARTIAL)
+ * - 'ERROR'  emitted on flush failure
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Network } from 'expo-network';
+import { getNetworkStateAsync, addNetworkStateListener } from 'expo-network';
 import { getSharedPayloadStore } from '@/shared/storage/syncRuntime';
 import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
@@ -85,7 +91,7 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
 
     void (async () => {
       try {
-        const state = await Network.getNetworkStateAsync();
+        const state = await getNetworkStateAsync();
         if (!isMounted) return;
         const online = Boolean(state.isConnected && state.isInternetReachable !== false);
         setNetworkStatus(online ? 'online' : 'offline');
@@ -97,11 +103,10 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
     let cleanup: (() => void) | undefined;
     try {
       if (
-        typeof Network !== 'undefined' &&
-        Network.addNetworkStateListener != null &&
-        typeof Network.addNetworkStateListener === 'function'
+        addNetworkStateListener != null &&
+        typeof addNetworkStateListener === 'function'
       ) {
-        const listener = Network.addNetworkStateListener((state) => {
+        const listener = addNetworkStateListener((state: { isConnected?: boolean; isInternetReachable?: boolean | null }) => {
           if (!isMounted) return;
           const online = Boolean(state.isConnected && state.isInternetReachable !== false);
           const next = online ? 'online' : 'offline';
@@ -146,9 +151,13 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
   const forceSync = useCallback(async (): Promise<SyncResult> => {
     // Step A: Network check — if offline, reject immediately without touching SyncManager.
     try {
-      const state = await Network.getNetworkStateAsync();
+      const state = await getNetworkStateAsync();
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
       if (!online) {
+        metricEventEmitter.emitPipelineStage('OFFLINE', {
+          recordsCount: pendingCount,
+          message: 'No network — sync skipped',
+        });
         return 'offline';
       }
     } catch {
@@ -161,6 +170,11 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
     }
     setIsSyncing(true);
 
+    // Emit SYNCING pipeline event
+    const preSyncCount = pendingCount;
+    const syncStartMs = Date.now();
+    metricEventEmitter.emitSyncing(preSyncCount);
+
     try {
       const manager = getSharedSyncManager();
       const ok = await manager.flushOnce();
@@ -168,8 +182,15 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
       // Refresh pending count after sync.
       await refreshPendingCount();
 
+      const latencyMs = Date.now() - syncStartMs;
       if (ok) {
         setLastSyncAt(Date.now());
+        metricEventEmitter.emitSynced(preSyncCount, latencyMs);
+      } else {
+        metricEventEmitter.emitPipelineStage('QUEUED', {
+          recordsCount: pendingCount,
+          message: 'No data to sync',
+        });
       }
 
       // Read the fresh pending count directly from the store (not from React
@@ -178,9 +199,10 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
       const freshCount = await getSharedPayloadStore().unsyncedCount();
       setSyncState(freshCount > 0 ? 'error' : 'idle');
       return ok ? 'success' : 'no_data';
-    } catch {
+    } catch (e: any) {
       const freshCount = await getSharedPayloadStore().unsyncedCount();
       setSyncState(freshCount > 0 ? 'error' : 'idle');
+      metricEventEmitter.emitError('Sync failed', e?.message ?? String(e));
       return 'error';
     } finally {
       setIsSyncing(false);

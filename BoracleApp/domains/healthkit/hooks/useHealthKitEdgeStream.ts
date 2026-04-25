@@ -76,6 +76,10 @@ export function useHealthKitEdgeStream() {
     }
 
     logHkSync('BAT DAU fetchLatestData, isAuto=' + String(isAuto));
+
+    // Emit COLLECTING pipeline event when HealthKit fetch starts
+    metricEventEmitter.emitCollecting(0, 'HealthKit');
+
     try {
       if (!isAuto) {
          setHasStartedSync(true);
@@ -133,12 +137,16 @@ export function useHealthKitEdgeStream() {
 
         const insertedCount = await store.batchInsert(newPayloadsForSqlite, { skipContractValidation: true });
 
+        // Emit pipeline stage events
+        metricEventEmitter.emitQueued(newPayloadsForSqlite.length);
+
         // Emit event so reactive UI re-queries SQLite immediately.
         const metricTypesSeen = [...new Set(newPayloadsForSqlite.map((p) => p.metric_type))];
         for (const metricType of metricTypesSeen) {
           metricEventEmitter.emitNewPayloads({
             metricType,
             timestamp: Date.now(),
+            count: newPayloadsForSqlite.filter((p) => p.metric_type === metricType).length,
             source: 'healthkit',
           });
         }

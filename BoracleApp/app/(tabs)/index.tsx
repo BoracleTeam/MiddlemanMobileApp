@@ -33,6 +33,7 @@ import {
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
+import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
 
 /* ============================================================
    Types
@@ -2372,90 +2373,12 @@ export default function HomeScreen() {
         </View>
 
         {/* ---- BORACLE DATA PIPELINE ---- */}
-        <View style={[styles.pipelineCard, { backgroundColor: ui.pipelineBg }]}>
-          <View style={styles.pipelineTopRow}>
-            <View>
-              <Text style={styles.pipelineTitle}>{t('home.pipeline.title')}</Text>
-              <Text style={styles.pipelineSub}>{t('home.pipeline.subtitle')}</Text>
-            </View>
-            <View style={styles.pipelineSyncIndicator}>
-              <MaterialIcons
-                name={
-                  syncState === 'ok'
-                    ? 'check-circle'
-                    : syncState === 'pending'
-                    ? 'sync'
-                    : 'error'
-                }
-                size={20}
-                color={
-                  syncState === 'ok'
-                    ? '#4ade80'
-                    : syncState === 'pending'
-                    ? '#fde047'
-                    : '#f87171'
-                }
-              />
-              <Text style={styles.pipelineSyncIndicatorText}>
-                {syncState === 'ok'
-                  ? t('home.sync.cloudSynced')
-                  : syncState === 'pending'
-                  ? `${formatCount(unsynced, language)} pending`
-                  : t('home.sync.error')}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.pipelineStepsRow}>
-            {[
-              { icon: 'sensors' as const, label: t('home.pipeline.collect'), sub: 'BLE · HealthKit' },
-              { icon: 'memory' as const, label: t('home.pipeline.process'), sub: 'Dedupe · Normalize' },
-              { icon: 'cloud-upload' as const, label: t('home.pipeline.store'), sub: 'Backend API' },
-            ].map((step, idx) => (
-              <Fragment key={step.label}>
-                {idx > 0 && (
-                  <View
-                    style={[
-                      styles.pipelineStepLine,
-                      { backgroundColor: ui.pipelineLine },
-                    ]}
-                  />
-                )}
-                <View style={styles.pipelineStepWrap}>
-                  <View style={styles.pipelineStepIconWrap}>
-                    <MaterialIcons name={step.icon} size={17} color="rgba(255,255,255,0.9)" />
-                  </View>
-                  <Text style={styles.pipelineStepLabel}>{step.label}</Text>
-                  <Text style={styles.pipelineStepSub}>{step.sub}</Text>
-                </View>
-              </Fragment>
-            ))}
-          </View>
-
-          <View style={styles.pipelineFooter}>
-            <Text style={styles.pipelineLastSync}>
-              {t('home.pipeline.lastSync')}: {lastSyncLabel}
-            </Text>
-            <Pressable
-              onPress={handleSyncNow}
-              disabled={syncing}
-              style={({ pressed }) => [
-                styles.pipelineSyncButton,
-                pressed && styles.cardPressed,
-              ]}>
-              <MaterialIcons
-                name="sync"
-                size={14}
-                color="#ffffff"
-              />
-              <Text style={styles.pipelineSyncButtonText}>
-                {syncing
-                  ? t('home.sync.syncing')
-                  : `${t('home.pipeline.syncNowWithCount')} (${formatCount(unsynced, language)})`}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
+        <PipelineStageCard
+          onSyncPress={handleSyncNow}
+          onStagePress={(stage) => {
+            console.info('[HomeScreen] Pipeline stage pressed:', stage);
+          }}
+        />
 
         <View style={{ height: 24 }} />
       </ScrollView>

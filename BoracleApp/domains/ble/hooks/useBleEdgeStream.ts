@@ -121,6 +121,7 @@ export function useBleEdgeStream() {
           metricEventEmitter.emitNewPayloads({
             metricType,
             timestamp: Date.now(),
+            count: 1,
             source: 'ble',
           });
         }
