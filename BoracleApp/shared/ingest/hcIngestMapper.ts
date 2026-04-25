@@ -315,10 +315,10 @@ function resolvePlatform(): "ANDROID" | "IOS" | "WEB" {
   return "WEB";
 }
 
-function resolveDeviceType(): "APPLE_HEALTH" | "HEALTH_CONNECT" | "WEB_CLIENT" {
-  if (Platform.OS === "ios") return "APPLE_HEALTH";
-  if (Platform.OS === "android") return "HEALTH_CONNECT";
-  return "WEB_CLIENT";
+function resolveDeviceType(): string {
+  if (Platform.OS === 'ios') return 'IOS_PHONE';
+  if (Platform.OS === 'android') return 'ANDROID_PHONE';
+  return 'WEB_CLIENT';
 }
 
 function resolveManufacturer(): string | undefined {
@@ -381,6 +381,10 @@ function uuidFromHexHash(value: string): string {
  * UniversalHealthConnectAdapter) into the UnifiedIngestPayloadV1 format
  * that SyncManager uses for all three sources (BLE, HealthKit, HealthConnect).
  */
+
+// Maximum age for Health Connect data (24 hours) - backend rejects data too old
+const MAX_HC_DATA_AGE_MS = 24 * 60 * 60 * 1000;
+
 export async function mapHCBatchToUnifiedIngestPayloadV1(
   batch: Array<BoraclePayload & { db_id?: number }>,
   options: { syncMode?: BleSyncMode; networkType?: string; retryCount?: number } = {}
@@ -389,6 +393,21 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
   const userId = credentials?.userId?.trim();
   if (!userId) {
     throw new Error('Missing signed-in user id for HealthConnect ingest');
+  }
+
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - MAX_HC_DATA_AGE_MS;
+
+  // Filter out data older than MAX_HC_DATA_AGE_MS to avoid backend rejection
+  const validBatch = batch.filter((item) => item.timestamp >= cutoffMs);
+
+  if (validBatch.length === 0) {
+    // Return empty envelope for old data (will be marked as synced)
+    throw new Error('All HC data is too old to sync (older than 24h)');
+  }
+
+  if (validBatch.length < batch.length) {
+    console.info(`[hcIngestMapper] Filtered ${batch.length - validBatch.length} old HC records, keeping ${validBatch.length}`);
   }
 
   const nowIso = new Date().toISOString();
@@ -403,7 +422,7 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
   const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-  const observationResults = await Promise.all(batch.map((item) => mapObservationFromPayload(item)));
+  const observationResults = await Promise.all(validBatch.map((item) => mapObservationFromPayload(item)));
   const observations = observationResults.map((entry) => entry.observation);
   const observationDbIdByObservationId = observationResults.reduce<Record<string, number>>((acc, entry) => {
     if (typeof entry.dbId === 'number') {
@@ -419,7 +438,7 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
     .at(-1);
 
   const batchSignature = JSON.stringify(
-    batch.map((item) => ({
+    validBatch.map((item) => ({
       device_id: item.device_id,
       metric_type: item.metric_type,
       unit: item.unit,
@@ -469,10 +488,11 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
       sourceRawType: 'HEALTHCONNECT_SQLITE_BATCH',
       sourceRawVersion: '1',
       payload: {
-        batchSize: batch.length,
-        dbIds: batch.map((item) => item.db_id).filter((v): v is number => typeof v === 'number'),
+        batchSize: validBatch.length,
+        originalBatchSize: batch.length,
+        dbIds: validBatch.map((item) => item.db_id).filter((v): v is number => typeof v === 'number'),
       },
-      ingestWarnings: batch.length > 100 ? ['batch_aggregated_for_sync'] : [],
+      ingestWarnings: validBatch.length > 100 ? ['batch_aggregated_for_sync'] : [],
     },
     tags: { source: 'HEALTH_CONNECT' },
     trace: {
@@ -519,7 +539,7 @@ async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number
       unit: mapUnitFromPayload(item.unit),
       capturedAt,
       source: 'HEALTH_CONNECT' as const,
-      valueSource: 'health_connect_sdk' as const,
+      valueSource: 'system_api' as const,
       measurementMethod: 'SYSTEM_API' as const,
       dataQuality: 'HIGH' as const,
       secondaryValues,

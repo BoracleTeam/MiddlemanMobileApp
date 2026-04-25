@@ -1,6 +1,6 @@
 import { subscribeToChanges, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '@/domains/healthkit/adapters/UniversalHealthKitAdapter';
-import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { getAuthCredentials } from '@/services/tokenManager';
 
@@ -42,7 +42,7 @@ export function initHealthKitBackgroundObservers() {
           });
 
           // Trigger immediate flush to backend (if network allows) to guarantee Phase 4 Backend delivery
-          const syncManager = getSharedSyncManager();
+          const syncManager = await getSharedSyncManagerAsync();
           await syncManager.flushOnce();
           
           console.log(`[HealthKitBackgroundTask] Successfully mapped and stored background sample for ${typeId}`);

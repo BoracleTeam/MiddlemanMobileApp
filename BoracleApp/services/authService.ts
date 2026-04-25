@@ -184,10 +184,16 @@ export async function signInWithGoogle(payload: GoogleSignInPayload): Promise<Au
     body: JSON.stringify(payload),
   });
 
+  console.log('[AuthService] signInWithGoogle status:', response.status, response.statusText);
+
   if (!response.ok) {
-    throw new Error(await parseErrorMessage(response));
+    const errorText = await response.text();
+    console.log('[AuthService] signInWithGoogle error body:', errorText);
+    throw new Error(errorText || `HTTP ${response.status}`);
   }
 
-  return response.json();
+  const resultText = await response.text();
+  console.log('[AuthService] signInWithGoogle response body:', resultText);
+  return JSON.parse(resultText) as AuthResponse;
 }
 

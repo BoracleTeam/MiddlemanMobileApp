@@ -27,6 +27,10 @@ function resolveSyncIntervalMs(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
 }
 
+export async function initSyncRuntime(): Promise<void> {
+  await ensureStoreInitialized();
+}
+
 export function getSharedPayloadStore(): SqlitePayloadStore {
   return sharedStore;
 }

@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
@@ -271,7 +271,7 @@ export default function ProfileScreen() {
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
     try {
-      const manager = getSharedSyncManager();
+      const manager = await getSharedSyncManagerAsync();
       const ok = await manager.flushOnce();
       await refreshStats();
       if (ok) setLastSyncAt(Date.now());

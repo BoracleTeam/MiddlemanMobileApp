@@ -28,6 +28,7 @@ import {
   useAppPreferences,
 } from "@/shared/preferences/AppPreferencesContext";
 import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import { initSyncRuntime } from "@/shared/storage/syncRuntime";
 
 // Initialize background observers here so headless JS can trigger them
 const healthKitManager = new HealthKitManagerService();
@@ -84,6 +85,13 @@ function RootNavigator() {
   const router = useRouter();
   const pathname = usePathname();
   const segments = useSegments();
+
+  // Initialize sync runtime (SQLite database) on app start
+  useEffect(() => {
+    void initSyncRuntime().catch((e) => {
+      console.warn('[RootLayout] Failed to init sync runtime:', e);
+    });
+  }, []);
 
   // Android: save sync credentials + schedule WorkManager job when auth state changes.
   // iOS: background fetch is registered at module level above; just keep credentials fresh.

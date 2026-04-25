@@ -8,7 +8,7 @@ import { GattDiscoveryServiceUUIDs } from '@/domains/ble/adapters/GattRegistry';
 import { DataBuffer } from '@/shared/storage/DataBuffer';
 import { getSharedPayloadStore } from '@/shared/storage/syncRuntime';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
-import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { upsertBleDevice } from '@/services/bleDeviceService';
 import { liveDevicesRef, metricTypeToLiveKey } from '@/shared/context/LiveMetricsContext';
@@ -34,7 +34,6 @@ export function useBleEdgeStream() {
   const buffer = useMemo(() => new DataBuffer(5000), []);
   const store = useMemo(() => getSharedPayloadStore(), []);
   const adapter = useMemo(() => new UniversalGattAdapter(), []);
-  const syncManager = useMemo(() => getSharedSyncManager(), []);
 
   const [status, setStatus] = useState<'idle' | 'scanning' | 'connecting' | 'listening' | 'error'>('idle');
   const [sqliteState, setSqliteState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -138,6 +137,7 @@ export function useBleEdgeStream() {
         // Trigger an immediate upload attempt right after durable local persistence.
         // This avoids waiting for the periodic 60s sync tick when network is already available.
         logBleSync('Bat dau goi API dong bo ngay sau khi luu SQLite');
+        const syncManager = await getSharedSyncManagerAsync();
         const syncOk = await syncManager.flushOnce();
 
         const unsyncedAfterFlush = await store.unsyncedCount();
@@ -158,7 +158,7 @@ export function useBleEdgeStream() {
         dbBatchFlushInFlightRef.current = false;
       }
     },
-    [logBleSync, store, syncManager, metricEventEmitter]
+    [logBleSync, store, metricEventEmitter]
   );
 
   const pushPayload = useCallback(

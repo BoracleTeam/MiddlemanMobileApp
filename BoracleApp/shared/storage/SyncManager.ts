@@ -152,17 +152,57 @@ export class SyncManager {
           retryCount: this.consecutiveFailures,
         };
 
-        const mapped = group.source === 'BLE'
-          ? await mapBleBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
-          : group.source === 'HEALTH_CONNECT'
-            ? await mapHCBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
-            : await mapHealthKitBatchToUnifiedIngestPayloadV1(group.data, syncOptions);
+        let mapped;
+        try {
+          mapped = group.source === 'BLE'
+            ? await mapBleBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
+            : group.source === 'HEALTH_CONNECT'
+              ? await mapHCBatchToUnifiedIngestPayloadV1(group.data, syncOptions)
+              : await mapHealthKitBatchToUnifiedIngestPayloadV1(group.data, syncOptions);
+        } catch (mapperError) {
+          const errorMessage = mapperError instanceof Error ? mapperError.message : String(mapperError);
 
-        const response = await apiCall<IngestResponse>(this.endpoint, {
-          method: 'POST',
-          headers: { 'X-Idempotency-Key': mapped.envelope.idempotencyKey },
-          body: JSON.stringify(mapped.envelope),
+          // If HC data is too old, mark as synced and skip
+          if (group.source === 'HEALTH_CONNECT' && errorMessage.includes('too old')) {
+            await this.store.markSyncedAndDelete(dbIds);
+            this.logSyncEvent('SKIP_OLD_HC_DATA', { source: group.source, droppedCount: dbIds.length });
+            anySuccess = true;
+            continue;
+          }
+
+          throw mapperError;
+        }
+
+        console.info(`[SyncManager] POSTing to ${this.endpoint}`, {
+          source: group.source,
+          envelopeId: mapped.envelope.envelopeId,
+          observations: mapped.envelope.observations.length,
+          firstObs: mapped.envelope.observations[0],
         });
+
+        const payloadJson = JSON.stringify(mapped.envelope);
+        console.info(`[SyncManager] Full payload (${payloadJson.length} chars):`, payloadJson.slice(0, 1000));
+
+        let response: IngestResponse;
+        try {
+          response = await apiCall<IngestResponse>(this.endpoint, {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': mapped.envelope.idempotencyKey },
+            body: payloadJson,
+          });
+        } catch (e) {
+          // Enhanced error logging for 422 validation errors
+          const errorMessage = e instanceof Error ? e.message : String(e);
+          console.error('[SyncManager] API call failed:', {
+            source: group.source,
+            endpoint: this.endpoint,
+            error: errorMessage,
+            envelopeId: mapped.envelope.envelopeId,
+            observationsCount: mapped.envelope.observations.length,
+            firstObservation: mapped.envelope.observations[0],
+          });
+          throw e;
+        }
 
         if (response.status === 'ACCEPTED') {
           await this.store.markSyncedAndDelete(dbIds);
@@ -227,7 +267,13 @@ export class SyncManager {
 
         await this.markFailure('UNEXPECTED_STATUS', { source: group.source, status: response.status ?? 'UNKNOWN' });
       } catch (e) {
-        console.error('[SyncManager] flush group failed:', e);
+        console.error('[SyncManager] flush group failed:', e, {
+          source: group.source,
+          batchSize: dbIds.length,
+          networkType: network.networkType,
+          endpoint: this.endpoint,
+          errorMessage: e instanceof Error ? e.message : String(e),
+        });
         const failureEvent = this.isLikelyNetworkError(e) ? 'NETWORK_FAILED' : 'REQUEST_FAILED';
         await this.markFailure(failureEvent, { source: group.source, batchSize: dbIds.length, networkType: network.networkType });
       }

@@ -10,29 +10,33 @@ import { useColorScheme } from "@/hooks/use-color-scheme";
 import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
 import {
   getSharedPayloadStore,
-  getSharedSyncManager,
+  getSharedSyncManagerAsync,
 } from "@/shared/storage/syncRuntime";
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const { t } = useAppPreferences();
   const store = React.useMemo(() => getSharedPayloadStore(), []);
-  const syncManager = React.useMemo(() => getSharedSyncManager(), []);
   const insets = useSafeAreaInsets();
 
   React.useEffect(() => {
     let isMounted = true;
+    let syncManagerInstance: import('@/shared/storage/SyncManager').SyncManager | null = null;
 
     const startAutoSync = async () => {
       try {
         await store.init();
         if (!isMounted) return;
 
-        // Kick one sync immediately so users do not wait for first interval tick.
-        await syncManager.flushOnce();
+        const manager = await getSharedSyncManagerAsync();
+        syncManagerInstance = manager;
         if (!isMounted) return;
 
-        syncManager.start();
+        // Kick one sync immediately so users do not wait for first interval tick.
+        await manager.flushOnce();
+        if (!isMounted) return;
+
+        manager.start();
       } catch (error) {
         console.error("[TabLayout] Failed to start auto sync:", error);
       }
@@ -42,9 +46,9 @@ export default function TabLayout() {
 
     return () => {
       isMounted = false;
-      syncManager.stop();
+      syncManagerInstance?.stop();
     };
-  }, [store, syncManager]);
+  }, [store]);
 
   return (
     <Tabs

@@ -4,7 +4,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getSharedPayloadStore, getSharedSyncEndpoint, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedPayloadStore, getSharedSyncEndpoint, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 
 function formatAgo(ts: number | null) {
   if (!ts) return '-';
@@ -112,7 +112,7 @@ export default function SyncPreferencesScreen() {
     setSyncing(true);
     setStatus('Syncing...');
     try {
-      const manager = getSharedSyncManager();
+      const manager = await getSharedSyncManagerAsync();
       const ok = await manager.flushOnce();
       await refresh();
       setLastSyncAt(Date.now());

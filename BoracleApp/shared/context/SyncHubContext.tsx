@@ -20,8 +20,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getNetworkStateAsync, addNetworkStateListener } from 'expo-network';
-import { getSharedPayloadStore } from '@/shared/storage/syncRuntime';
-import { getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 
 export type NetworkStatus = 'online' | 'offline';
@@ -129,22 +128,24 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
 
   // ── 4. SyncManager lifecycle ───────────────────────────────────────────────
   useEffect(() => {
-    const manager = getSharedSyncManager();
-
-    // Hydrate initial state from SQLite.
-    void refreshPendingCount();
     void (async () => {
-      try {
-        const store = getSharedPayloadStore();
-        const latestTs = await store.latestPayloadTimestamp();
-        if (latestTs) setLastSyncAt(latestTs);
-      } catch { /* best-effort */ }
-    })();
+      const manager = await getSharedSyncManagerAsync();
 
-    manager.start();
-    return () => {
-      manager.stop();
-    };
+      // Hydrate initial state from SQLite.
+      void refreshPendingCount();
+      void (async () => {
+        try {
+          const store = getSharedPayloadStore();
+          const latestTs = await store.latestPayloadTimestamp();
+          if (latestTs) setLastSyncAt(latestTs);
+        } catch { /* best-effort */ }
+      })();
+
+      manager.start();
+      return () => {
+        manager.stop();
+      };
+    })();
   }, [refreshPendingCount]);
 
   // ── 5. Force Sync ──────────────────────────────────────────────────────────
@@ -176,7 +177,7 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
     metricEventEmitter.emitSyncing(preSyncCount);
 
     try {
-      const manager = getSharedSyncManager();
+      const manager = await getSharedSyncManagerAsync();
       const ok = await manager.flushOnce();
 
       // Refresh pending count after sync.

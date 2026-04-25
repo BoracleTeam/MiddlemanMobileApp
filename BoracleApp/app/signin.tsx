@@ -1,19 +1,13 @@
-import React, { useState } from 'react';
-import { ActivityIndicator, Alert, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as Application from 'expo-application';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import Constants from 'expo-constants';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import Constants from 'expo-constants';
-import * as Application from 'expo-application';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
-import { signIn, signInWithGoogle } from '../services/authService';
-import {
-  clearRememberedEmail,
-  getRememberedEmail,
-  saveAuthCredentials,
-  saveRememberedEmail,
-} from '../services/tokenManager';
+import React, { useState } from 'react';
+import { ActivityIndicator, Alert, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useAuth } from '../contexts/AuthContext';
+import { signIn, signInWithGoogle, GooglePlatform } from '../services/authService';
 import {
   authenticateWithBiometric,
   getBiometricHardwareSupport,
@@ -21,7 +15,12 @@ import {
   isBiometricLoginEnabled,
   saveBiometricLoginCredentials,
 } from '../services/securityService';
-import { useAuth } from '../contexts/AuthContext';
+import {
+  clearRememberedEmail,
+  getRememberedEmail,
+  saveAuthCredentials,
+  saveRememberedEmail,
+} from '../services/tokenManager';
 import {
   deriveNameFromEmail,
   getCurrentUserProfile,
@@ -30,8 +29,6 @@ import {
   setCurrentUserProfile,
   setRegisteredUserProfile,
 } from '../shared/storage/UserProfileStore';
-
-WebBrowser.maybeCompleteAuthSession();
 
 export default function SignInScreen() {
   const { setUser } = useAuth();
@@ -50,7 +47,10 @@ export default function SignInScreen() {
     process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || appExtra.googleAuth?.iosClientId || '';
   const webGoogleClientId =
     process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || appExtra.googleAuth?.webClientId || '';
-  const missingClientIdPlaceholder = 'MISSING_GOOGLE_CLIENT_ID';
+
+  // Use Web Client ID for webClientId on all platforms (including Android)
+  const effectiveWebClientId = webGoogleClientId;
+
   const isGoogleConfiguredForPlatform =
     Platform.OS === 'ios'
       ? Boolean(iosGoogleClientId)
@@ -72,10 +72,9 @@ export default function SignInScreen() {
     password?: string;
   }>({});
 
-  const [googleRequest, googleResponse, promptGoogleAuth] = Google.useIdTokenAuthRequest({
-    androidClientId: androidGoogleClientId || missingClientIdPlaceholder,
-    iosClientId: iosGoogleClientId || missingClientIdPlaceholder,
-    webClientId: webGoogleClientId || missingClientIdPlaceholder,
+  // Initialize Google Sign-In — reads androidClientId from google-services.json automatically
+  GoogleSignin.configure({
+    webClientId: effectiveWebClientId,
     scopes: ['openid', 'profile', 'email'],
   });
 
@@ -150,77 +149,6 @@ export default function SignInScreen() {
       setBiometricEnabledForLogin(false);
     });
   }, []);
-
-  React.useEffect(() => {
-    async function handleGoogleResponse() {
-      if (!googleResponse) {
-        return;
-      }
-
-      if (googleResponse.type !== 'success') {
-        setIsGoogleSubmitting(false);
-        return;
-      }
-
-      const idToken = googleResponse.params?.id_token;
-      if (!idToken) {
-        setIsGoogleSubmitting(false);
-        Alert.alert('Google Sign-In Failed', 'Missing idToken from Google response.');
-        return;
-      }
-
-      try {
-        const platform =
-          Platform.OS === 'ios' ? 'IOS' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
-        const deviceId = await getDeviceId();
-
-        const response = await signInWithGoogle({
-          idToken,
-          platform,
-          deviceId,
-          deviceName: Constants.deviceName || '',
-          deviceType: Platform.OS.toUpperCase(),
-        });
-
-        await saveAuthCredentials({
-          token: response.token,
-          refreshToken: response.refreshToken || '',
-          type: response.type,
-          userId: String(response.user.id),
-          email: response.user.email,
-        });
-
-        if (rememberMe) {
-          await saveRememberedEmail(response.user.email);
-        } else {
-          await clearRememberedEmail();
-        }
-
-        setUser({
-          token: response.token,
-          refreshToken: response.refreshToken || '',
-          type: response.type,
-          userId: String(response.user.id),
-          email: response.user.email,
-        });
-
-        Alert.alert('Success', 'Logged in with Google successfully!', [
-          {
-            text: 'OK',
-            onPress: () => router.replace('/(tabs)'),
-          },
-        ]);
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Google Sign-In failed. Please try again.';
-        Alert.alert('Google Sign-In Failed', message);
-      } finally {
-        setIsGoogleSubmitting(false);
-      }
-    }
-
-    handleGoogleResponse();
-  }, [googleResponse, rememberMe, setUser]);
 
   const validateEmail = (value: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -397,7 +325,8 @@ export default function SignInScreen() {
   };
 
   const handleGoogleSignIn = async () => {
-    if (!isGoogleConfiguredForPlatform || !googleRequest) {
+    console.log('[Google Auth] handleGoogleSignIn called');
+    if (!isGoogleConfiguredForPlatform) {
       const missingKey =
         Platform.OS === 'ios'
           ? 'EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID'
@@ -413,11 +342,82 @@ export default function SignInScreen() {
 
     try {
       setIsGoogleSubmitting(true);
-      await promptGoogleAuth();
-    } catch (error) {
-      setIsGoogleSubmitting(false);
-      const message = error instanceof Error ? error.message : 'Unable to start Google sign-in.';
+      // Sign out first to force account picker to show
+      await GoogleSignin.signOut();
+      console.log('[Google Auth] calling GoogleSignin.signIn()...');
+      const signInResponse = await GoogleSignin.signIn();
+      console.log('[Google Auth] signIn() response type:', signInResponse.type);
+      if (signInResponse.type !== 'success') {
+        setIsGoogleSubmitting(false);
+        return;
+      }
+
+      console.log('[Google Auth] Getting tokens...');
+      const tokens = await GoogleSignin.getTokens();
+      const idToken = tokens.idToken;
+      console.log('[Google Auth] idToken:', idToken ? 'present' : 'MISSING');
+      if (!idToken) {
+        setIsGoogleSubmitting(false);
+        Alert.alert('Google Sign-In Failed', 'Missing idToken from Google.');
+        return;
+      }
+
+      const platform: GooglePlatform =
+        Platform.OS === 'ios' ? 'IOS' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
+      const deviceId = await getDeviceId();
+
+      const payload = {
+        idToken,
+        platform,
+        deviceId,
+        deviceName: Constants.deviceName || '',
+        deviceType: Platform.OS.toUpperCase(),
+      };
+      console.log('[Google Auth] Sending to backend:', JSON.stringify(payload, null, 2));
+
+      const response = await signInWithGoogle(payload);
+
+      await saveAuthCredentials({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      if (rememberMe) {
+        await saveRememberedEmail(response.user.email);
+      } else {
+        await clearRememberedEmail();
+      }
+
+      setUser({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      Alert.alert('Success', 'Logged in with Google successfully!', [
+        {
+          text: 'OK',
+          onPress: () => router.replace('/(tabs)'),
+        },
+      ]);
+    } catch (error: unknown) {
+      console.log('[Google Auth] signIn error:', error);
+      const knownError = error as { code?: string };
+      if (knownError.code === 'SIGN_IN_CANCELLED') {
+        // User cancelled — not an error, just reset state
+        setIsGoogleSubmitting(false);
+        return;
+      }
+      const message =
+        error instanceof Error ? error.message : 'Google Sign-In failed. Please try again.';
       Alert.alert('Google Sign-In Failed', message);
+    } finally {
+      setIsGoogleSubmitting(false);
     }
   };
 

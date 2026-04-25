@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
-import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 
@@ -164,7 +164,7 @@ export function useHealthKitEdgeStream() {
       }
 
       // Always attempt API sync — both manual and auto-poll.
-      const syncManager = getSharedSyncManager();
+      const syncManager = await getSharedSyncManagerAsync();
       const syncOk = await syncManager.flushOnce();
 
       const store = getSharedPayloadStore();

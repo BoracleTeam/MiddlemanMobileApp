@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, AppStateStatus } from "react-native";
 
 import { metricEventEmitter } from "@/shared/events/MetricEventEmitter";
-import { getSharedPayloadStore, getSharedSyncManager } from "@/shared/storage/syncRuntime";
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from "@/shared/storage/syncRuntime";
 
 import type { BoraclePayload } from "@/domains/ble/adapters/GattRegistry";
 import { UniversalHealthConnectAdapter } from "../adapters/UniversalHealthConnectAdapter";
@@ -55,6 +55,9 @@ export type HealthConnectStreamState = {
   error: string | null;
   requestSync: (options?: { daysBack?: number }) => Promise<void>;
   syncLog: SyncLogEntry[];
+  beUploadStatus: "idle" | "uploading" | "success" | "error";
+  beUploadLog: Array<{ ts: number; status: "success" | "error" | "skipped"; count: number; error?: string; retryCount?: number }>;
+  lastBeUploadTime: number | null;
 };
 
 // ─── Hook ────────────────────────────────────────────────────────────────────
@@ -69,6 +72,9 @@ export function useHealthConnectStream({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncLog, setSyncLog] = useState<SyncLogEntry[]>([]);
+  const [beUploadStatus, setBeUploadStatus] = useState<"idle" | "uploading" | "success" | "error">("idle");
+  const [beUploadLog, setBeUploadLog] = useState<Array<{ ts: number; status: "success" | "error" | "skipped"; count: number; error?: string; retryCount?: number }>>([]);
+  const [lastBeUploadTime, setLastBeUploadTime] = useState<number | null>(null);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
@@ -161,8 +167,22 @@ export function useHealthConnectStream({
       updateSqliteState();
 
       // ── Drain SQLite → backend via SyncManager ──────────────────────────────
-      const syncManager = getSharedSyncManager();
+      const syncManager = await getSharedSyncManagerAsync();
+      setBeUploadStatus("uploading");
       const syncOk = await syncManager.flushOnce();
+      setBeUploadStatus(syncOk ? "success" : "error");
+      setLastBeUploadTime(Date.now());
+      setBeUploadLog((prev) =>
+        [
+          {
+            ts: Date.now(),
+            status: (syncOk ? "success" : "error") as "success" | "error",
+            count: newPayloadsForSqlite.length,
+            error: syncOk ? undefined : `pending=${unsyncedAfterFlush}, quarantine=${quarantinedAfterFlush}`,
+          },
+          ...prev,
+        ].slice(0, 30),
+      );
 
       const unsyncedAfterFlush = await store.unsyncedCount();
       const quarantinedAfterFlush = await store.quarantinedCount();
@@ -341,8 +361,17 @@ export function useHealthConnectStream({
         await store.batchInsert(payloads, { skipContractValidation: true });
         updateSqliteState();
 
-        const syncManager = getSharedSyncManager();
+        const syncManager = await getSharedSyncManagerAsync();
+        setBeUploadStatus("uploading");
         await syncManager.flushOnce();
+        setBeUploadStatus("success");
+        setLastBeUploadTime(Date.now());
+        setBeUploadLog((prev) =>
+          [
+            { ts: Date.now(), status: "success" as const, count: freshMetrics.length },
+            ...prev,
+          ].slice(0, 30),
+        );
       }
 
       setSyncStatus("success");
@@ -356,6 +385,7 @@ export function useHealthConnectStream({
     } catch (err) {
       const message = err instanceof Error ? err.message : "Sync request failed";
       setSyncStatus("error");
+      setBeUploadStatus("error");
       setError(message);
       setSyncLog((prev) =>
         [
@@ -363,7 +393,16 @@ export function useHealthConnectStream({
           ...prev,
         ].slice(0, 30),
       );
-      setTimeout(() => setSyncStatus("idle"), 2000);
+      setBeUploadLog((prev) =>
+        [
+          { ts: Date.now(), status: "error" as const, count: 0, error: message },
+          ...prev,
+        ].slice(0, 30),
+      );
+      setTimeout(() => {
+        setSyncStatus("idle");
+        setBeUploadStatus("idle");
+      }, 2000);
     }
   }, [isAuthorized, updateSqliteState]);
 
@@ -376,5 +415,8 @@ export function useHealthConnectStream({
     error,
     requestSync,
     syncLog,
+    beUploadStatus,
+    beUploadLog,
+    lastBeUploadTime,
   } as HealthConnectStreamState;
 }
