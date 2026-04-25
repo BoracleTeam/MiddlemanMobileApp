@@ -177,7 +177,12 @@ export class SyncManager {
           source: group.source,
           envelopeId: mapped.envelope.envelopeId,
           observations: mapped.envelope.observations.length,
-          firstObs: mapped.envelope.observations[0],
+          sentAt: mapped.envelope.sentAt,
+          envelopeCapturedAt: mapped.envelope.capturedAt,
+          firstObsCapturedAt: mapped.envelope.observations[0]?.capturedAt,
+          timeDiffMs: mapped.envelope.observations[0]?.capturedAt
+            ? new Date(mapped.envelope.sentAt).getTime() - new Date(mapped.envelope.observations[0].capturedAt).getTime()
+            : null,
         });
 
         const payloadJson = JSON.stringify(mapped.envelope);

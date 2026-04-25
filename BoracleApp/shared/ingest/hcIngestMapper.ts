@@ -422,7 +422,7 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
   const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-  const observationResults = await Promise.all(validBatch.map((item) => mapObservationFromPayload(item)));
+  const observationResults = await Promise.all(validBatch.map((item) => mapObservationFromPayload(item, nowIso)));
   const observations = observationResults.map((entry) => entry.observation);
   const observationDbIdByObservationId = observationResults.reduce<Record<string, number>>((acc, entry) => {
     if (typeof entry.dbId === 'number') {
@@ -436,6 +436,13 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
     .filter(Boolean)
     .sort()
     .at(-1);
+
+  // Clamp envelope-level capturedAt so it never exceeds sentAt (nowIso).
+  // Health Connect records can carry skewed timestamps; the BE rejects payloads
+  // where capturedAt > sentAt. We use the latest observation timestamp as the
+  // envelope-level capturedAt for consistency.
+  const envelopeCapturedAt =
+    capturedAt && capturedAt > nowIso ? nowIso : capturedAt;
 
   const batchSignature = JSON.stringify(
     validBatch.map((item) => ({
@@ -483,7 +490,7 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
     },
     observations: observations as any,
     sentAt: nowIso,
-    capturedAt,
+    capturedAt: envelopeCapturedAt,
     rawPayload: {
       sourceRawType: 'HEALTHCONNECT_SQLITE_BATCH',
       sourceRawVersion: '1',
@@ -511,9 +518,13 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
   };
 }
 
-async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number }) {
+async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number }, nowIso: string) {
   const secondaryValues = normalizeObject(item.payload?.secondary_values ?? {});
-  const capturedAt = new Date(item.timestamp).toISOString();
+  let capturedAt = new Date(item.timestamp).toISOString();
+  // Clamp capturedAt to never exceed sentAt (nowIso) to avoid BE validation errors
+  if (capturedAt > nowIso) {
+    capturedAt = nowIso;
+  }
   const value = item.payload?.value;
   const valueType: 'NUMBER' | 'STRING' | 'BOOLEAN' =
     typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
