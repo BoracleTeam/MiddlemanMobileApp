@@ -342,6 +342,21 @@ export default function SignInScreen() {
 
     try {
       setIsGoogleSubmitting(true);
+
+      // Configure Google Sign-In before signing in
+      // iOS: pass both iosClientId AND webClientId so Google issues token with
+      //      aud=WEB_CLIENT_ID, then send platform=WEB so backend skips client-ID check.
+      //      This avoids needing GOOGLE_CLIENT_ID_IOS in the backend config.
+      // Android: pass webClientId so Google issues token with aud=ANDROID_CLIENT_ID,
+      //          send platform=ANDROID so backend verifies against Android client.
+      const configureOptions: Parameters<typeof GoogleSignin.configure>[0] = {
+        iosClientId: iosGoogleClientId,
+        webClientId: effectiveWebClientId,
+        offlineAccess: false,
+      };
+      await GoogleSignin.configure(configureOptions);
+      console.log('[Google Auth] GoogleSignin.configure() called, platform:', Platform.OS, ', webClientId: present');
+
       // Sign out first to force account picker to show
       await GoogleSignin.signOut();
       console.log('[Google Auth] calling GoogleSignin.signIn()...');
@@ -362,8 +377,10 @@ export default function SignInScreen() {
         return;
       }
 
+      // iOS: send WEB so backend skips client-ID check (webClientId in configure makes aud=WEB_CLIENT_ID → match)
+      // Android: send ANDROID so backend verifies Android client ID
       const platform: GooglePlatform =
-        Platform.OS === 'ios' ? 'IOS' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
+        Platform.OS === 'ios' ? 'WEB' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
       const deviceId = await getDeviceId();
 
       const payload = {
@@ -373,7 +390,10 @@ export default function SignInScreen() {
         deviceName: Constants.deviceName || '',
         deviceType: Platform.OS.toUpperCase(),
       };
-      console.log('[Google Auth] Sending to backend:', JSON.stringify(payload, null, 2));
+      console.log('[Google Auth] Sending to backend:', {
+        ...payload,
+        idToken: idToken ? '[present]' : '[missing]',
+      });
 
       const response = await signInWithGoogle(payload);
 

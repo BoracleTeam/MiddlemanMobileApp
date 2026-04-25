@@ -193,7 +193,6 @@ export async function signInWithGoogle(payload: GoogleSignInPayload): Promise<Au
   }
 
   const resultText = await response.text();
-  console.log('[AuthService] signInWithGoogle response body:', resultText);
+  console.log('[AuthService] signInWithGoogle response received');
   return JSON.parse(resultText) as AuthResponse;
 }
-
