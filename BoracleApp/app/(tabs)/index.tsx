@@ -1140,49 +1140,19 @@ export default function HomeScreen() {
       storeInstance: ReturnType<typeof getSharedPayloadStore>
     ): Promise<Record<MetricKind, ResolvedMetric | null>> => {
       const todayMs = todayStart();
-      const WINDOW_MS = 60_000;
-      const PRIORITY: Record<DataSource, number> = {
-        ble: 0,
-        healthkit: 1,
-        healthconnect: 2,
-        manual: 3,
-        unknown: 4,
-      };
 
       async function fetchLatestForType(
         metricType: string
       ): Promise<ResolvedMetric | null> {
-        // Fetch up to 500 records so even stale data (e.g. BLE disconnect) still shows.
+        // Only need the single newest record for today — no bucket window.
         const records = await storeInstance.recentByMetric(
           metricType as any,
-          500,
+          1,
           todayMs
         );
         if (records.length === 0) return null;
 
-        records.sort((a, b) => b.timestamp - a.timestamp);
-
-        // Find the newest bucket (most recent 60-second window).
-        const buckets = new Map<number, BoraclePayload[]>();
-        for (const rec of records) {
-          const bucket = Math.floor(rec.timestamp / WINDOW_MS);
-          const existing = buckets.get(bucket) ?? [];
-          existing.push(rec);
-          buckets.set(bucket, existing);
-        }
-
-        const sortedBuckets = [...buckets.keys()].sort((a, b) => b - a);
-        const newestBucket = sortedBuckets[0];
-        if (newestBucket == null) return null;
-        const bucketRecords = buckets.get(newestBucket)!;
-
-        bucketRecords.sort(
-          (a, b) =>
-            PRIORITY[detectSource(a.device_id)] -
-            PRIORITY[detectSource(b.device_id)]
-        );
-
-        const winner = bucketRecords[0];
+        const winner = records[0];
         const source = detectSource(winner.device_id);
         const sourceLabel =
           source === 'ble'
@@ -1196,7 +1166,6 @@ export default function HomeScreen() {
             : 'Unknown';
 
         const val = numberValue(winner);
-        const sec = winner.payload?.secondary_values as Record<string, unknown>;
         const unit = winner.unit ?? '';
 
         return {
@@ -1238,6 +1207,7 @@ export default function HomeScreen() {
         bp = bpDia;
       }
 
+      console.info('[HomeScreen] resolveAllMetrics: hr=', hr, 'bp=', bp, 'steps=', steps, 'cal=', calories);
       return {
         heartRate: hr,
         bloodPressure: bp,
@@ -1264,11 +1234,12 @@ export default function HomeScreen() {
     ): Promise<{ steps: number; calories: number }> => {
       const todayMs = todayStart();
       try {
-        // Sum all STEP_COUNT records for today.
         const [stepRecs, calRecs] = await Promise.all([
           storeInstance.recentByMetric('STEP_COUNT' as any, 500, todayMs),
           storeInstance.recentByMetric('ACTIVE_ENERGY_BURNED' as any, 500, todayMs),
         ]);
+
+        console.info('[HomeScreen] resolveActivityStats: todayMs=', todayMs, 'stepRecs=', stepRecs.length, 'calRecs=', calRecs.length);
 
         const totalSteps = stepRecs.reduce((sum, rec) => {
           const v = numberValue(rec);
@@ -1284,7 +1255,8 @@ export default function HomeScreen() {
           steps: Math.round(totalSteps),
           calories: Math.round(totalCal),
         };
-      } catch {
+      } catch (e) {
+        console.error('[HomeScreen] resolveActivityStats failed:', e);
         return { steps: 0, calories: 0 };
       }
     },

@@ -20,7 +20,7 @@
 import * as BackgroundFetch from "expo-background-fetch";
 import * as TaskManager from "expo-task-manager";
 
-import { getSharedSyncManager } from "@/shared/storage/syncRuntime";
+import { getSharedSyncManagerAsync } from "@/shared/storage/syncRuntime";
 
 export const BACKGROUND_SYNC_TASK = "boracle-background-sync";
 
@@ -28,7 +28,7 @@ export const BACKGROUND_SYNC_TASK = "boracle-background-sync";
 // This is a requirement of expo-task-manager.
 TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
   try {
-    const syncManager = getSharedSyncManager();
+    const syncManager = await getSharedSyncManagerAsync();
     const ok = await syncManager.flushOnce({ ignoreBackoff: true });
     return ok
       ? BackgroundFetch.BackgroundFetchResult.NewData

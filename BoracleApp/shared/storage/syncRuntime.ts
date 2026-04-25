@@ -5,6 +5,13 @@ import { SyncManager } from '@/shared/storage/SyncManager';
 
 const sharedStore = new SqlitePayloadStore();
 let sharedSyncManager: SyncManager | null = null;
+let storeInitPromise: Promise<void> | null = null;
+
+async function ensureStoreInitialized(): Promise<void> {
+  if (storeInitPromise) return storeInitPromise;
+  storeInitPromise = sharedStore.init();
+  return storeInitPromise;
+}
 
 function resolveSyncEndpoint(): string {
   return (
@@ -28,7 +35,8 @@ export function getSharedSyncEndpoint(): string {
   return resolveSyncEndpoint();
 }
 
-export function getSharedSyncManager(): SyncManager {
+export async function getSharedSyncManagerAsync(): Promise<SyncManager> {
+  await ensureStoreInitialized();
   if (!sharedSyncManager) {
     sharedSyncManager = new SyncManager({
       endpoint: resolveSyncEndpoint(),
@@ -38,5 +46,19 @@ export function getSharedSyncManager(): SyncManager {
     });
   }
 
+  return sharedSyncManager;
+}
+
+/** Synchronous access — creates the manager and fires store init in the background. Safe for React effects. */
+export function getSharedSyncManager(): SyncManager {
+  if (!sharedSyncManager) {
+    sharedSyncManager = new SyncManager({
+      endpoint: resolveSyncEndpoint(),
+      store: sharedStore,
+      batchSize: 100,
+      intervalMs: resolveSyncIntervalMs(),
+    });
+    void ensureStoreInitialized();
+  }
   return sharedSyncManager;
 }

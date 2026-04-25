@@ -37,14 +37,10 @@ export class DatabaseMigration {
         }
 
         const db = this.getDatabase();
-        // Create payloads table
         await db.execAsync(CREATE_PAYLOADS_TABLE);
-        // Create user profiles table
         await db.execAsync(CREATE_USER_PROFILES_TABLE);
-        // Create sync runtime state table
         await db.execAsync(CREATE_SYNC_RUNTIME_STATE_TABLE);
 
-        // Backfill new columns for existing installations.
         await this.execIgnoreDuplicateColumn(
           "ALTER TABLE user_profiles ADD COLUMN avatar_uri TEXT",
         );
@@ -82,7 +78,6 @@ export class DatabaseMigration {
           "ALTER TABLE payloads ADD COLUMN last_error_message TEXT",
         );
 
-        // Create indexes
         for (const indexQuery of CREATE_INDEXES) {
           await db.execAsync(indexQuery);
         }
@@ -92,6 +87,7 @@ export class DatabaseMigration {
         DatabaseMigration.sharedInitialized = true;
         console.log("[DatabaseMigration] Schema initialized successfully");
       } catch (e) {
+        DatabaseMigration.sharedInitialized = false;
         console.error("[DatabaseMigration] Failed to initialize schema:", e);
         throw e;
       } finally {
@@ -289,20 +285,18 @@ export class DatabaseMigration {
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
 
-    await db.withTransactionAsync(async () => {
-      for (const row of rowsToInsert) {
-        await db.runAsync(
-          insertSql,
-          row[0],
-          row[1],
-          row[2],
-          row[3],
-          row[4],
-          row[5],
-          row[6],
-        );
-      }
-    });
+    for (const row of rowsToInsert) {
+      await db.runAsync(
+        insertSql,
+        row[0],
+        row[1],
+        row[2],
+        row[3],
+        row[4],
+        row[5],
+        row[6],
+      );
+    }
 
     console.log(
       `[DatabaseMigration] Seeded ${rowsToInsert.length} demo payloads`,

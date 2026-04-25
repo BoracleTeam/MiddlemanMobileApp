@@ -27,7 +27,9 @@ export type StoragePressureState = {
 /**
  * SQLite-backed persistent storage for Boracle payloads.
  * Batch inserts from RAM buffer every 10s or 50 items.
- * SyncManager drains payloads for backend upload, hard-deletes on HTTP 200.
+ * SyncManager drains payloads for backend upload.
+ * Synced rows are soft-deleted (synced_at set) — never hard-deleted.
+ * The device DB is the local source of truth; server is only a backup.
  *
  * Architecture: Delegates schema/migration to DatabaseMigration.
  * Focuses purely on CRUD operations.
@@ -43,6 +45,10 @@ export class SqlitePayloadStore {
       this.migration = new DatabaseMigration();
       await this.migration.init();
       this.db = this.migration.getDatabase();
+
+      // Cleanup synced records older than 7 days to prevent unbounded DB growth.
+      // Runs once per app init; failure is non-fatal.
+      void this.cleanupOldSynced(7).catch(() => {});
     } catch (e) {
       console.error('[SqlitePayloadStore] Initialization failed:', e);
       throw e;
@@ -64,60 +70,58 @@ export class SqlitePayloadStore {
   async batchInsert(payloads: BoraclePayload[], opts?: { skipContractValidation?: boolean }): Promise<number> {
     if (payloads.length === 0) return 0;
     const skipValidation = opts?.skipContractValidation ?? false;
+    const errors: unknown[] = [];
     try {
       const db = this.getDatabase();
       let insertedCount = 0;
-      await db.withTransactionAsync(async () => {
-        for (const p of payloads) {
-          if (skipValidation) {
-            // HealthKit / HealthConnect payloads may use metric types not defined in
-            // BORACLE_PAYLOAD_CONTRACTS. Insert as-is without validation.
-            await db.runAsync(QUERIES.INSERT_PAYLOAD, [
-              p.device_id,
-              p.device_name ?? 'Unknown',
-              p.metric_type,
-              JSON.stringify(p.payload),
-              p.unit ?? 'raw',
-              p.timestamp,
-            ]);
-            insertedCount++;
-            continue;
-          }
 
-          const validation = validateAndNormalizeBoraclePayload(p);
-          if (!validation.ok || !validation.normalizedPayload) {
-            console.warn('[SqlitePayloadStore] skipped invalid payload:', {
-              metric_type: p.metric_type,
-              issues: validation.issues,
-            });
-            continue;
-          }
-
-          const warnings = validation.issues.filter((issue) => issue.level === 'warning');
-          if (warnings.length > 0) {
-            console.warn('[SqlitePayloadStore] normalized payload warnings:', {
-              metric_type: p.metric_type,
-              warnings,
-            });
-          }
-
-          const normalized = validation.normalizedPayload;
+      for (const p of payloads) {
+        if (skipValidation) {
+          // HealthKit / HealthConnect payloads may use metric types not defined in
+          // BORACLE_PAYLOAD_CONTRACTS. Insert as-is without validation.
           await db.runAsync(QUERIES.INSERT_PAYLOAD, [
-            normalized.device_id,
-            normalized.device_name,
-            normalized.metric_type,
-            JSON.stringify(normalized.payload),
-            normalized.unit,
-            normalized.timestamp,
+            p.device_id,
+            p.device_name ?? 'Unknown',
+            p.metric_type,
+            JSON.stringify(p.payload),
+            p.unit ?? 'raw',
+            p.timestamp,
           ]);
           insertedCount++;
+          continue;
         }
-      });
+
+        const validation = validateAndNormalizeBoraclePayload(p);
+        if (!validation.ok || !validation.normalizedPayload) {
+          console.warn('[SqlitePayloadStore] skipped invalid payload:', {
+            metric_type: p.metric_type,
+            issues: validation.issues,
+          });
+          continue;
+        }
+
+        const warnings = validation.issues.filter((issue) => issue.level === 'warning');
+        if (warnings.length > 0) {
+          console.warn('[SqlitePayloadStore] normalized payload warnings:', {
+            metric_type: p.metric_type,
+            warnings,
+          });
+        }
+
+        const normalized = validation.normalizedPayload;
+        await db.runAsync(QUERIES.INSERT_PAYLOAD, [
+          normalized.device_id,
+          normalized.device_name,
+          normalized.metric_type,
+          JSON.stringify(normalized.payload),
+          normalized.unit,
+          normalized.timestamp,
+        ]);
+        insertedCount++;
+      }
 
       console.debug(`[SqlitePayloadStore] batchInsert: received=${payloads.length}, insertedCount=${insertedCount}`);
       if (insertedCount > 0) {
-        // Guardrail: after every successful insert burst, enforce a physical DB-size cap.
-        // This prevents long offline sessions from growing SQLite without bound.
         const capBytes = this.getDbMaxSizeBytes();
         const policy = this.getStoragePressurePolicy();
         const pressure = await this.enforceDatabaseSizeCap({ capBytes, policy });
@@ -129,6 +133,7 @@ export class SqlitePayloadStore {
 
       return insertedCount;
     } catch (e) {
+      errors.push(e);
       console.error('[SqlitePayloadStore] batchInsert failed:', e);
       throw e;
     }
@@ -170,14 +175,22 @@ export class SqlitePayloadStore {
 
   /**
    * Mark rows as synced after backend HTTP 200.
-   * Hard-delete from DB.
+   * Uses soft-delete (sets synced_at) so records remain readable by the UI
+   * even after successful server sync. The device DB is the local source
+   * of truth — server is only a backup.
    */
   async markSyncedAndDelete(dbIds: number[]): Promise<void> {
     if (dbIds.length === 0) return;
     try {
       const db = this.getDatabase();
-      const stmt = db.prepareSync(QUERIES.DELETE_BY_IDS(dbIds));
-      stmt.executeSync(dbIds);
+      const now = Date.now();
+      const placeholders = dbIds.map(() => '?').join(',');
+      const stmt = db.prepareSync(`
+        UPDATE payloads
+        SET synced_at = ?
+        WHERE id IN (${placeholders})
+      `);
+      stmt.executeSync([now, ...dbIds]);
     } catch (e) {
       console.error('[SqlitePayloadStore] markSyncedAndDelete failed:', e);
     }
@@ -202,39 +215,37 @@ export class SqlitePayloadStore {
       let retriedCount = 0;
       let quarantinedCount = 0;
 
-      db.withTransactionAsync(async () => {
-        for (const dbId of dbIds) {
-          const incrementResult = await db.runAsync(`
-            UPDATE payloads
-            SET retry_count = COALESCE(retry_count, 0) + 1,
-                last_error_code = ?,
-                last_error_message = ?
-            WHERE id = ?
-              AND synced_at IS NULL
-              AND deleted_at IS NULL
-              AND quarantined_at IS NULL
-          `, [options.errorCode ?? null, options.errorMessage ?? null, dbId]);
-          const changedByRetry = Number((incrementResult as any)?.changes ?? 0);
-          if (changedByRetry > 0) {
-            retriedCount += 1;
-          }
-
-          const quarantineResult = await db.runAsync(`
-            UPDATE payloads
-            SET quarantined_at = ?,
-                quarantine_reason = ?
-            WHERE id = ?
-              AND synced_at IS NULL
-              AND deleted_at IS NULL
-              AND quarantined_at IS NULL
-              AND COALESCE(retry_count, 0) >= ?
-          `, [now, options.quarantineReason, dbId, Math.max(1, options.maxRetryCount)]);
-          const changedByQuarantine = Number((quarantineResult as any)?.changes ?? 0);
-          if (changedByQuarantine > 0) {
-            quarantinedCount += 1;
-          }
+      for (const dbId of dbIds) {
+        const incrementResult = await db.runAsync(`
+          UPDATE payloads
+          SET retry_count = COALESCE(retry_count, 0) + 1,
+              last_error_code = ?,
+              last_error_message = ?
+          WHERE id = ?
+            AND synced_at IS NULL
+            AND deleted_at IS NULL
+            AND quarantined_at IS NULL
+        `, [options.errorCode ?? null, options.errorMessage ?? null, dbId]);
+        const changedByRetry = Number((incrementResult as any)?.changes ?? 0);
+        if (changedByRetry > 0) {
+          retriedCount += 1;
         }
-      });
+
+        const quarantineResult = await db.runAsync(`
+          UPDATE payloads
+          SET quarantined_at = ?,
+              quarantine_reason = ?
+          WHERE id = ?
+            AND synced_at IS NULL
+            AND deleted_at IS NULL
+            AND quarantined_at IS NULL
+            AND COALESCE(retry_count, 0) >= ?
+        `, [now, options.quarantineReason, dbId, Math.max(1, options.maxRetryCount)]);
+        const changedByQuarantine = Number((quarantineResult as any)?.changes ?? 0);
+        if (changedByQuarantine > 0) {
+          quarantinedCount += 1;
+        }
+      }
 
       return { retriedCount, quarantinedCount };
     } catch (e) {
@@ -640,7 +651,11 @@ export class SqlitePayloadStore {
       const oneDayMs = 24 * 60 * 60 * 1000;
       const cutoffTime = Date.now() - olderThanDays * oneDayMs;
       const stmt = db.prepareSync(QUERIES.DELETE_OLD_SYNCED);
-      stmt.executeSync([cutoffTime]);
+      const result = stmt.executeSync([cutoffTime]);
+      const changes = (result as any)?.changes ?? 0;
+      if (changes > 0) {
+        console.info(`[SqlitePayloadStore] cleanupOldSynced: deleted ${changes} records older than ${olderThanDays} days`);
+      }
     } catch (e) {
       console.error('[SqlitePayloadStore] cleanupOldSynced failed:', e);
     }
