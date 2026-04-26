@@ -6,7 +6,7 @@ import {
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { NativeModulesProxy } from "expo-modules-core";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Platform } from "react-native";
 import "react-native-reanimated";
 
@@ -24,7 +24,10 @@ import {
   AppPreferencesProvider,
   useAppPreferences,
 } from "@/shared/preferences/AppPreferencesContext";
-import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import {
+  getIntroOnboardingCompleted,
+  getOnboardingCompleted,
+} from "@/shared/preferences/AppPreferencesStore";
 
 // Initialize background observers here so headless JS can trigger them
 if (Platform.OS === "ios") {
@@ -73,6 +76,9 @@ function RootNavigator() {
   const router = useRouter();
   const pathname = usePathname();
   const segments = useSegments();
+  const replaceRoute = useCallback((href: string) => {
+    router.replace(href as Parameters<typeof router.replace>[0]);
+  }, [router]);
 
   // Android: save sync credentials + schedule WorkManager job when auth state changes.
   // iOS: background fetch is registered at module level above; just keep credentials fresh.
@@ -108,19 +114,30 @@ function RootNavigator() {
 
     // Load onboarding status fresh each time (not cached in state to avoid stale data)
     const checkAndRoute = async () => {
-      const onboardingDone = await getOnboardingCompleted();
+      const [onboardingDone, introOnboardingDone] = await Promise.all([
+        getOnboardingCompleted(),
+        getIntroOnboardingCompleted(),
+      ]);
 
-      const currentRoute = segments[0] ?? "index";
+      const currentRoute = String(segments[0] ?? "index");
+      const isIntroRoute = currentRoute === "onboarding";
       const isAuthRoute =
         currentRoute === "signin" ||
         currentRoute === "signup" ||
         currentRoute === "verify-otp" ||
+        isIntroRoute ||
         currentRoute === "setup" ||
         pathname === "/";
 
+      // First app launch on this device -> show the intro carousel before auth.
+      if (!isLoggedIn && !introOnboardingDone && isAuthRoute && !isIntroRoute) {
+        replaceRoute("/onboarding");
+        return;
+      }
+
       // Brand-new user (just signed up) → go to setup to collect profile data
       if (isLoggedIn && isAuthRoute && !onboardingDone) {
-        router.replace("/setup");
+        replaceRoute("/setup");
         return;
       }
 
@@ -131,18 +148,18 @@ function RootNavigator() {
 
       // Not logged in but trying to access private route → go to signin
       if (!isLoggedIn && isPrivateRoute) {
-        router.replace("/signin");
+        replaceRoute("/signin");
         return;
       }
 
       // Logged in, auth route, setup already done → go to app
       if (isLoggedIn && isAuthRoute && onboardingDone) {
-        router.replace("/(tabs)");
+        replaceRoute("/(tabs)");
       }
     };
 
     checkAndRoute();
-  }, [isLoading, isLoggedIn, pathname, router, segments]);
+  }, [isLoading, isLoggedIn, pathname, replaceRoute, segments]);
 
   return (
     <ThemeProvider
@@ -152,6 +169,7 @@ function RootNavigator() {
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="signin" options={{ headerShown: false }} />
         <Stack.Screen name="signup" options={{ headerShown: false }} />
+        <Stack.Screen name="onboarding" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
           name="profile-actions/account-settings"

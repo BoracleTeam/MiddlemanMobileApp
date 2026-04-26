@@ -1,9 +1,39 @@
-import { subscribeToChanges, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
+import { Platform } from 'react-native';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '@/domains/healthkit/adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 import { getAuthCredentials } from '@/services/tokenManager';
 
+// Lazy load HealthKit
+let subscribeToChanges: any;
+let getMostRecentQuantitySample: any;
+let HealthKitBackgroundAvailable = false;
+
+function initializeHealthKitBackground() {
+  if (HealthKitBackgroundAvailable) return;
+  
+  if (Platform.OS === 'ios') {
+    try {
+      const hk = require('@kingstinct/react-native-healthkit');
+      subscribeToChanges = hk.subscribeToChanges;
+      getMostRecentQuantitySample = hk.getMostRecentQuantitySample;
+      HealthKitBackgroundAvailable = true;
+    } catch (error) {
+      console.warn('[HealthKitBackgroundTask] HealthKit not available', error);
+      HealthKitBackgroundAvailable = false;
+    }
+  }
+}
+
 export function initHealthKitBackgroundObservers() {
+  if (!HealthKitBackgroundAvailable) {
+    initializeHealthKitBackground();
+  }
+
+  if (!HealthKitBackgroundAvailable) {
+    console.warn('[HealthKitBackgroundTask] HealthKit not available on this platform');
+    return;
+  }
+
   console.log('[HealthKitBackgroundTask] Registering background observers for foreground and headless delivery...');
   
   QUANTITY_TYPES.forEach((typeId) => {

@@ -1,12 +1,39 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
+import { Platform } from 'react-native';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManager } from '@/shared/storage/syncRuntime';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 
+// Lazy load HealthKit
+let useHealthkitAuthorization: any;
+let AuthorizationStatus: any;
+let getMostRecentQuantitySample: any;
+let HealthKitHookAvailable = false;
+
+function initializeHealthKitHook() {
+  if (HealthKitHookAvailable) return;
+  
+  if (Platform.OS === 'ios') {
+    try {
+      const hk = require('@kingstinct/react-native-healthkit');
+      useHealthkitAuthorization = hk.useHealthkitAuthorization;
+      AuthorizationStatus = hk.AuthorizationStatus;
+      getMostRecentQuantitySample = hk.getMostRecentQuantitySample;
+      HealthKitHookAvailable = true;
+    } catch (error) {
+      console.warn('[useHealthKitEdgeStream] HealthKit not available', error);
+      HealthKitHookAvailable = false;
+    }
+  }
+}
+
 export function useHealthKitEdgeStream() {
-  const [authorizationStatusMap, requestAuthorization] = useHealthkitAuthorization({ toRead: QUANTITY_TYPES as any[] });
+  initializeHealthKitHook();
+
+  const [authorizationStatusMap, requestAuthorization] = HealthKitHookAvailable 
+    ? useHealthkitAuthorization({ toRead: QUANTITY_TYPES as any[] })
+    : [{}, async () => {}];
   const [isAuthorized, setIsAuthorized] = useState<boolean>(false);
   const [status, setStatus] = useState<'idle' | 'fetching'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

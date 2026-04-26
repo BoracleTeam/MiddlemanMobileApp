@@ -59,6 +59,7 @@ export async function getAllPermissionPreferences(): Promise<Record<PermissionKe
 
 // BLE app-level enable — controls whether this app performs BLE scanning
 const ONBOARDING_COMPLETED_KEY = 'boracle.pref.onboarding.completed';
+const INTRO_ONBOARDING_COMPLETED_KEY = 'boracle.pref.introOnboarding.completed';
 
 // Tracks whether the user has completed setup (first-time profile setup).
 // Used by RootNavigator to decide where to send a newly-logged-in user:
@@ -71,6 +72,17 @@ export async function getOnboardingCompleted(): Promise<boolean> {
 
 export async function setOnboardingCompleted(completed: boolean): Promise<void> {
   await AsyncStorage.setItem(ONBOARDING_COMPLETED_KEY, String(completed));
+}
+
+// Tracks whether the app intro carousel has been viewed on this device.
+// This is intentionally separate from first-time profile setup after signup.
+export async function getIntroOnboardingCompleted(): Promise<boolean> {
+  const value = await AsyncStorage.getItem(INTRO_ONBOARDING_COMPLETED_KEY);
+  return value === 'true';
+}
+
+export async function setIntroOnboardingCompleted(completed: boolean): Promise<void> {
+  await AsyncStorage.setItem(INTRO_ONBOARDING_COMPLETED_KEY, String(completed));
 }
 
 export async function getBleAppEnabled(): Promise<boolean> {

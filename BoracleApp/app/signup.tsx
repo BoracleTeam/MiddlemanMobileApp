@@ -1,21 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Image } from 'expo-image';
-import { router, useLocalSearchParams } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { registerUser } from '../services/authService';
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { Image } from "expo-image";
+import { router, useLocalSearchParams } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { registerUser } from "../services/authService";
 
 export default function SignUpScreen() {
   const params = useLocalSearchParams<{
     email?: string | string[];
   }>();
-  const prefilledEmail = Array.isArray(params.email) ? params.email[0] || '' : params.email || '';
+  const prefilledEmail = Array.isArray(params.email)
+    ? params.email[0] || ""
+    : params.email || "";
 
-  const [fullName, setFullName] = useState('');
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState(prefilledEmail);
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -31,10 +42,10 @@ export default function SignUpScreen() {
     if (prefilledEmail) {
       setEmail(prefilledEmail);
     }
-    setFullName('');
-    setPhoneNumber('');
-    setPassword('');
-    setConfirmPassword('');
+    setFullName("");
+    setPhoneNumber("");
+    setPassword("");
+    setConfirmPassword("");
     if (prefilledEmail) {
       setErrors({});
     }
@@ -47,11 +58,12 @@ export default function SignUpScreen() {
 
   const validatePhone = (value: string) => {
     const phoneRegex = /^[0-9]{10,11}$/;
-    return phoneRegex.test(value.replace(/[\s-]/g, ''));
+    return phoneRegex.test(value.replace(/[\s-]/g, ""));
   };
 
   const validatePassword = (value: string) => {
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
+    const passwordRegex =
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
     return passwordRegex.test(value);
   };
 
@@ -59,33 +71,35 @@ export default function SignUpScreen() {
     const newErrors: typeof errors = {};
 
     if (!fullName.trim()) {
-      newErrors.fullName = 'Full name is required';
+      newErrors.fullName = "Full name is required";
     } else if (fullName.trim().length < 2) {
-      newErrors.fullName = 'Name must be at least 2 characters';
+      newErrors.fullName = "Name must be at least 2 characters";
     }
 
     if (!email.trim()) {
-      newErrors.email = 'Email is required';
+      newErrors.email = "Email is required";
     } else if (!validateEmail(email)) {
-      newErrors.email = 'Please enter a valid email address';
+      newErrors.email = "Please enter a valid email address";
     }
 
     if (!phoneNumber.trim()) {
-      newErrors.phoneNumber = 'Phone number is required';
+      newErrors.phoneNumber = "Phone number is required";
     } else if (!validatePhone(phoneNumber)) {
-      newErrors.phoneNumber = 'Please enter a valid phone number (10-11 digits)';
+      newErrors.phoneNumber =
+        "Please enter a valid phone number (10-11 digits)";
     }
 
     if (!password) {
-      newErrors.password = 'Password is required';
+      newErrors.password = "Password is required";
     } else if (!validatePassword(password)) {
-      newErrors.password = 'Password must be 8+ chars, include upper, lower, number, and special char';
+      newErrors.password =
+        "Password must be 8+ chars, include upper, lower, number, and special char";
     }
 
     if (!confirmPassword) {
-      newErrors.confirmPassword = 'Please confirm your password';
+      newErrors.confirmPassword = "Please confirm your password";
     } else if (password !== confirmPassword) {
-      newErrors.confirmPassword = 'Passwords do not match';
+      newErrors.confirmPassword = "Passwords do not match";
     }
 
     setErrors(newErrors);
@@ -100,18 +114,26 @@ export default function SignUpScreen() {
           password,
         });
 
-        Alert.alert('Success', 'OTP sent to your email. Please verify to continue.', [
-          { 
-            text: 'Continue', 
-            onPress: () => router.push({
-              pathname: '/verify-otp',
-              params: { email: email.trim() }
-            }) 
-          },
-        ]);
+        Alert.alert(
+          "Success",
+          "OTP sent to your email. Please verify to continue.",
+          [
+            {
+              text: "Continue",
+              onPress: () =>
+                router.push({
+                  pathname: "/verify-otp",
+                  params: { email: email.trim() },
+                }),
+            },
+          ],
+        );
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Sign Up failed. Please try again.';
-        Alert.alert('Error', message);
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Sign Up failed. Please try again.";
+        Alert.alert("Error", message);
       } finally {
         setIsSubmitting(false);
       }
@@ -119,13 +141,20 @@ export default function SignUpScreen() {
   };
 
   const handleSocialSignIn = (provider: string) => {
-    Alert.alert(`${provider} Sign-Up`, `${provider} sign-up will be connected later.`);
+    Alert.alert(
+      `${provider} Sign-Up`,
+      `${provider} sign-up will be connected later.`,
+    );
   };
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()} activeOpacity={0.7}>
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => router.replace("/signin")}
+          activeOpacity={0.7}
+        >
           <Ionicons name="chevron-back" size={28} color="#00008B" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>CREATE ACCOUNT</Text>
@@ -134,15 +163,26 @@ export default function SignUpScreen() {
 
       <View style={styles.logoContainer}>
         <View style={styles.logoBox}>
-          <Image source={require('@/assets/images/logo.png')} style={styles.logo} contentFit="contain" />
+          <Image
+            source={require("@/assets/images/logo.png")}
+            style={styles.logo}
+            contentFit="contain"
+          />
         </View>
-        <Text style={styles.welcomeText}>LET{'\''}S START!</Text>
+        <Text style={styles.welcomeText}>LET{"'"}S START!</Text>
       </View>
 
       <View style={styles.form}>
         <Text style={styles.label}>Full Name</Text>
-        <View style={[styles.inputContainer, errors.fullName && styles.inputError]}>
-          <Ionicons name="person-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[styles.inputContainer, errors.fullName && styles.inputError]}
+        >
+          <Ionicons
+            name="person-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Enter your name"
@@ -150,15 +190,25 @@ export default function SignUpScreen() {
             value={fullName}
             onChangeText={(text) => {
               setFullName(text);
-              if (errors.fullName) setErrors({ ...errors, fullName: undefined });
+              if (errors.fullName)
+                setErrors({ ...errors, fullName: undefined });
             }}
           />
         </View>
-        {errors.fullName && <Text style={styles.errorText}>{errors.fullName}</Text>}
+        {errors.fullName && (
+          <Text style={styles.errorText}>{errors.fullName}</Text>
+        )}
 
         <Text style={styles.label}>Email</Text>
-        <View style={[styles.inputContainer, errors.email && styles.inputError]}>
-          <Ionicons name="mail-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[styles.inputContainer, errors.email && styles.inputError]}
+        >
+          <Ionicons
+            name="mail-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Enter your email"
@@ -175,8 +225,18 @@ export default function SignUpScreen() {
         {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
         <Text style={styles.label}>Phone Number</Text>
-        <View style={[styles.inputContainer, errors.phoneNumber && styles.inputError]}>
-          <Ionicons name="call-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[
+            styles.inputContainer,
+            errors.phoneNumber && styles.inputError,
+          ]}
+        >
+          <Ionicons
+            name="call-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Enter your phone number"
@@ -184,16 +244,26 @@ export default function SignUpScreen() {
             value={phoneNumber}
             onChangeText={(text) => {
               setPhoneNumber(text);
-              if (errors.phoneNumber) setErrors({ ...errors, phoneNumber: undefined });
+              if (errors.phoneNumber)
+                setErrors({ ...errors, phoneNumber: undefined });
             }}
             keyboardType="phone-pad"
           />
         </View>
-        {errors.phoneNumber && <Text style={styles.errorText}>{errors.phoneNumber}</Text>}
+        {errors.phoneNumber && (
+          <Text style={styles.errorText}>{errors.phoneNumber}</Text>
+        )}
 
         <Text style={styles.label}>Password</Text>
-        <View style={[styles.inputContainer, errors.password && styles.inputError]}>
-          <Ionicons name="lock-closed-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[styles.inputContainer, errors.password && styles.inputError]}
+        >
+          <Ionicons
+            name="lock-closed-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Min 8 chars, upper/lower/number/special"
@@ -201,20 +271,40 @@ export default function SignUpScreen() {
             value={password}
             onChangeText={(text) => {
               setPassword(text);
-              if (errors.password) setErrors({ ...errors, password: undefined });
+              if (errors.password)
+                setErrors({ ...errors, password: undefined });
             }}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
           />
-          <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeIcon}>
-            <Ionicons name={showPassword ? 'eye-outline' : 'eye-off-outline'} size={20} color="#999" />
+          <TouchableOpacity
+            onPress={() => setShowPassword(!showPassword)}
+            style={styles.eyeIcon}
+          >
+            <Ionicons
+              name={showPassword ? "eye-outline" : "eye-off-outline"}
+              size={20}
+              color="#999"
+            />
           </TouchableOpacity>
         </View>
-        {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
+        {errors.password && (
+          <Text style={styles.errorText}>{errors.password}</Text>
+        )}
 
         <Text style={styles.label}>Confirm Password</Text>
-        <View style={[styles.inputContainer, errors.confirmPassword && styles.inputError]}>
-          <Ionicons name="lock-closed-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[
+            styles.inputContainer,
+            errors.confirmPassword && styles.inputError,
+          ]}
+        >
+          <Ionicons
+            name="lock-closed-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Confirm your password"
@@ -222,30 +312,40 @@ export default function SignUpScreen() {
             value={confirmPassword}
             onChangeText={(text) => {
               setConfirmPassword(text);
-              if (errors.confirmPassword) setErrors({ ...errors, confirmPassword: undefined });
+              if (errors.confirmPassword)
+                setErrors({ ...errors, confirmPassword: undefined });
             }}
             secureTextEntry={!showConfirmPassword}
             autoCapitalize="none"
           />
-          <TouchableOpacity onPress={() => setShowConfirmPassword(!showConfirmPassword)} style={styles.eyeIcon}>
+          <TouchableOpacity
+            onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+            style={styles.eyeIcon}
+          >
             <Ionicons
-              name={showConfirmPassword ? 'eye-outline' : 'eye-off-outline'}
+              name={showConfirmPassword ? "eye-outline" : "eye-off-outline"}
               size={20}
               color="#999"
             />
           </TouchableOpacity>
         </View>
-        {errors.confirmPassword && <Text style={styles.errorText}>{errors.confirmPassword}</Text>}
+        {errors.confirmPassword && (
+          <Text style={styles.errorText}>{errors.confirmPassword}</Text>
+        )}
 
         <View style={styles.termsContainer}>
           <Text style={styles.termsText}>
             By continuing, you agree to{`\n`}
-            <Text style={styles.termsLink}>Terms of Use</Text> and <Text style={styles.termsLink}>Privacy Policy</Text>.
+            <Text style={styles.termsLink}>Terms of Use</Text> and{" "}
+            <Text style={styles.termsLink}>Privacy Policy</Text>.
           </Text>
         </View>
 
         <TouchableOpacity
-          style={[styles.signUpButton, isSubmitting && styles.signUpButtonDisabled]}
+          style={[
+            styles.signUpButton,
+            isSubmitting && styles.signUpButtonDisabled,
+          ]}
           onPress={handleSignUp}
           activeOpacity={0.8}
           disabled={isSubmitting}
@@ -260,20 +360,29 @@ export default function SignUpScreen() {
         <Text style={styles.orText}>or sign up with</Text>
 
         <View style={styles.socialContainer}>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Google')}>
+          <TouchableOpacity
+            style={styles.socialButton}
+            onPress={() => handleSocialSignIn("Google")}
+          >
             <Ionicons name="logo-google" size={28} color="#DB4437" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Facebook')}>
+          <TouchableOpacity
+            style={styles.socialButton}
+            onPress={() => handleSocialSignIn("Facebook")}
+          >
             <Ionicons name="logo-facebook" size={28} color="#4267B2" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Biometric')}>
+          <TouchableOpacity
+            style={styles.socialButton}
+            onPress={() => handleSocialSignIn("Biometric")}
+          >
             <Ionicons name="finger-print-outline" size={28} color="#00008B" />
           </TouchableOpacity>
         </View>
 
         <View style={styles.signInContainer}>
           <Text style={styles.signInText}>Already have an account? </Text>
-          <TouchableOpacity onPress={() => router.push('/signin')}>
+          <TouchableOpacity onPress={() => router.push("/signin")}>
             <Text style={styles.signInLink}>Sign In</Text>
           </TouchableOpacity>
         </View>
@@ -285,29 +394,29 @@ export default function SignUpScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: "#FFFFFF",
     paddingHorizontal: 24,
   },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingTop: 50,
     paddingBottom: 20,
   },
   backButton: {
     width: 40,
     height: 40,
-    justifyContent: 'center',
-    alignItems: 'center',
+    justifyContent: "center",
+    alignItems: "center",
   },
   headerTitle: {
     fontSize: 18,
-    fontWeight: '700',
-    color: '#00008B',
+    fontWeight: "700",
+    color: "#00008B",
   },
   logoContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     marginTop: 10,
     marginBottom: 20,
   },
@@ -316,10 +425,10 @@ const styles = StyleSheet.create({
     height: 100,
     borderRadius: 20,
     borderWidth: 2,
-    borderColor: '#00008B',
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
+    borderColor: "#00008B",
+    backgroundColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
     marginBottom: 15,
   },
   logo: {
@@ -328,8 +437,8 @@ const styles = StyleSheet.create({
   },
   welcomeText: {
     fontSize: 22,
-    fontWeight: '700',
-    color: '#00008B',
+    fontWeight: "700",
+    color: "#00008B",
     letterSpacing: 1,
   },
   form: {
@@ -337,15 +446,15 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 14,
-    fontWeight: '600',
-    color: '#333',
+    fontWeight: "600",
+    color: "#333",
     marginBottom: 8,
     marginTop: 5,
   },
   inputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F5F5F5',
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F5F5F5",
     borderRadius: 12,
     paddingHorizontal: 15,
     marginBottom: 5,
@@ -353,11 +462,11 @@ const styles = StyleSheet.create({
   },
   inputError: {
     borderWidth: 1,
-    borderColor: '#FF3B30',
+    borderColor: "#FF3B30",
   },
   errorText: {
     fontSize: 12,
-    color: '#FF3B30',
+    color: "#FF3B30",
     marginBottom: 10,
     marginLeft: 5,
   },
@@ -367,33 +476,33 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     fontSize: 14,
-    color: '#333',
+    color: "#333",
   },
   eyeIcon: {
     padding: 5,
   },
   termsContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     marginTop: 10,
     marginBottom: 25,
   },
   termsText: {
     fontSize: 12,
-    color: '#666',
-    textAlign: 'center',
+    color: "#666",
+    textAlign: "center",
     lineHeight: 18,
   },
   termsLink: {
-    color: '#00008B',
-    fontWeight: '600',
+    color: "#00008B",
+    fontWeight: "600",
   },
   signUpButton: {
-    backgroundColor: '#0066CC',
+    backgroundColor: "#0066CC",
     paddingVertical: 16,
     borderRadius: 25,
-    alignItems: 'center',
+    alignItems: "center",
     marginBottom: 20,
-    shadowColor: '#0066CC',
+    shadowColor: "#0066CC",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
@@ -404,19 +513,19 @@ const styles = StyleSheet.create({
   },
   signUpButtonText: {
     fontSize: 16,
-    fontWeight: '700',
-    color: '#FFFFFF',
+    fontWeight: "700",
+    color: "#FFFFFF",
     letterSpacing: 1,
   },
   orText: {
-    textAlign: 'center',
+    textAlign: "center",
     fontSize: 14,
-    color: '#999',
+    color: "#999",
     marginBottom: 20,
   },
   socialContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
+    flexDirection: "row",
+    justifyContent: "center",
     gap: 20,
     marginBottom: 25,
   },
@@ -425,24 +534,24 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 25,
     borderWidth: 2,
-    borderColor: '#DDD',
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    borderColor: "#DDD",
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
   },
   signInContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
     marginBottom: 20,
   },
   signInText: {
     fontSize: 14,
-    color: '#666',
+    color: "#666",
   },
   signInLink: {
     fontSize: 14,
-    color: '#00008B',
-    fontWeight: '700',
+    color: "#00008B",
+    fontWeight: "700",
   },
 });

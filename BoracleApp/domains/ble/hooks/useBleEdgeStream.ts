@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import type { Device } from 'react-native-ble-plx';
 
 import { type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
@@ -27,11 +28,14 @@ export type BleSyncLogEntry = {
 };
 
 export function useBleEdgeStream() {
-  const bleService = useMemo(() => new BleManagerService(), []);
-  const buffer = useMemo(() => new DataBuffer(5000), []);
-  const store = useMemo(() => new SqlitePayloadStore(), []);
-  const adapter = useMemo(() => new UniversalGattAdapter(), []);
-  const syncManager = useMemo(() => getSharedSyncManager(), []);
+  // BLE not supported on web/Expo Go - return stub
+  const isBleSupported = Platform.OS === 'ios' || Platform.OS === 'android';
+  
+  const bleService = useMemo(() => isBleSupported ? new BleManagerService() : null, [isBleSupported]);
+  const buffer = useMemo(() => isBleSupported ? new DataBuffer(5000) : null, [isBleSupported]);
+  const store = useMemo(() => isBleSupported ? new SqlitePayloadStore() : null, [isBleSupported]);
+  const adapter = useMemo(() => isBleSupported ? new UniversalGattAdapter() : null, [isBleSupported]);
+  const syncManager = useMemo(() => isBleSupported ? getSharedSyncManager() : null, [isBleSupported]);
 
   const [status, setStatus] = useState<'idle' | 'scanning' | 'connecting' | 'listening' | 'error'>('idle');
   const [sqliteState, setSqliteState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -192,6 +196,11 @@ export function useBleEdgeStream() {
   }, [flushDbBatch]);
 
   const startScan = useCallback(() => {
+    if (!bleService) {
+      setErrorMessage('BLE không được hỗ trợ trên platform này');
+      return;
+    }
+    
     setErrorMessage(null);
     setScanMode('filtered');
     setStatus('scanning');
@@ -235,6 +244,8 @@ export function useBleEdgeStream() {
   }, [bleService]);
 
   const stopScan = useCallback(() => {
+    if (!bleService) return;
+    
     bleService.stopScan();
     setScanMode(null);
     setStatus((s) => (s === 'scanning' ? 'idle' : s));
@@ -266,6 +277,11 @@ export function useBleEdgeStream() {
 
   const connectById = useCallback(
     async (deviceId: string) => {
+      if (!bleService || !adapter) {
+        setErrorMessage('BLE không được hỗ trợ trên platform này');
+        return;
+      }
+      
       if (connectingDeviceIdsRef.current.has(deviceId)) return;
       if (connectedRef.current.has(deviceId)) {
         refreshConnectedSummary();
@@ -344,6 +360,8 @@ export function useBleEdgeStream() {
 
   const disconnect = useCallback(
     async (deviceId?: string) => {
+      if (!bleService || !adapter) return;
+      
       const targets =
         typeof deviceId === 'string' && deviceId.length > 0
           ? [deviceId]
@@ -391,6 +409,11 @@ export function useBleEdgeStream() {
   }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
 
   useEffect(() => {
+    if (!store) {
+      setSqliteState('error');
+      return;
+    }
+    
     store
       .init()
       .then(() => setSqliteState('ready'))
@@ -401,6 +424,8 @@ export function useBleEdgeStream() {
   }, [store]);
 
   useEffect(() => {
+    if (!bleService) return;
+    
     const sub = bleService.onStateChange((state) => setBleRadioState(state), true);
     return () => sub.remove();
   }, [bleService]);

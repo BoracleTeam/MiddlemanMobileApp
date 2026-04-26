@@ -1,20 +1,52 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  getMessaging,
-  requestPermission,
-  getToken,
-  onTokenRefresh,
-  onMessage,
-  onNotificationOpenedApp,
-  getInitialNotification,
-  setBackgroundMessageHandler,
-} from '@react-native-firebase/messaging';
 import * as ExpoNotifications from 'expo-notifications';
 import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
 
 const ANDROID_CHANNEL_ID = 'boracle_fcm_default';
+const FCM_TOKEN_KEY = 'FCM_DEVICE_TOKEN_V1';
+const DEVICE_ID_KEY = 'APP_DEVICE_ID_V1';
+
+let initialized = false;
+let foregroundUnsubscribe: (() => void) | null = null;
+let openedUnsubscribe: (() => void) | null = null;
+
+// Firebase functions - loaded lazily
+let firebaseLoaded = false;
+let getMessaging: any;
+let requestPermission: any;
+let getToken: any;
+let onTokenRefresh: any;
+let onMessage: any;
+let onNotificationOpenedApp: any;
+let getInitialNotification: any;
+let setBackgroundMessageHandler: any;
+
+function initializeFirebase() {
+  if (firebaseLoaded) return;
+  
+  if (Platform.OS === 'ios' || Platform.OS === 'android') {
+    try {
+      const firebase = require('@react-native-firebase/messaging');
+      getMessaging = firebase.getMessaging;
+      requestPermission = firebase.requestPermission;
+      getToken = firebase.getToken;
+      onTokenRefresh = firebase.onTokenRefresh;
+      onMessage = firebase.onMessage;
+      onNotificationOpenedApp = firebase.onNotificationOpenedApp;
+      getInitialNotification = firebase.getInitialNotification;
+      setBackgroundMessageHandler = firebase.setBackgroundMessageHandler;
+      firebaseLoaded = true;
+      console.log('[FCM] Firebase loaded successfully');
+    } catch (error) {
+      console.warn('[FCM] Firebase Messaging not available', error);
+      firebaseLoaded = false;
+    }
+  } else {
+    console.log('[FCM] Not on native platform, Firebase not loaded');
+  }
+}
 
 /**
  * Configure how notifications appear when the app is in the foreground.
@@ -56,13 +88,6 @@ async function showLocalNotification(
     trigger: null, // show immediately
   });
 }
-
-const FCM_TOKEN_KEY = 'FCM_DEVICE_TOKEN_V1';
-const DEVICE_ID_KEY = 'APP_DEVICE_ID_V1';
-
-let initialized = false;
-let foregroundUnsubscribe: (() => void) | null = null;
-let openedUnsubscribe: (() => void) | null = null;
 
 function logMessage(prefix: string, payload: unknown) {
   // Keep logs for dev-client verification.
@@ -117,6 +142,17 @@ export async function deregisterTokenFromBackend(): Promise<void> {
 
 export async function initPushNotifications() {
   if (initialized) return;
+
+  // Initialize Firebase (lazy load)
+  initializeFirebase();
+  
+  // Skip Firebase init on Expo Go or if Firebase not available
+  if (!firebaseLoaded || !getMessaging) {
+    console.log('[FCM] Firebase not available (Expo Go?), skipping FCM init');
+    initialized = true;
+    return;
+  }
+  
   initialized = true;
 
   try {
@@ -126,7 +162,7 @@ export async function initPushNotifications() {
     const messagingInstance = getMessaging();
 
     // Setup background handler first so it is ready before app transitions
-    setBackgroundMessageHandler(messagingInstance, async (remoteMessage) => {
+    setBackgroundMessageHandler(messagingInstance, async (remoteMessage: any) => {
       logMessage('background-message', {
         platform: Platform.OS,
         messageId: remoteMessage.messageId,
@@ -159,7 +195,7 @@ export async function initPushNotifications() {
       }
     }
 
-    onTokenRefresh(messagingInstance, async (newToken) => {
+    onTokenRefresh(messagingInstance, async (newToken: string) => {
       await AsyncStorage.setItem(FCM_TOKEN_KEY, newToken);
       logMessage('token-refresh', newToken);
 
@@ -169,7 +205,7 @@ export async function initPushNotifications() {
       }
     });
 
-    foregroundUnsubscribe = onMessage(messagingInstance, async (remoteMessage) => {
+    foregroundUnsubscribe = onMessage(messagingInstance, async (remoteMessage: any) => {
       logMessage('foreground-message', {
         messageId: remoteMessage.messageId,
         data: remoteMessage.data,
@@ -182,7 +218,7 @@ export async function initPushNotifications() {
       }
     });
 
-    openedUnsubscribe = onNotificationOpenedApp(messagingInstance, (remoteMessage) => {
+    openedUnsubscribe = onNotificationOpenedApp(messagingInstance, (remoteMessage: any) => {
       logMessage('opened-from-background', {
         messageId: remoteMessage.messageId,
         data: remoteMessage.data,
