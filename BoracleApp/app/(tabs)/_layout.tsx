@@ -69,9 +69,9 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="vital"
+        name="vitals"
         options={{
-          title: t("tab.explore"),
+          title: t("tab.vitals"),
           tabBarIcon: ({ color }) => (
             <MaterialIcons name="monitor-heart" size={28} color={color} />
           ),

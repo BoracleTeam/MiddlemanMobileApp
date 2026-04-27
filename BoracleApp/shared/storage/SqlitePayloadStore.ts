@@ -196,6 +196,15 @@ export class SqlitePayloadStore {
     }
   }
 
+  async softDeletePayload(dbId: number): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      await db.runAsync('UPDATE payloads SET deleted_at = ? WHERE id = ?', [Date.now(), dbId]);
+    } catch (e) {
+      console.error('[SqlitePayloadStore] softDeletePayload failed:', e);
+    }
+  }
+
   async markRejectedAndMaybeQuarantine(
     dbIds: number[],
     options: {
@@ -485,7 +494,7 @@ export class SqlitePayloadStore {
     }
   }
 
-  async recentDevices(limit: number = 5): Promise<Array<{ deviceId: string; deviceName: string | null; lastSeen: number; samples: number }>> {
+  async recentDevices(limit: number = 5): Promise<{ deviceId: string; deviceName: string | null; lastSeen: number; samples: number }[]> {
     try {
       const db = this.getDatabase();
       const stmt = db.prepareSync(QUERIES.SELECT_RECENT_DEVICES);
@@ -589,21 +598,21 @@ export class SqlitePayloadStore {
     metricType: BoraclePayload['metric_type'],
     limit: number,
     sinceMs?: number
-  ): Promise<BoraclePayload[]> {
+  ): Promise<(BoraclePayload & { db_id?: number })[]> {
     try {
       const db = this.getDatabase();
       const hasSince = Number.isFinite(sinceMs);
       const stmt = db.prepareSync(
         hasSince
           ? `
-            SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+            SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
             FROM payloads
             WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ?
             ORDER BY timestamp DESC
             LIMIT ?
           `
           : `
-            SELECT device_id, device_name, metric_type, payload_json, unit, timestamp
+            SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
             FROM payloads
             WHERE deleted_at IS NULL AND metric_type = ?
             ORDER BY timestamp DESC
@@ -618,6 +627,7 @@ export class SqlitePayloadStore {
             payload_json: string;
             unit: string | null;
             timestamp: number;
+            id?: number;
           }>([metricType, sinceMs as number, limit])
         : stmt.executeSync<{
             device_id: string;
@@ -626,10 +636,12 @@ export class SqlitePayloadStore {
             payload_json: string;
             unit: string | null;
             timestamp: number;
+            id?: number;
           }>([metricType, limit]);
 
       const rows = Array.isArray(result) ? result : Array.from(result);
       return rows.map((row) => ({
+        db_id: row.id,
         device_id: row.device_id,
         device_name: row.device_name ?? 'Unknown',
         metric_type: row.metric_type as BoraclePayload['metric_type'],

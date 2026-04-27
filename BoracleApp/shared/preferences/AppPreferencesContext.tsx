@@ -14,6 +14,7 @@ import {
 type AppTranslationKey =
   | 'tab.home'
   | 'tab.explore'
+  | 'tab.vitals'
   | 'tab.ble'
   | 'tab.devices'
   | 'tab.healthkit'
@@ -276,6 +277,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
   vi: {
     'tab.home': 'Trang chủ',
     'tab.explore': 'Vital',
+    'tab.vitals': 'Chỉ số',
     'tab.ble': 'BLE',
     'tab.devices': 'Thiết bị',
     'tab.healthkit': 'HealthKit',
@@ -537,6 +539,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
   en: {
     'tab.home': 'Home',
     'tab.explore': 'Vital',
+    'tab.vitals': 'Vitals',
     'tab.ble': 'BLE',
     'tab.devices': 'Devices',
     'tab.healthkit': 'HealthKit',

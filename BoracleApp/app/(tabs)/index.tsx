@@ -1496,7 +1496,7 @@ export default function HomeScreen() {
     (id: string) => {
       const alert = alerts.find((a) => a.id === id);
       if (alert?.metricKind) {
-        router.push('/(tabs)/vital');
+        router.push('/(tabs)/vitals');
       }
       handleDismissAlert(id);
     },
@@ -2164,7 +2164,7 @@ export default function HomeScreen() {
                 accentColor={accentColor}
                 cardBg={cardBg}
                 isDark={isDark}
-                onPress={() => router.push('/(tabs)/vital')}
+                onPress={() => router.push('/(tabs)/vitals')}
               />
             );
           })}
@@ -2336,7 +2336,7 @@ export default function HomeScreen() {
                 { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
                 pressed && styles.cardPressed,
               ]}
-              onPress={() => router.push('/(tabs)/vital')}>
+              onPress={() => router.push('/(tabs)/vitals')}>
               <MaterialIcons name="edit-note" size={17} color={ui.accent} />
               <Text style={[styles.quickActionText, { color: ui.accent }]}>
                 {t('home.quick.addDeviceManual')}
