@@ -1,9 +1,74 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
+import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample, queryQuantitySamples, queryStatisticsForQuantity } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
+
+// Cumulative / monotonically-increasing types that are best represented by a single latest
+// record. Re-inserting them on every poll creates duplicate snapshots whose sum inflates
+// the total when summed in the UI. Exclude them from auto-poll inserts; the manual
+// fetch will always refresh them with the latest value.
+const CUMULATIVE_TYPES = new Set([
+  'HKQuantityTypeIdentifierStepCount',
+  'HKQuantityTypeIdentifierDistanceWalkingRunning',
+  'HKQuantityTypeIdentifierDistanceCycling',
+  'HKQuantityTypeIdentifierFlightsClimbed',
+  'HKQuantityTypeIdentifierActiveEnergyBurned',
+  'HKQuantityTypeIdentifierBasalEnergyBurned',
+]);
+
+// Fetches today's total for a cumulative type (steps, calories, distance…) using
+// HealthKit's built-in statistics engine. This aggregates all sources (iPhone + Apple
+// Watch + 3rd-party apps) into a single accurate daily total, without the need to
+// manually sum individual samples (which is unreliable because step samples are
+// delta intervals, not running totals).
+async function fetchDailyCumulative(
+  typeId: string,
+  unit: string
+): Promise<HealthKitQuantitySample | null> {
+  try {
+    const now = new Date();
+    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const tomorrowLocal = new Date(todayLocal);
+    tomorrowLocal.setDate(tomorrowLocal.getDate() + 1);
+
+    // Use queryStatisticsForQuantity with cumulativeSum — HealthKit aggregates all
+    // sources automatically and returns the true daily total.
+    const stats = await queryStatisticsForQuantity(
+      typeId as any,
+      ['cumulativeSum'],
+      {
+        unit: unit || undefined,
+        filter: {
+          date: { startDate: todayLocal, endDate: now },
+        },
+      }
+    );
+
+    const total = stats.sumQuantity?.quantity;
+    // mostRecentQuantityDateInterval is the date range of the most recent sample.
+    const mostRecentDate = stats.mostRecentQuantityDateInterval ?? now;
+    // console.info(`[HealthKit] fetchDailyCumulative ${typeId}: sum=${total}, mostRecentDate=..., unit=${unit}`);
+
+    if (total === undefined || !Number.isFinite(total)) {
+      return null;
+    }
+
+    return {
+      id: `${typeId}-daily-${todayLocal.getTime()}`,
+      quantityType: typeId,
+      startDate: todayLocal.toISOString(),
+      endDate: (mostRecentDate instanceof Date ? mostRecentDate.toISOString() : now.toISOString()),
+      quantity: total,
+      metadata: {},
+    };
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    err.message = `[fetchDailyCumulative ${typeId}] ${err.message}`;
+    throw err;
+  }
+}
 
 export function useHealthKitEdgeStream() {
   const [authorizationStatusMap, requestAuthorization] = useHealthkitAuthorization({ toRead: QUANTITY_TYPES as any[] });
@@ -65,7 +130,7 @@ export function useHealthKitEdgeStream() {
    *  this typeId+timestamp pair in this session. Reset when user clears memory.
    *  This is SESSION-ONLY — does NOT survive app restarts, so stale data on disk
    *  (from background tasks) is always re-presented to the UI. */
-  const insertedDedupRef = useRef<Record<string, { ts: number; key: string }>>({});
+  const insertedDedupRef = useRef<Record<string, { ts: number; key: string; val?: number | string | boolean }>>({});
   const hasSetStartedOnFirstFetchRef = useRef(false);
 
   const fetchLatestData = useCallback(async (isAuto = false) => {
@@ -93,13 +158,46 @@ export function useHealthKitEdgeStream() {
       for (const typeId of QUANTITY_TYPES) {
         try {
           const unit = UniversalHealthKitAdapter.getAppleHealthUnitForType(typeId as any);
-          const sample = (await getMostRecentQuantitySample(typeId as any, unit || undefined)) as unknown as HealthKitQuantitySample | null;
+
+          // For cumulative types (steps, calories, distance…), use the statistics API to get the
+          // true daily cumulative sum. For non-cumulative types, use the most recent sample.
+          let sample: HealthKitQuantitySample | null = null;
+          let fetchError: Error | null = null;
+          if (CUMULATIVE_TYPES.has(typeId)) {
+            try {
+              sample = await fetchDailyCumulative(typeId, unit ?? '');
+            } catch (e: any) {
+              fetchError = e;
+            }
+            if (!sample) {
+              logHkSync(`  ${typeId}: fetchDailyCumulative returned null${fetchError ? `, err=${fetchError.message}` : ''}`);
+            }
+          } else {
+            sample = (await getMostRecentQuantitySample(typeId as any, unit || undefined)) as unknown as HealthKitQuantitySample | null;
+          }
 
           if (sample) {
              const payload = UniversalHealthKitAdapter.mapQuantitySample(typeId as any, sample);
 
              // Always add to UI log so Latest Realtime Metrics always shows fresh data.
              uiPayloads.push(payload);
+
+             // For cumulative types, check if value has changed from last known value.
+             // This lets us update SQLite with the latest total even if the sample timestamp
+             // stays the same (HealthKit resets the counter at midnight, but within the day
+             // the timestamp of the "most recent" sample may not change).
+             if (CUMULATIVE_TYPES.has(typeId)) {
+               const prevVal = insertedDedupRef.current[typeId]?.val;
+               const val = payload.payload.value;
+               if (prevVal !== val) {
+                 insertedDedupRef.current[typeId] = { ts: payload.timestamp, key: String(val), val: val };
+                 newPayloadsForSqlite.push(payload);
+                 logHkSync(`  ${typeId}: dailySum=${val}, ts=${payload.timestamp} -> insert SQLite`);
+               } else {
+                 logHkSync(`  ${typeId}: dailySum=${val}, ts=${payload.timestamp} -> skip SQLite (value unchanged)`);
+               }
+               continue;
+             }
 
              // Dedup for SQLite: only insert if we haven't already inserted this exact
              // typeId+timestamp+value triple in this session. This prevents redundant

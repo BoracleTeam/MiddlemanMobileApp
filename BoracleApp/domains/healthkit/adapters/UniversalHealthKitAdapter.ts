@@ -79,7 +79,7 @@ export class UniversalHealthKitAdapter {
     typeId: string,
     sample: HealthKitQuantitySample
   ): BoraclePayload {
-    const timestampMs = new Date(sample.startDate).getTime();
+    const timestampMs = new Date(sample.endDate).getTime();
 
     const deviceName = sample.device?.name
       ? `${sample.device.name} (${sample.device.model || 'Unknown'})`

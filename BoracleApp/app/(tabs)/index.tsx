@@ -1208,7 +1208,7 @@ export default function HomeScreen() {
         bp = bpDia;
       }
 
-      console.info('[HomeScreen] resolveAllMetrics: hr=', hr, 'bp=', bp, 'steps=', steps, 'cal=', calories);
+      // console.info('[HomeScreen] resolveAllMetrics: hr=', hr, 'bp=', bp, 'steps=', steps, 'cal=', calories);
       return {
         heartRate: hr,
         bloodPressure: bp,
@@ -1227,7 +1227,10 @@ export default function HomeScreen() {
   );
 
   /* ================================================================
-     Aggregate today's activity: sum of steps + calories
+     Today's Activity: latest step + calorie values from today.
+     HealthKit already returns cumulative daily totals, so we take
+     the newest record rather than summing — summing would over-count
+     because each bucket sample is a running total from midnight.
      ================================================================ */
   const resolveActivityStats = useCallback(
     async (
@@ -1236,25 +1239,19 @@ export default function HomeScreen() {
       const todayMs = todayStart();
       try {
         const [stepRecs, calRecs] = await Promise.all([
-          storeInstance.recentByMetric('STEP_COUNT' as any, 500, todayMs),
-          storeInstance.recentByMetric('ACTIVE_ENERGY_BURNED' as any, 500, todayMs),
+          storeInstance.recentByMetric('STEP_COUNT' as any, 1, todayMs),
+          storeInstance.recentByMetric('ACTIVE_ENERGY_BURNED' as any, 1, todayMs),
         ]);
 
-        console.info('[HomeScreen] resolveActivityStats: todayMs=', todayMs, 'stepRecs=', stepRecs.length, 'calRecs=', calRecs.length);
+        // console.info('[HomeScreen] resolveActivityStats: todayMs=', todayMs, 'stepRecs=', stepRecs.length, 'calRecs=', calRecs.length);
 
-        const totalSteps = stepRecs.reduce((sum, rec) => {
-          const v = numberValue(rec);
-          return sum + (v ?? 0);
-        }, 0);
-
-        const totalCal = calRecs.reduce((sum, rec) => {
-          const v = numberValue(rec);
-          return sum + (v ?? 0);
-        }, 0);
+        // Each record is a cumulative daily total; take the newest value only.
+        const latestStep = stepRecs[0] ? numberValue(stepRecs[0]) ?? 0 : 0;
+        const latestCal = calRecs[0] ? numberValue(calRecs[0]) ?? 0 : 0;
 
         return {
-          steps: Math.round(totalSteps),
-          calories: Math.round(totalCal),
+          steps: Math.round(latestStep),
+          calories: Math.round(latestCal),
         };
       } catch (e) {
         console.error('[HomeScreen] resolveActivityStats failed:', e);
