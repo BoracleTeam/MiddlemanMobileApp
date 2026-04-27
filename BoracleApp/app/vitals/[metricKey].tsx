@@ -16,7 +16,6 @@ import {
   Animated,
   Dimensions,
   KeyboardAvoidingView,
-  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
@@ -221,6 +220,30 @@ function formatAgo(ts: number | null, lang: 'vi' | 'en') {
   if (s < 3600) return lang === 'vi' ? `${Math.floor(s / 60)}p trước` : `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return lang === 'vi' ? `${Math.floor(s / 3600)}g trước` : `${Math.floor(s / 3600)}h ago`;
   return lang === 'vi' ? `${Math.floor(s / 86400)}ngày trước` : `${Math.floor(s / 86400)}d ago`;
+}
+
+function getDateGroup(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+  const ty = today.getFullYear(), tm = today.getMonth(), td = today.getDate();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yy = yesterday.getFullYear(), ym = yesterday.getMonth(), yd = yesterday.getDate();
+
+  if (y === ty && m === tm && day === td) return 'TODAY';
+  if (y === yy && m === ym && day === yd) return 'YESTERDAY';
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function getDateGroupLabel(group: string, lang: 'vi' | 'en'): string {
+  if (group === 'TODAY') return lang === 'vi' ? 'Hôm nay' : 'Today';
+  if (group === 'YESTERDAY') return lang === 'vi' ? 'Hôm qua' : 'Yesterday';
+  const [y, mo, d] = group.split('-');
+  const date = new Date(Number(y), Number(mo) - 1, Number(d));
+  return date.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', {
+    weekday: 'long', day: '2-digit', month: 'long', year: 'numeric',
+  });
 }
 
 function getNumericPayloadValue(payload: BoraclePayload | null): number | null {
@@ -803,104 +826,7 @@ function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' 
   );
 }
 
-// ─── Swipeable Log Row ────────────────────────────────────────────────────────
-
-function SwipeableRow({
-  point,
-  config,
-  lang,
-  onDelete,
-}: {
-  point: SeriesPoint;
-  config: MetricConfig;
-  lang: 'vi' | 'en';
-  onDelete: (dbId: number) => void;
-}) {
-  const isDark = useColorScheme() === 'dark';
-  const tx = useRef(new Animated.Value(0)).current;
-  const open = useRef(false);
-  const srcInfo = SOURCES[point.sourceKey] ?? SOURCES.DEFAULT;
-
-  const close = useCallback(() => {
-    Animated.spring(tx, { toValue: 0, friction: 8, useNativeDriver: true }).start();
-    open.current = false;
-  }, [tx]);
-
-  const openDelete = useCallback(() => {
-    Animated.spring(tx, { toValue: -82, friction: 8, useNativeDriver: true }).start();
-    open.current = true;
-  }, [tx]);
-
-  const panResponder = useMemo(
-    () => PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) =>
-        Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
-      onPanResponderMove: (_, gesture) => {
-        const base = open.current ? -82 : 0;
-        const next = Math.max(-96, Math.min(0, base + gesture.dx));
-        tx.setValue(next);
-      },
-      onPanResponderRelease: (_, gesture) => {
-        if (gesture.dx < -28 || gesture.vx < -0.45) {
-          openDelete();
-        } else if (gesture.dx > 20 || gesture.vx > 0.35) {
-          close();
-        } else {
-          if (open.current) {
-            openDelete();
-          } else {
-            close();
-          }
-        }
-      },
-    }),
-    [close, openDelete, tx]
-  );
-
-  const del = () => {
-    Animated.timing(tx, { toValue: -400, duration: 200, useNativeDriver: true }).start(() => {
-      if (point.dbId != null) onDelete(point.dbId);
-    });
-  };
-
-  return (
-    <View style={styles.logRow}>
-      <Pressable style={styles.logDelBtn} onPress={del}>
-        <MaterialIcons name="delete" size={16} color="#fff" />
-      </Pressable>
-      <Animated.View
-        {...panResponder.panHandlers}
-        style={[styles.logContent, { backgroundColor: isDark ? '#1e293b' : '#fff', transform: [{ translateX: tx }], borderColor: isDark ? '#1e293b' : '#f1f5f9' }]}
-      >
-        <Pressable style={styles.logInner} onPress={open.current ? close : openDelete}>
-          <View style={{ flex: 1 }}>
-            <View style={styles.logTopRow}>
-              <Text style={[styles.logTime, { color: isDark ? '#475569' : '#94a3af' }]}>
-                {formatDate(point.ts, lang)} · {formatTime(point.ts, lang)}
-              </Text>
-              <View style={[styles.srcBadge, { backgroundColor: srcInfo.bgColor }]}>
-                <View style={[styles.srcDotSm, { backgroundColor: srcInfo.color }]} />
-                <Text style={[styles.srcBadgeText, { color: srcInfo.color }]}>
-                  {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
-                </Text>
-              </View>
-            </View>
-            <Text style={[styles.logVal, { color: isDark ? '#f1f5f9' : '#0f172a' }]}>
-              {formatValue(config.key, point.value, point.secondary ?? null, config, lang)}
-            </Text>
-            {point.note && (
-              <Text style={[styles.logNote, { color: isDark ? '#94a3b8' : '#64748b' }]} numberOfLines={2}>
-                {point.note}
-              </Text>
-            )}
-          </View>
-          <MaterialIcons name="chevron-left" size={16} color={isDark ? '#334155' : '#e2e8f0'} />
-        </Pressable>
-      </Animated.View>
-    </View>
-  );
-}
-
+import { SwipeableRow } from './SwipeableRow';
 // ─── Period Navigator ─────────────────────────────────────────────────────────
 
 function PeriodNav({
@@ -1164,7 +1090,17 @@ export default function VitalsScreen() {
   }, [filteredSeries]);
 
   const selfInsight = useMemo(() => {
-    if (filteredSeries.length < 2) return null;
+    if (filteredSeries.length < 1) return null;
+    if (filteredSeries.length === 1) {
+      return {
+        icon: 'info' as keyof typeof MaterialIcons.glyphMap,
+        color: '#94a3b8',
+        title: lang === 'vi' ? 'Cần thêm dữ liệu' : 'Need more data',
+        text: lang === 'vi'
+          ? 'Thêm ít nhất 1 chỉ số nữa để so sánh với chính mình.'
+          : 'Add at least 1 more reading to compare with yourself.',
+      };
+    }
     const latestPoint = filteredSeries[filteredSeries.length - 1];
     const previous = filteredSeries.slice(0, -1);
     const average = previous.reduce((sum, point) => sum + point.value, 0) / previous.length;
@@ -1314,7 +1250,7 @@ export default function VitalsScreen() {
               onNext={() => setPeriodOffset((p) => Math.max(0, p - 1))}
             />
 
-            {activeSources.length > 1 && (
+            {activeSources.length >= 1 && (
               <View style={styles.sourceFilterWrap}>
                 <Text style={[styles.sourceFilterLabel, { color: textSecondary }]}>
                   {lang === 'vi' ? 'Xem theo nguồn' : 'Filter by source'}
@@ -1408,8 +1344,8 @@ export default function VitalsScreen() {
               <Text style={[styles.logCardCount, { color: textSecondary }]}>
                 {filteredSeries.length > 0
                   ? lang === 'vi'
-                    ? `${filteredSeries.length} bản ghi · vuốt trái để xóa`
-                    : `${filteredSeries.length} records · swipe left to delete`
+                    ? `${filteredSeries.length} bản ghi · vuốt trái để xóa, phải để sửa`
+                    : `${filteredSeries.length} records · swipe left to delete, right to edit`
                   : ''}
               </Text>
             </View>
@@ -1424,15 +1360,38 @@ export default function VitalsScreen() {
                 </Text>
               </View>
             ) : (
-              filteredSeries.slice(-20).reverse().map((pt, idx) => (
-                <SwipeableRow
-                  key={`${pt.ts}-${idx}`}
-                  point={pt}
-                  config={config}
-                  lang={lang}
-                  onDelete={handleDelete}
-                />
-              ))
+              (() => {
+                const reversed = filteredSeries.slice(-20).reverse();
+                const groups: { group: string; items: typeof reversed }[] = [];
+                let lastGroup = '';
+                for (const pt of reversed) {
+                  const g = getDateGroup(pt.ts);
+                  if (g !== lastGroup) {
+                    groups.push({ group: g, items: [] });
+                    lastGroup = g;
+                  }
+                  groups[groups.length - 1].items.push(pt);
+                }
+                return groups.map(({ group, items }) => (
+                  <View key={group}>
+                    <View style={styles.dateGroupHeader}>
+                      <View style={[styles.dateGroupLine, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
+                      <Text style={[styles.dateGroupLabel, { color: textSecondary }]}>
+                        {getDateGroupLabel(group, lang)}
+                      </Text>
+                      <View style={[styles.dateGroupLine, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
+                    </View>
+                    {items.map((pt, idx) => (
+                      <SwipeableRow
+                        key={`${pt.ts}-${idx}`}
+                        point={pt}
+                        lang={lang}
+                        onDelete={handleDelete}
+                      />
+                    ))}
+                  </View>
+                ));
+              })()
             )}
           </View>
         </View>
@@ -1745,20 +1704,45 @@ const styles = StyleSheet.create({
   logEmpty: { alignItems: 'center', paddingVertical: 20, gap: 6 },
   logEmptyText: { fontSize: 13, fontWeight: '600' },
 
-  logRow: { minHeight: 60, marginBottom: 6 },
-  logDelBtn: {
-    position: 'absolute', right: 0, top: 0, bottom: 0,
-    width: 70, borderRadius: 10,
-    backgroundColor: '#ef4444', alignItems: 'center', justifyContent: 'center',
+  dateGroupHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 14, marginBottom: 10,
   },
-  logContent: { minHeight: 54, borderRadius: 10, borderWidth: 1 },
-  logInner: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 9 },
-  logTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  logTime: { fontSize: 10, fontWeight: '600' },
-  srcBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 999, paddingHorizontal: 5, paddingVertical: 1 },
+  dateGroupLine: { flex: 1, height: 1 },
+  dateGroupLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5, textTransform: 'uppercase' },
+
+  logRow: { height: 72, marginBottom: 6 },
+  logAction: {
+    position: 'absolute', top: 0, bottom: 0,
+    width: 90, borderRadius: 12,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  logEditBtn: { left: 0 },
+  logDeleteBtn: { right: 0 },
+  logActionText: { fontSize: 10, fontWeight: '800', color: '#fff', marginTop: 3 },
+  logContent: {
+    position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+    borderRadius: 12, borderWidth: 1,
+    shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 6, elevation: 1,
+  },
+  logInner: {
+    flex: 1, flexDirection: 'row', alignItems: 'center',
+    paddingHorizontal: 14, paddingVertical: 10,
+  },
+  logLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  logSourceBar: { width: 3, height: 38, borderRadius: 2 },
+  logValueRow: { flexDirection: 'row', alignItems: 'center' },
+  logVal: { fontSize: 17, fontWeight: '800', letterSpacing: -0.3 },
+  logMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
+  logAgo: { fontSize: 11, fontWeight: '600' },
+  srcBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 3,
+    borderRadius: 999, paddingHorizontal: 6, paddingVertical: 2,
+  },
+  srcDot: { width: 5, height: 5, borderRadius: 3 },
   srcBadgeText: { fontSize: 9, fontWeight: '800' },
-  logVal: { fontSize: 14, fontWeight: '800', marginTop: 3 },
-  logNote: { fontSize: 11, fontWeight: '600', lineHeight: 15, marginTop: 3 },
+  logRight: { alignItems: 'flex-end', marginLeft: 12 },
+  logAbsoluteTime: { fontSize: 12, fontWeight: '700' },
+  logDate: { fontSize: 10, fontWeight: '600', marginTop: 1 },
 
   // Error
   errorBox: {

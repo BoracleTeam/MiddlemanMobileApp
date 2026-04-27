@@ -7,7 +7,8 @@ import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { NativeModulesProxy } from "expo-modules-core";
 import { useEffect } from "react";
-import { Platform } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
@@ -164,76 +165,83 @@ function RootNavigator() {
   }, [isLoading, isLoggedIn, pathname, router, segments]);
 
   return (
-    <ThemeProvider
-      value={resolvedColorScheme === "dark" ? DarkTheme : DefaultTheme}
-    >
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="signin" options={{ headerShown: false }} />
-        <Stack.Screen name="signup" options={{ headerShown: false }} />
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="profile-actions/account-settings"
-          options={{
-            headerShown: true,
-            title: "Account settings",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="profile-actions/connected-devices"
-          options={{
-            headerShown: true,
-            title: "Connected devices",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="profile-actions/sync-preferences"
-          options={{
-            headerShown: true,
-            title: "Sync preferences",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="profile-actions/privacy-consent"
-          options={{
-            headerShown: true,
-            title: "Privacy and consent",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="profile-actions/edit-profile"
-          options={{
-            headerShown: false,
-            title: "Edit profile",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="profile-actions/change-phone"
-          options={{
-            headerShown: true,
-            title: "Change phone",
-            headerBackTitle: "",
-            headerBackButtonDisplayMode: "minimal",
-          }}
-        />
-        <Stack.Screen
-          name="modal"
-          options={{ presentation: "modal", title: "Modal" }}
-        />
-        <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
-        <Stack.Screen name="setup" options={{ headerShown: false }} />
-      </Stack>
-      <StatusBar style="auto" />
-    </ThemeProvider>
+    <GestureHandlerRootView style={styles.container}>
+      <ThemeProvider
+        value={resolvedColorScheme === "dark" ? DarkTheme : DefaultTheme}
+      >
+        <Stack screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="signin" options={{ headerShown: false }} />
+          <Stack.Screen name="signup" options={{ headerShown: false }} />
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="profile-actions/account-settings"
+            options={{
+              headerShown: true,
+              title: "Account settings",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/connected-devices"
+            options={{
+              headerShown: true,
+              title: "Connected devices",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/sync-preferences"
+            options={{
+              headerShown: true,
+              title: "Sync preferences",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/privacy-consent"
+            options={{
+              headerShown: true,
+              title: "Privacy and consent",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/edit-profile"
+            options={{
+              headerShown: false,
+              title: "Edit profile",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/change-phone"
+            options={{
+              headerShown: true,
+              title: "Change phone",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="modal"
+            options={{ presentation: "modal", title: "Modal" }}
+          />
+          <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
+          <Stack.Screen name="setup" options={{ headerShown: false }} />
+          <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
+        </Stack>
+        <StatusBar style="auto" />
+      </ThemeProvider>
+    </GestureHandlerRootView>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+});

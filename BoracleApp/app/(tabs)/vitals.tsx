@@ -1971,18 +1971,6 @@ export default function VitalsScreen() {
           </View>
         )}
       </ScrollView>
-
-      {/* FAB opens the default metric detail where manual entry lives. */}
-      <Pressable
-        style={({ pressed }) => [
-          styles.fab,
-          { backgroundColor: '#ef4444', shadowColor: '#ef4444' },
-          pressed && styles.fabPressed,
-        ]}
-        onPress={() => openMetric('HEART_RATE')}
-      >
-        <MaterialIcons name="add" size={26} color="#fff" />
-      </Pressable>
     </View>
   );
 }
@@ -2806,15 +2794,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#fef2f2', borderRadius: 12, padding: 12,
   },
   errorText: { fontSize: 13, color: '#ef4444', fontWeight: '600' },
-
-  // FAB
-  fab: {
-    position: 'absolute', bottom: 28, right: 20,
-    width: 56, height: 56, borderRadius: 28,
-    alignItems: 'center', justifyContent: 'center',
-    shadowOpacity: 0.4, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 8,
-  },
-  fabPressed: { opacity: 0.85, transform: [{ scale: 0.95 }] },
 
   // Bottom Sheet
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)' },
