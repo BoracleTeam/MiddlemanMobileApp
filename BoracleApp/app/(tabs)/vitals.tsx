@@ -15,7 +15,9 @@ import React, {
 import {
   Animated,
   Dimensions,
+  FlatList,
   KeyboardAvoidingView,
+  NativeSyntheticEvent,
   PanResponder,
   Platform,
   Pressable,
@@ -38,6 +40,7 @@ import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
+
 type MetricKey =
   | 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'
   | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
@@ -952,6 +955,605 @@ function PeriodNav({
   );
 }
 
+// ─── HighlightType (shared between VitalsScreen and HighlightsFeed) ──────────────
+
+type HighlightType = {
+  id: string;
+  category: string;
+  categoryVi: string;
+  categoryEn: string;
+  headline: string;
+  subtext: string;
+  icon: keyof typeof MaterialIcons.glyphMap;
+  accentColor: string;
+  gradientColors: [string, string];
+  badge?: string;
+  badgeColor?: string;
+  metricKey: MetricKey;
+  value: string;
+  timestamp: number | null;
+  progress?: number;
+  trend?: 'up' | 'down' | 'stable';
+};
+
+function buildHighlights(
+  latestByKey: Partial<Record<MetricKey, BoraclePayload | null>>,
+  lang: 'vi' | 'en'
+): HighlightType[] {
+  const h: HighlightType[] = [];
+
+  const abnormalCount = METRICS.reduce((count, metric) => {
+    const payload = latestByKey[metric.key];
+    const val = payload ? getMetricValue(metric.key, payload).value : null;
+    if (val == null || !metric.range) return count;
+    return val < metric.range[0] || val > metric.range[1] ? count + 1 : count;
+  }, 0);
+
+  if (abnormalCount > 0) {
+    h.push({
+      id: 'warning',
+      category: 'alert',
+      categoryVi: 'Cảnh báo',
+      categoryEn: 'Alert',
+      headline: lang === 'vi'
+        ? `${abnormalCount} chỉ số cần lưu ý hôm nay`
+        : `${abnormalCount} metric${abnormalCount > 1 ? 's' : ''} need attention today`,
+      subtext: lang === 'vi'
+        ? 'Một số chỉ số nằm ngoài ngưỡng bình thường. Hãy kiểm tra lại.'
+        : 'Some of your numbers are outside normal ranges. Please review them.',
+      icon: 'warning-amber',
+      accentColor: '#f59e0b',
+      gradientColors: ['#f59e0b', '#d97706'],
+      badge: lang === 'vi' ? 'Cần xem' : 'Review',
+      badgeColor: '#fff',
+      metricKey: 'HEART_RATE',
+      value: `${abnormalCount}`,
+      timestamp: null,
+    });
+  }
+
+  const steps = latestByKey.STEP_COUNT;
+  if (steps) {
+    const val = getMetricValue('STEP_COUNT', steps).value;
+    if (val != null) {
+      const target = 10000;
+      const pct = Math.min(1, val / target);
+      const remaining = Math.max(0, target - val);
+      let headline = '';
+      let subtext = '';
+
+      if (pct >= 1) {
+        headline = lang === 'vi'
+          ? `Bạn đã hoàn thành mục tiêu ${target.toLocaleString()} bước!`
+          : `You hit your ${target.toLocaleString()} steps goal!`;
+        subtext = lang === 'vi'
+          ? 'Tuyệt vời! Bạn đã vượt qua mục tiêu hôm nay.'
+          : 'Amazing! You crushed today\'s target.';
+      } else if (pct >= 0.7) {
+        headline = lang === 'vi'
+          ? `Còn ${remaining.toLocaleString()} bước nữa là hoàn thành!`
+          : `${remaining.toLocaleString()} steps left to reach your goal!`;
+        subtext = lang === 'vi'
+          ? 'Gần đạt rồi! Bạn đang làm rất tốt.'
+          : 'Almost there! You\'re doing great.';
+      } else {
+        headline = lang === 'vi'
+          ? `Bạn đã đi được ${Math.round(val).toLocaleString()} bước hôm nay`
+          : `${Math.round(val).toLocaleString()} steps logged today`;
+        subtext = lang === 'vi'
+          ? `Mục tiêu hôm nay là ${target.toLocaleString()} bước. Bắt đầu đi thôi!`
+          : `Today's goal: ${target.toLocaleString()} steps. Let\'s get moving!`;
+      }
+
+      h.push({
+        id: 'steps',
+        category: 'activity',
+        categoryVi: 'Vận động',
+        categoryEn: 'Activity',
+        headline,
+        subtext,
+        icon: 'directions-walk',
+        accentColor: '#22c55e',
+        gradientColors: ['#22c55e', '#16a34a'],
+        metricKey: 'STEP_COUNT',
+        value: Math.round(val).toLocaleString(),
+        timestamp: steps.timestamp,
+        progress: pct,
+        trend: pct >= 1 ? 'stable' : 'up',
+      });
+    }
+  }
+
+  const heartRate = latestByKey.HEART_RATE;
+  if (heartRate) {
+    const val = getMetricValue('HEART_RATE', heartRate).value;
+    if (val != null) {
+      const config = METRICS.find((m) => m.key === 'HEART_RATE');
+      const range = config?.range ?? [60, 100];
+      let headline = '';
+      let subtext = '';
+      let badge = '';
+      let badgeColor = '#fff';
+
+      if (val > range[1] * 1.15) {
+        headline = lang === 'vi'
+          ? `Nhịp tim của bạn hơi nhanh: ${Math.round(val)} bpm`
+          : `Your heart rate is elevated: ${Math.round(val)} bpm`;
+        subtext = lang === 'vi'
+          ? 'Hãy nghỉ ngơi và thư giãn. Theo dõi lại sau 15 phút.'
+          : 'Take a rest and relax. Recheck in 15 minutes.';
+        badge = lang === 'vi' ? 'Cao' : 'High';
+        badgeColor = '#fff';
+      } else if (val < range[0] * 0.85) {
+        headline = lang === 'vi'
+          ? `Nhịp tim hơi chậm: ${Math.round(val)} bpm`
+          : `Your heart rate is low: ${Math.round(val)} bpm`;
+        subtext = lang === 'vi'
+          ? 'Nhịp tim thấp có thể là dấu hiệu tốt nếu bạn vận động. Theo dõi nhé.'
+          : 'Low heart rate can be good if you exercise. Keep monitoring.';
+        badge = lang === 'vi' ? 'Thấp' : 'Low';
+        badgeColor = '#fff';
+      } else {
+        headline = lang === 'vi'
+          ? `Nhịp tim của bạn ở mức tốt: ${Math.round(val)} bpm`
+          : `Your heart rate looks great: ${Math.round(val)} bpm`;
+        subtext = lang === 'vi'
+          ? 'Nhịp tim nằm trong ngưỡng khỏe mạnh. Tiếp tục duy trì nhé!'
+          : 'Your heart rate is in the healthy range. Keep it up!';
+        badge = lang === 'vi' ? 'Bình thường' : 'Normal';
+        badgeColor = '#fff';
+      }
+
+      h.push({
+        id: 'heart_rate',
+        category: 'heart',
+        categoryVi: 'Tim mạch',
+        categoryEn: 'Heart',
+        headline,
+        subtext,
+        icon: 'favorite',
+        accentColor: '#ef4444',
+        gradientColors: ['#ef4444', '#dc2626'],
+        badge,
+        badgeColor,
+        metricKey: 'HEART_RATE',
+        value: `${Math.round(val)}`,
+        timestamp: heartRate.timestamp,
+        trend: 'stable',
+      });
+    }
+  }
+
+  const bp = latestByKey.BLOOD_PRESSURE;
+  if (bp) {
+    const val = getMetricValue('BLOOD_PRESSURE', bp);
+    if (val.value != null) {
+      const sys = val.value;
+      let headline = '';
+      let subtext = '';
+      let badge = '';
+      let badgeColor = '#fff';
+
+      if (sys >= 140) {
+        headline = lang === 'vi'
+          ? `Huyết áp của bạn cao: ${val.secondary ?? Math.round(sys)}`
+          : `Your blood pressure is high: ${val.secondary ?? Math.round(sys)}`;
+        subtext = lang === 'vi'
+          ? 'Hãy thư giãn và đo lại. Nếu kéo dài, hãy gặp bác sĩ.'
+          : 'Relax and remeasure. If it persists, consult a doctor.';
+        badge = lang === 'vi' ? 'Cao' : 'High';
+      } else if (sys >= 120) {
+        headline = lang === 'vi'
+          ? `Huyết áp tiền cao huyết áp: ${val.secondary ?? Math.round(sys)}`
+          : `Pre-high blood pressure: ${val.secondary ?? Math.round(sys)}`;
+        subtext = lang === 'vi'
+          ? 'Huyết áp hơi cao. Duy trì chế độ ăn lành mạnh và tập thể dục.'
+          : 'Slightly elevated. Maintain a healthy diet and exercise.';
+        badge = lang === 'vi' ? 'Tiền cao' : 'Elevated';
+      } else {
+        headline = lang === 'vi'
+          ? `Huyết áp của bạn ổn định: ${val.secondary ?? Math.round(sys)}`
+          : `Your blood pressure is stable: ${val.secondary ?? Math.round(sys)}`;
+        subtext = lang === 'vi'
+          ? 'Huyết áp nằm trong ngưỡng bình thường. Rất tốt!'
+          : 'Blood pressure is in the normal range. Great job!';
+        badge = lang === 'vi' ? 'Tốt' : 'Good';
+      }
+
+      h.push({
+        id: 'blood_pressure',
+        category: 'cardio',
+        categoryVi: 'Huyết áp',
+        categoryEn: 'Blood Pressure',
+        headline,
+        subtext,
+        icon: 'monitor-heart',
+        accentColor: '#f97316',
+        gradientColors: ['#f97316', '#ea580c'],
+        badge,
+        badgeColor,
+        metricKey: 'BLOOD_PRESSURE',
+        value: val.secondary ?? `${Math.round(sys)}`,
+        timestamp: bp.timestamp,
+        trend: 'stable',
+      });
+    }
+  }
+
+  const spo2 = latestByKey.SPO2;
+  if (spo2) {
+    const val = getMetricValue('SPO2', spo2).value;
+    if (val != null) {
+      const isLow = val < 95;
+      h.push({
+        id: 'spo2',
+        category: 'breathing',
+        categoryVi: 'Oxy máu',
+        categoryEn: 'Blood Oxygen',
+        headline: lang === 'vi'
+          ? `Mức oxy trong máu: ${Math.round(val)}%`
+          : `Your blood oxygen level: ${Math.round(val)}%`,
+        subtext: isLow
+          ? (lang === 'vi'
+            ? 'Mức oxy trong máu thấp hơn bình thường. Hít thở sâu và theo dõi.'
+            : 'Blood oxygen is below normal. Take deep breaths and monitor.')
+          : (lang === 'vi'
+            ? 'Mức oxy trong máu ổn định. Phổi hoạt động tốt!'
+            : 'Blood oxygen is stable. Your lungs are doing well!'),
+        icon: 'air',
+        accentColor: '#0ea5e9',
+        gradientColors: ['#0ea5e9', '#0284c7'],
+        badge: isLow ? (lang === 'vi' ? 'Thấp' : 'Low') : (lang === 'vi' ? 'Tốt' : 'Good'),
+        badgeColor: '#fff',
+        metricKey: 'SPO2',
+        value: `${Math.round(val)}%`,
+        timestamp: spo2.timestamp,
+        trend: isLow ? 'down' : 'stable',
+      });
+    }
+  }
+
+  const bmi = latestByKey.BODY_MASS_INDEX;
+  if (bmi) {
+    const val = getMetricValue('BODY_MASS_INDEX', bmi).value;
+    if (val != null) {
+      let category = '';
+      let subtext = '';
+      let badgeColor = '#fff';
+
+      if (val < 18.5) {
+        category = lang === 'vi' ? 'Thiếu cân' : 'Underweight';
+        subtext = lang === 'vi'
+          ? 'BMI dưới mức bình thường. Bổ sung dinh dưỡng hợp lý nhé.'
+          : 'BMI is below normal. Consider a balanced nutrition plan.';
+      } else if (val < 25) {
+        category = lang === 'vi' ? 'Cân nặng lý tưởng' : 'Ideal weight';
+        subtext = lang === 'vi'
+          ? 'BMI của bạn nằm trong ngưỡng lý tưởng. Duy trì đều đặn nhé!'
+          : 'Your BMI is in the ideal range. Keep it up!';
+      } else if (val < 30) {
+        category = lang === 'vi' ? 'Thừa cân' : 'Overweight';
+        subtext = lang === 'vi'
+          ? 'BMI hơi cao. Kết hợp tập thể dục và chế độ ăn lành mạnh nhé.'
+          : 'BMI is slightly high. Combine exercise with a healthy diet.';
+      } else {
+        category = lang === 'vi' ? 'Béo phì' : 'Obese';
+        subtext = lang === 'vi'
+          ? 'BMI cao hơn mức khuyến nghị. Hãy tham vấn bác sĩ và tạo thói quen tốt.'
+          : 'BMI is above recommended levels. Consult a doctor and build healthy habits.';
+      }
+
+      h.push({
+        id: 'bmi',
+        category: 'body',
+        categoryVi: 'Thể chất',
+        categoryEn: 'Body',
+        headline: lang === 'vi'
+          ? `Chỉ số BMI của bạn: ${val.toFixed(1)}`
+          : `Your BMI: ${val.toFixed(1)}`,
+        subtext: lang === 'vi'
+          ? `${category}. ${subtext}`
+          : `${category}. ${subtext}`,
+        icon: 'straighten',
+        accentColor: '#6366f1',
+        gradientColors: ['#6366f1', '#4f46e5'],
+        badge: category,
+        badgeColor,
+        metricKey: 'BODY_MASS_INDEX',
+        value: val.toFixed(1),
+        timestamp: bmi.timestamp,
+        trend: 'stable',
+      });
+    }
+  }
+
+  const calories = latestByKey.ACTIVE_ENERGY_BURNED;
+  if (calories) {
+    const val = getMetricValue('ACTIVE_ENERGY_BURNED', calories).value;
+    if (val != null) {
+      const target = 500;
+      const pct = Math.min(1, val / target);
+      h.push({
+        id: 'calories',
+        category: 'energy',
+        categoryVi: 'Năng lượng',
+        categoryEn: 'Energy',
+        headline: lang === 'vi'
+          ? `${Math.round(val).toLocaleString()} kcal đã đốt hôm nay`
+          : `${Math.round(val).toLocaleString()} kcal burned today`,
+        subtext: pct >= 1
+          ? (lang === 'vi'
+            ? 'Bạn đã đốt đủ năng lượng cho hôm nay. Tuyệt vời!'
+            : 'You\'ve hit your calorie burn target. Amazing!')
+          : (lang === 'vi'
+            ? `Còn ${Math.round(target - val).toLocaleString()} kcal nữa để đạt mục tiêu.`
+            : `${Math.round(target - val).toLocaleString()} kcal left to reach your goal.`),
+        icon: 'local-fire-department',
+        accentColor: '#f97316',
+        gradientColors: ['#f97316', '#ea580c'],
+        metricKey: 'ACTIVE_ENERGY_BURNED',
+        value: `${Math.round(val)}`,
+        timestamp: calories.timestamp,
+        progress: pct,
+        trend: 'up',
+      });
+    }
+  }
+
+  const hrv = latestByKey.HEART_RATE_VARIABILITY_SDNN;
+  if (hrv) {
+    const val = getMetricValue('HEART_RATE_VARIABILITY_SDNN', hrv).value;
+    if (val != null) {
+      const isGood = val >= 30;
+      h.push({
+        id: 'hrv',
+        category: 'recovery',
+        categoryVi: 'Phục hồi',
+        categoryEn: 'Recovery',
+        headline: lang === 'vi'
+          ? `Độ đều nhịp tim (HRV): ${Math.round(val)} ms`
+          : `Heart rate variability (HRV): ${Math.round(val)} ms`,
+        subtext: isGood
+          ? (lang === 'vi'
+            ? 'HRV cao cho thấy cơ thể phục hồi tốt. Bạn đang khỏe!'
+            : 'High HRV means your body is recovering well. You\'re doing great!')
+          : (lang === 'vi'
+            ? 'HRV thấp có thể do mệt mỏi. Hãy nghỉ ngơi đầy đủ nhé.'
+            : 'Low HRV may indicate fatigue. Make sure to rest well.'),
+        icon: 'show-chart',
+        accentColor: '#a855f7',
+        gradientColors: ['#a855f7', '#9333ea'],
+        badge: isGood ? (lang === 'vi' ? 'Tốt' : 'Good') : (lang === 'vi' ? 'Cần nghỉ' : 'Rest'),
+        badgeColor: '#fff',
+        metricKey: 'HEART_RATE_VARIABILITY_SDNN',
+        value: `${Math.round(val)} ms`,
+        timestamp: hrv.timestamp,
+        trend: isGood ? 'stable' : 'down',
+      });
+    }
+  }
+
+  return h;
+}
+
+// ─── Highlights Feed (Sub-component so hooks are at top level) ──────────────────
+
+type HighlightsFeedProps = {
+  highlights: HighlightType[];
+  lang: 'vi' | 'en';
+  cardBg: string;
+  textPrimary: string;
+  textSecondary: string;
+  isDark: boolean;
+  borderColor: string;
+  openMetric: (key: MetricKey) => void;
+};
+
+function HighlightsFeed({
+  highlights,
+  lang,
+  cardBg,
+  textPrimary,
+  textSecondary,
+  isDark,
+  borderColor,
+  openMetric,
+}: HighlightsFeedProps) {
+  const { width: flatW } = Dimensions.get('window');
+  const CARD_W = flatW - 32;
+  const CARD_H = 220;
+
+  const [activeIdx, setActiveIdx] = useState(0);
+  const flatListRef = useRef<FlatList>(null);
+  const autoPlayRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Auto-play: advance every 5 seconds
+  useEffect(() => {
+    if (highlights.length <= 1) return;
+    autoPlayRef.current = setInterval(() => {
+      setActiveIdx((prev) => (prev + 1) % highlights.length);
+    }, 5000);
+    return () => {
+      if (autoPlayRef.current) clearInterval(autoPlayRef.current);
+    };
+  }, [highlights.length]);
+
+  // Scroll when activeIdx changes via timer
+  useEffect(() => {
+    flatListRef.current?.scrollToIndex({ index: activeIdx, animated: true });
+  }, [activeIdx]);
+
+  const pauseAutoPlay = () => {
+    if (autoPlayRef.current) { clearInterval(autoPlayRef.current); autoPlayRef.current = null; }
+  };
+  const resumeAutoPlay = () => {
+    if (highlights.length <= 1) return;
+    autoPlayRef.current = setInterval(() => {
+      setActiveIdx((prev) => (prev + 1) % highlights.length);
+    }, 5000);
+  };
+
+  if (highlights.length === 0) {
+    return (
+      <View style={[styles.hlEmptyCard, { backgroundColor: cardBg, borderColor }]}>
+        <View style={[styles.hlEmptyInner, { backgroundColor: isDark ? '#1e293b' : '#f0f9ff' }]}>
+          <MaterialIcons name="health-and-safety" size={40} color={isDark ? '#334155' : '#7dd3fc'} />
+        </View>
+        <Text style={[styles.hlEmptyTitle, { color: textPrimary }]}>
+          {lang === 'vi' ? 'Chưa có tin nổi bật hôm nay' : 'No highlights yet today'}
+        </Text>
+        <Text style={[styles.hlEmptySub, { color: textSecondary }]}>
+          {lang === 'vi'
+            ? 'Đồng bộ thiết bị hoặc nhập chỉ số để nhận tin sức khỏe cá nhân hóa.'
+            : 'Sync your device or enter metrics to get personalized health highlights.'}
+        </Text>
+      </View>
+    );
+  }
+
+  const isVi = lang === 'vi';
+  const dateStr = new Date().toLocaleDateString(isVi ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
+
+  return (
+    <View style={styles.hlContainer}>
+      {/* Full-width card carousel */}
+      <View style={{ paddingHorizontal: 16 }}>
+        <FlatList
+          ref={flatListRef}
+          data={highlights}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => {
+            const trendIcon = item.trend === 'up' ? 'trending-up'
+              : item.trend === 'down' ? 'trending-down'
+              : 'trending-flat';
+            const trendColor = item.trend === 'up' ? '#10b981'
+              : item.trend === 'down' ? '#ef4444'
+              : '#94a3b8';
+
+            return (
+              <Pressable
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  openMetric(item.metricKey);
+                }}
+                onTouchStart={pauseAutoPlay}
+                onTouchEnd={resumeAutoPlay}
+                style={({ pressed }) => [
+                  styles.hlCard,
+                  { width: CARD_W, height: CARD_H, backgroundColor: item.accentColor },
+                  pressed && { transform: [{ scale: 0.98 }], opacity: 0.92 },
+                ]}
+              >
+                {/* Decorative blobs */}
+                <View style={[styles.hlBlob1, { backgroundColor: 'rgba(255,255,255,0.1)', width: 260, height: 260, borderRadius: 130 }]} />
+                <View style={[styles.hlBlob2, { backgroundColor: 'rgba(255,255,255,0.06)', width: 180, height: 180, borderRadius: 90 }]} />
+                <View style={[styles.hlBlob3, { backgroundColor: 'rgba(0,0,0,0.08)', width: 120, height: 120, borderRadius: 60 }]} />
+
+                {/* Top row: category + badge */}
+                <View style={styles.hlCardTop}>
+                  <View style={[styles.hlCategoryChip, { backgroundColor: 'rgba(255,255,255,0.2)' }]}>
+                    <Text style={styles.hlCategoryText}>
+                      {isVi ? item.categoryVi : item.categoryEn}
+                    </Text>
+                  </View>
+                  {item.badge && (
+                    <View style={[styles.hlBadge, { backgroundColor: 'rgba(255,255,255,0.22)' }]}>
+                      <Text style={[styles.hlBadgeText, { color: item.badgeColor ?? '#fff' }]}>
+                        {item.badge}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Middle: icon + value + trend */}
+                <View style={styles.hlCardMiddle}>
+                  <View style={styles.hlIconWrap}>
+                    <MaterialIcons name={item.icon} size={36} color="#fff" />
+                  </View>
+                  <View style={styles.hlValueGroup}>
+                    <Text style={styles.hlValue}>{item.value}</Text>
+                    {item.progress !== undefined && (
+                      <View style={styles.hlProgressRow}>
+                        <View style={[styles.hlProgressBar, { backgroundColor: 'rgba(255,255,255,0.25)' }]}>
+                          <View style={[styles.hlProgressFill, { width: `${Math.round(item.progress * 100)}%` }]} />
+                        </View>
+                        <Text style={styles.hlProgressPct}>{Math.round(item.progress * 100)}%</Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={[styles.hlTrendBadge, { backgroundColor: `${trendColor}30` }]}>
+                    <MaterialIcons name={trendIcon as any} size={18} color="#fff" />
+                  </View>
+                </View>
+
+                {/* Bottom: headline + subtext */}
+                <View style={styles.hlCardBottom}>
+                  <Text style={styles.hlHeadline} numberOfLines={2}>
+                    {item.headline}
+                  </Text>
+                  <Text style={styles.hlSubtext} numberOfLines={2}>
+                    {item.subtext}
+                  </Text>
+                </View>
+
+                {/* Footer */}
+                <View style={styles.hlCardFooter}>
+                  <View style={styles.hlFooterLeft}>
+                    {item.timestamp && (
+                      <View style={styles.hlTimestamp}>
+                        <MaterialIcons name="schedule" size={11} color="rgba(255,255,255,0.5)" />
+                        <Text style={styles.hlTimestampText}>
+                          {formatAgo(item.timestamp, lang)}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={[styles.hlTapHint, { backgroundColor: 'rgba(255,255,255,0.15)' }]}>
+                    <Text style={styles.hlTapText}>
+                      {isVi ? 'Xem chi tiết' : 'View details'}
+                    </Text>
+                    <MaterialIcons name="chevron-right" size={14} color="rgba(255,255,255,0.7)" />
+                  </View>
+                </View>
+              </Pressable>
+            );
+          }}
+          onMomentumScrollEnd={(e) => {
+            const idx = Math.round(e.nativeEvent.contentOffset.x / CARD_W);
+            setActiveIdx(idx);
+          }}
+          getItemLayout={(_, index) => ({
+            length: CARD_W,
+            offset: CARD_W * index,
+            index,
+          })}
+          scrollEventThrottle={16}
+        />
+      </View>
+
+      {/* Pagination dots */}
+      {highlights.length > 1 && (
+        <View style={styles.hlPagination}>
+          {highlights.map((item, idx) => (
+            <View
+              key={item.id}
+              style={[
+                styles.hlDotPage,
+                idx === activeIdx
+                  ? { backgroundColor: item.accentColor, width: 24 }
+                  : { backgroundColor: isDark ? '#2d3748' : '#e2e8f0', width: 6 },
+              ]}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function VitalsScreen() {
@@ -1047,7 +1649,7 @@ export default function VitalsScreen() {
   );
 
   const todaySummary = useMemo(() => {
-    const items: { icon: keyof typeof MaterialIcons.glyphMap; text: string; color: string }[] = [];
+    const items: { icon: keyof typeof MaterialIcons.glyphMap; text: string; color: string; metricKey: MetricKey; timestamp: number | null }[] = [];
     const heartRate = latestByKey.HEART_RATE;
     const steps = latestByKey.STEP_COUNT;
     const bloodPressure = latestByKey.BLOOD_PRESSURE;
@@ -1062,6 +1664,8 @@ export default function VitalsScreen() {
           text: lang === 'vi'
             ? `Nhịp tim gần nhất ${Math.round(value)} nhịp/phút`
             : `Latest heart rate ${Math.round(value)} bpm`,
+          metricKey: 'HEART_RATE',
+          timestamp: heartRate.timestamp,
         });
       }
     }
@@ -1075,6 +1679,8 @@ export default function VitalsScreen() {
           text: lang === 'vi'
             ? `Bạn đã ghi nhận ${Math.round(value).toLocaleString('vi-VN')} bước`
             : `${Math.round(value).toLocaleString('en-US')} steps recorded`,
+          metricKey: 'STEP_COUNT',
+          timestamp: steps.timestamp,
         });
       }
     }
@@ -1088,6 +1694,8 @@ export default function VitalsScreen() {
           text: lang === 'vi'
             ? `Huyết áp gần nhất ${value.secondary ?? Math.round(value.value)}`
             : `Latest blood pressure ${value.secondary ?? Math.round(value.value)}`,
+          metricKey: 'BLOOD_PRESSURE',
+          timestamp: bloodPressure.timestamp,
         });
       }
     }
@@ -1102,6 +1710,8 @@ export default function VitalsScreen() {
           text: lang === 'vi'
             ? `BMI ${value.toFixed(1)}${source === 'DERIVED' ? ' - suy ra từ chiều cao và cân nặng' : ''}`
             : `BMI ${value.toFixed(1)}${source === 'DERIVED' ? ' - derived from height and weight' : ''}`,
+          metricKey: 'BODY_MASS_INDEX',
+          timestamp: bmi.timestamp,
         });
       }
     }
@@ -1120,6 +1730,8 @@ export default function VitalsScreen() {
         text: lang === 'vi'
           ? `${abnormalCount} chỉ số có vẻ hơi khác thường, bạn nên xem lại`
           : `${abnormalCount} number${abnormalCount > 1 ? 's look' : ' looks'} unusual`,
+        metricKey: 'HEART_RATE',
+        timestamp: null,
       });
     }
 
@@ -1165,11 +1777,17 @@ export default function VitalsScreen() {
     });
   }, []);
 
+  // ─── Today Highlights Feed ───────────────────────────────────────────────
+
+  // ─── Render ─────────────────────────────────────────────────────────────────
+
   const bg = isDark ? '#0a0e1a' : '#f0f2f8';
   const cardBg = isDark ? '#0f172a' : '#ffffff';
   const textPrimary = isDark ? '#f1f5f9' : '#0f172a';
   const textSecondary = isDark ? '#64748b' : '#64748b';
   const borderColor = isDark ? '#1e293b' : '#e2e8f0';
+
+  const highlights = buildHighlights(latestByKey, lang);
 
   return (
     <View style={{ flex: 1, backgroundColor: bg }}>
@@ -1193,9 +1811,19 @@ export default function VitalsScreen() {
               <Text style={[styles.pageTitle, { color: textPrimary }]}>
                 {lang === 'vi' ? 'Sổ sức khỏe của bạn' : 'Your Health Notebook'}
               </Text>
-              <Text style={[styles.pageSubtitle, { color: textSecondary }]}>
-                {lang === 'vi' ? 'Tìm, xem nhanh và ghi lại các chỉ số hằng ngày.' : 'Find, review, and record your daily numbers.'}
-              </Text>
+              {highlights.length > 0 && (
+                <View style={styles.headerHighlightsRow}>
+                  <View style={styles.headerHlBadge}>
+                    <View style={styles.headerHlDot} />
+                    <Text style={styles.headerHlText}>
+                      {lang === 'vi' ? 'Tin nổi bật hôm nay' : 'Health highlights'}
+                    </Text>
+                  </View>
+                  <Text style={styles.headerHlCount}>
+                    {highlights.length} {highlights.length === 1 ? (lang === 'vi' ? 'tin' : 'card') : (lang === 'vi' ? 'tin' : 'cards')}
+                  </Text>
+                </View>
+              )}
             </View>
             {lastSynced && (
               <View style={[styles.syncBadge, { backgroundColor: isDark ? '#1e293b' : '#eef2ff' }]}>
@@ -1208,35 +1836,18 @@ export default function VitalsScreen() {
           </View>
         </View>
 
-        <View style={[styles.todayCard, { backgroundColor: cardBg, borderColor }]}>
-          <View style={styles.todayHeader}>
-            <View>
-              <Text style={[styles.todayTitle, { color: textPrimary }]}>
-                {lang === 'vi' ? 'Tóm tắt hôm nay' : 'Today at a glance'}
-              </Text>
-              <Text style={[styles.todaySubtitle, { color: textSecondary }]}>
-                {lang === 'vi' ? 'Những điều đáng chú ý từ dữ liệu mới nhất.' : 'A quick read from your latest numbers.'}
-              </Text>
-            </View>
-            <MaterialIcons name="auto-awesome" size={20} color="#f59e0b" />
-          </View>
-          {todaySummary.length > 0 ? (
-            <View style={styles.todayList}>
-              {todaySummary.map((item, index) => (
-                <View key={`${item.text}-${index}`} style={styles.todayItem}>
-                  <View style={[styles.todayIcon, { backgroundColor: `${item.color}18` }]}>
-                    <MaterialIcons name={item.icon} size={16} color={item.color} />
-                  </View>
-                  <Text style={[styles.todayText, { color: textPrimary }]}>{item.text}</Text>
-                </View>
-              ))}
-            </View>
-          ) : (
-            <Text style={[styles.todayEmpty, { color: textSecondary }]}>
-              {lang === 'vi' ? 'Chưa có dữ liệu mới để tóm tắt.' : 'No recent numbers to summarize yet.'}
-            </Text>
-          )}
-        </View>
+        {/* ═══ TODAY HIGHLIGHTS FEED ════════════════════════════════════════════════ */}
+        <HighlightsFeed
+          highlights={highlights}
+          lang={lang}
+          cardBg={cardBg}
+          textPrimary={textPrimary}
+          textSecondary={textSecondary}
+          isDark={isDark}
+          borderColor={borderColor}
+          openMetric={openMetric}
+        />
+
 
         {suggestions.length > 0 && (
           <View style={styles.suggestionRow}>
@@ -1393,8 +2004,16 @@ const styles = StyleSheet.create({
   },
   headerCopy: { flex: 1, minWidth: 0 },
   headerKicker: { fontSize: 11, fontWeight: '900', textTransform: 'uppercase' },
-  pageTitle: { fontSize: 25, fontWeight: '900', letterSpacing: 0, marginTop: 1 },
+  pageTitle: { fontSize: 22, fontWeight: '900', letterSpacing: 0, marginTop: 1 },
   pageSubtitle: { fontSize: 12, fontWeight: '600', marginTop: 3 },
+  headerHighlightsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
+  headerHlBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: '#fff7ed', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6,
+  },
+  headerHlDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#f59e0b' },
+  headerHlText: { fontSize: 12, fontWeight: '800', color: '#9a3412' },
+  headerHlCount: { fontSize: 12, fontWeight: '800', color: '#9a3412' },
   syncBadge: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     borderRadius: 999, paddingHorizontal: 9, paddingVertical: 6,
@@ -1402,27 +2021,531 @@ const styles = StyleSheet.create({
   },
   syncText: { fontSize: 10, fontWeight: '800' },
 
-  // Today summary
-  todayCard: {
+  // ─── Today Summary Hero Styles ──────────────────────────────────────────────
+  todayHeroSection: {
+    paddingHorizontal: 16,
+    marginTop: 4,
+    gap: 10,
+  },
+  todayGreetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  todayGreetingTime: {
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  todayGreetingLabel: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: 0,
+    marginTop: 1,
+  },
+  todayDateBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  todayDateText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  // Main hero card
+  todayMainCard: {
+    borderRadius: 24,
+    padding: 20,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 6,
+    minHeight: 180,
+    justifyContent: 'space-between',
+  },
+  heroBlob1: {
+    position: 'absolute',
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    top: -80,
+    right: -60,
+  },
+  heroBlob2: {
+    position: 'absolute',
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    bottom: -50,
+    left: -30,
+  },
+  heroBlob3: {
+    position: 'absolute',
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    top: 60,
+    right: 40,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  heroIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  heroStatusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  heroStatusText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#fff',
+  },
+  heroMetricName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: 'rgba(255,255,255,0.85)',
+    marginBottom: 4,
+  },
+  heroBigValue: {
+    fontSize: 36,
+    fontWeight: '900',
+    color: '#fff',
+    letterSpacing: -1,
+    lineHeight: 42,
+  },
+  heroBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+  },
+  heroTimeAgo: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: 'rgba(255,255,255,0.7)',
+  },
+  heroTrendBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  heroTrendText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#fff',
+  },
+
+  // Secondary metrics row
+  todaySecondaryRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  todaySecondaryCard: {
+    flex: 1,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  secCardIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  secCardContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  secCardLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    marginBottom: 2,
+  },
+  secCardValue: {
+    fontSize: 13,
+    fontWeight: '900',
+  },
+
+  // Empty state
+  todayEmptyCard: {
     marginHorizontal: 16,
-    marginTop: 8,
+    marginTop: 4,
+    borderWidth: 1,
+    borderRadius: 24,
+    padding: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 16,
+    elevation: 2,
+  },
+  todayEmptyIconWrap: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  todayEmptyTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  todayEmptySub: {
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 20,
+    paddingHorizontal: 8,
+    marginBottom: 20,
+  },
+  todayEmptyActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  todayEmptyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  todayEmptyBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
+  // Health tip card
+  healthTipCard: {
+    marginHorizontal: 16,
     borderWidth: 1,
     borderRadius: 16,
     padding: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    shadowColor: '#000',
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  healthTipIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  healthTipContent: {
+    flex: 1,
+  },
+  healthTipTitle: {
+    fontSize: 13,
+    fontWeight: '900',
+    marginBottom: 4,
+  },
+  healthTipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+
+  // ─── Highlights Feed ──────────────────────────────────────────────────────
+  hlContainer: {},
+  hlHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 14,
+  },
+  hlHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  hlTitleIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hlTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    letterSpacing: 0,
+  },
+  hlSubtitle: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  hlProgressIndicator: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hlProgressText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+
+  // Full-width card (1 card per screen)
+  hlCard: {
+    borderRadius: 28,
+    overflow: 'hidden',
+    padding: 20,
+    justifyContent: 'space-between',
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
+    marginRight: 0,
+  },
+  hlBlob1: {
+    position: 'absolute',
+    top: -90,
+    right: -80,
+  },
+  hlBlob2: {
+    position: 'absolute',
+    bottom: -70,
+    left: -50,
+  },
+  hlBlob3: {
+    position: 'absolute',
+    top: 50,
+    right: 30,
+  },
+  hlCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  hlCategoryChip: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  hlCategoryText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#fff',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  hlBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  hlBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  hlCardMiddle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 10,
+  },
+  hlIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hlValueGroup: {
+    flex: 1,
+  },
+  hlValue: {
+    fontSize: 36,
+    fontWeight: '900',
+    color: '#fff',
+    letterSpacing: -1.5,
+    lineHeight: 40,
+  },
+  hlProgressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  hlProgressBar: {
+    flex: 1,
+    height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
+  },
+  hlProgressFill: {
+    height: '100%',
+    backgroundColor: '#fff',
+    borderRadius: 2,
+  },
+  hlProgressPct: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: 'rgba(255,255,255,0.75)',
+    minWidth: 32,
+  },
+  hlTrendBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hlCardBottom: {
+    gap: 4,
+  },
+  hlHeadline: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#fff',
+    lineHeight: 20,
+  },
+  hlSubtext: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: 'rgba(255,255,255,0.72)',
+    lineHeight: 16,
+  },
+  hlTimestamp: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 4,
+  },
+  hlTimestampText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: 'rgba(255,255,255,0.5)',
+  },
+  hlTapHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  hlTapText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: 'rgba(255,255,255,0.7)',
+  },
+  hlCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  hlFooterLeft: {
+    flex: 1,
+  },
+
+  // Pagination
+  hlPagination: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingHorizontal: 16,
+  },
+  hlDotPage: {
+    height: 6,
+    width: 6,
+    borderRadius: 3,
+    opacity: 0.3,
+  },
+  hlDotPageActive: {
+    width: 20,
+    opacity: 1,
+  },
+
+  // Empty state
+  hlEmptyCard: {
+    marginHorizontal: 16,
+    marginTop: 6,
+    borderWidth: 1,
+    borderRadius: 20,
+    padding: 28,
+    alignItems: 'center',
     shadowColor: '#000',
     shadowOpacity: 0.05,
     shadowRadius: 14,
     elevation: 2,
   },
-  todayHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
-  todayTitle: { fontSize: 16, fontWeight: '900' },
-  todaySubtitle: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-  todayList: { gap: 8 },
-  todayItem: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  todayIcon: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  todayText: { flex: 1, fontSize: 13, fontWeight: '700', lineHeight: 18 },
-  todayEmpty: { fontSize: 13, fontWeight: '600' },
-  suggestionRow: { paddingHorizontal: 16, marginTop: 10, gap: 8 },
+  hlEmptyInner: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  hlEmptyTitle: {
+    fontSize: 17,
+    fontWeight: '900',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  hlEmptySub: {
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 20,
+    paddingHorizontal: 8,
+  },
+
+  // ─── Original styles ────────────────────────────────────────────
+  suggestionRow: { paddingHorizontal: 16, marginTop: 16, gap: 8 },
   suggestionCard: {
     borderWidth: 1,
     borderRadius: 14,
