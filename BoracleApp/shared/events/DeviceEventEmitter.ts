@@ -52,7 +52,7 @@ let _bulkStateChangedListeners = new Set<BulkStateChangedListener>();
 function safeCall<T>(listeners: Set<T>, fn: (l: T) => void) {
   for (const listener of listeners) {
     try {
-      fn(listener as AnyListener as DeviceBlockedListener);
+      fn(listener);
     } catch (err) {
       console.warn('[DeviceEventEmitter] listener threw:', err);
     }

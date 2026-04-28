@@ -224,7 +224,8 @@ export class BleManagerService {
     try {
       const m = this.getManager();
       if (!m) return null;
-      const device = await m.deviceForId(deviceId);
+      const devices = await (m as any).devicesByIdentifiers([deviceId]);
+      const device = devices?.[0];
       if (!device) return null;
       return this.readCharacteristic(device, serviceUUID, characteristicUUID);
     } catch {

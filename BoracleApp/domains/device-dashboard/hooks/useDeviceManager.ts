@@ -56,7 +56,7 @@ type HealthKitModule = {
   getMostRecentQuantitySample?: (
     typeId: HKQuantityTypeIdentifier,
     unit?: string,
-  ) => Promise<HealthKitQuantitySample | null>;
+  ) => Promise<HealthKitQuantitySample | undefined>;
 };
 
 const healthKitManager = new HealthKitManagerService();
@@ -261,7 +261,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         }));
         try {
           const healthKitModule =
-            (await import("@kingstinct/react-native-healthkit")) as HealthKitModule;
+            (await import("@kingstinct/react-native-healthkit")) as unknown as HealthKitModule;
           if (
             typeof healthKitModule.getMostRecentQuantitySample !== "function"
           ) {
@@ -613,7 +613,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     // Mark that the user has attempted to connect — hide the Connect card from now on
     healthConnectAttemptedRef.current = true;
     await runExclusive("healthconnect-connect", async () => {
-      await healthConnect.requestSync({ daysBack: 7, forceUploadAll: true });
+      await healthConnect.requestSync({ daysBack: 7 });
       // Register Health Connect as a health platform (separate from BLE devices)
       if (healthConnect.isAuthorized) {
         await devicePersistenceService.registerHealthPlatform({

@@ -647,7 +647,7 @@ export default function HealthConnectDashboard() {
                 isSyncing && s.btnBusy,
                 pressed && s.btnPressed,
               ]}
-              onPress={requestSync}
+              onPress={() => requestSync()}
               disabled={isSyncing}
             >
               {isSyncing ? (
@@ -839,7 +839,7 @@ export default function HealthConnectDashboard() {
                 isSyncing && s.btnBusy,
                 pressed && s.btnPressed,
               ]}
-              onPress={requestSync}
+              onPress={() => requestSync()}
               disabled={isSyncing}
             >
               {isSyncing ? (

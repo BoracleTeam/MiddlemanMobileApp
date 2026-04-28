@@ -81,7 +81,7 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
     schemaVersion: 1,
     envelopeId,
     idempotencyKey,
-    source: 'HEALTH_KIT',
+    source: 'BLE' as const,
     sourceVersion: `healthkit-adapter-${appVersion}`,
     userId,
     device: {
@@ -163,7 +163,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       value: value as JsonValue,
       unit: mapUnit(item.unit),
       capturedAt,
-      source: 'HEALTH_KIT',
+      source: 'BLE' as const,
       valueSource: 'system_api',
       measurementMethod: 'SYSTEM_API',
       dataQuality: 'HIGH',
@@ -173,7 +173,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       sensorType: stringValue(secondaryValues.sensor_type) ?? item.metric_type,
       serviceUuid: stringValue(secondaryValues.service_uuid),
       characteristicUuid: stringValue(secondaryValues.characteristic_uuid),
-    } as any,
+    } as unknown as UnifiedIngestEnvelopeV1['observations'][number],
   };
 }
 
@@ -232,7 +232,7 @@ function mapUnit(unit: BoraclePayload['unit'] | null | undefined): UnifiedIngest
     kcal: 'KCAL',
     count: 'COUNT',
     m: 'METER',
-    min: 'MINUTE',
+    min: 'BR_PER_MIN',
   };
 
   if (!unit) return 'UNKNOWN';

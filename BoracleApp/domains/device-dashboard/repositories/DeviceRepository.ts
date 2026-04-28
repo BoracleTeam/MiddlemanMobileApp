@@ -2,6 +2,7 @@ import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import type { DiscoveredDevice } from '@/domains/ble/hooks/useBleEdgeStream';
 
 import type {
+  DeviceMetricKind,
   UnifiedDeviceSection,
   UnifiedDeviceSource,
 } from '../models';
@@ -92,9 +93,8 @@ export function createDeviceRepository(bleSnapshot: BleSnapshotInput): DeviceRep
         const isConnecting =
           connectingDeviceIds.includes(device.id) ||
           (device.lastKnownBleId != null && connectingDeviceIds.includes(device.lastKnownBleId));
-        // HealthConnect/HealthKit are "connected" if authorized
-        const isHealthConnected = device.sourceType === 'healthconnect' && healthConnectAuthorized
-          || device.sourceType === 'healthkit' && healthKitAuthorized;
+        // HealthConnect/HealthKit are handled separately via healthPlatforms, not via registeredDevices
+        const isHealthConnected = false;
         const isConnected = isBleConnected || isHealthConnected;
 
         // bleId for connect/disconnect: prefer MAC if connected, else lastKnownBleId, else null
@@ -113,7 +113,8 @@ export function createDeviceRepository(bleSnapshot: BleSnapshotInput): DeviceRep
         // Determine connection state
         let connectionState: UnifiedDeviceSource['connectionState'];
         let status: UnifiedDeviceSource['status'];
-        const isHealthPlatform = device.sourceType === 'healthkit' || device.sourceType === 'healthconnect';
+        // registeredDevices only contain BLE devices, not health platforms
+        const isHealthPlatform = false;
         // Treat undefined enabled as true (legacy devices, default to enabled)
         const isDeviceEnabled = device.enabled !== false;
 
@@ -132,18 +133,9 @@ export function createDeviceRepository(bleSnapshot: BleSnapshotInput): DeviceRep
           status = 'available';
         }
 
-        // Build metric kinds. Always derive from sourceType as the primary signal;
-        // fall back to scanned serviceUUIDs and live payloads only when available.
-        // This prevents metric icons from vanishing when disconnect clears payloadLog.
-        let metricKinds: DeviceMetricKind[] = [];
-        if (device.sourceType === 'healthkit') {
-          metricKinds = ['heart', 'steps', 'sleep'];
-        } else if (device.sourceType === 'healthconnect') {
-          metricKinds = ['heart', 'steps', 'spo2'];
-        } else {
-          // BLE: derive from service UUIDs + live payloads
-          metricKinds = deriveBleMetricKinds(scannedDevice?.serviceUUIDs ?? [], payloads);
-        }
+        // Build metric kinds. Always derive from service UUIDs + live payloads for BLE devices.
+        // Health platforms (HealthKit, HealthConnect) are handled separately in getPlatformSources.
+        const metricKinds = deriveBleMetricKinds(scannedDevice?.serviceUUIDs ?? [], payloads);
 
         return {
           id: device.id,
