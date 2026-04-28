@@ -3,21 +3,7 @@ import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
-
-interface SourceInfo {
-  color: string;
-  bgColor: string;
-  labelVi: string;
-  labelEn: string;
-}
-
-const SOURCES: Record<string, SourceInfo> = {
-  MANUAL: { color: '#3b82f6', bgColor: '#eff6ff', labelVi: 'Thủ công', labelEn: 'Manual' },
-  HEALTHKIT: { color: '#22c55e', bgColor: '#f0fdf4', labelVi: 'Apple Health', labelEn: 'HealthKit' },
-  HEALTHCONNECT: { color: '#a855f7', bgColor: '#faf5ff', labelVi: 'Health Connect', labelEn: 'Health Connect' },
-  BLE: { color: '#f97316', bgColor: '#fff7ed', labelVi: 'Thiết bị', labelEn: 'Device' },
-  DEFAULT: { color: '#94a3b8', bgColor: '#f8fafc', labelVi: 'Khác', labelEn: 'Other' },
-};
+import { SOURCE_CONFIG } from '@/shared/constants/sourceColors';
 
 function formatAgo(ts: number, lang: 'vi' | 'en'): string {
   const diff = Date.now() - ts;
@@ -43,7 +29,7 @@ function formatDate(ts: number, lang: 'vi' | 'en'): string {
 
 function SwipeableRow({ point, lang, onDelete }: any) {
   const isDark = useColorScheme() === 'dark';
-  const srcInfo = SOURCES[point.sourceKey] ?? SOURCES.DEFAULT;
+  const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
   const dbId = point.dbId;
 
   const SWIPE_MAX = 90;

@@ -29,15 +29,33 @@ import { useFocusEffect } from '@react-navigation/native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Defs, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 import type { BoraclePayload, BoracleMetricType } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { SwipeableRow } from './SwipeableRow';
+import {
+  fetchChartSeries,
+  fetchBatchChartSeries,
+  granularityForRange,
+  resolveChartSourceColor,
+  type ChartDataPoint,
+  type ChartSeriesResponse,
+} from '@/services/chartService';
+import {
+  SOURCE_CONFIG,
+  resolveSourceKey,
+} from '@/shared/constants/sourceColors';
+import {
+  processRawSeriesForChart,
+  mergeChartSeries,
+  downsampleLTTB,
+  type RawSeriesPoint,
+} from '@/services/chartAggregation';
 
-type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
+type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m' | '1y';
 type MetricKey =
   | 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'
   | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
@@ -62,34 +80,8 @@ type SeriesPoint = {
 
 // ─── Source Color Palette ──────────────────────────────────────────────────────
 
-type SourceInfo = { color: string; bgColor: string; labelVi: string; labelEn: string };
-
-const SOURCES: Record<string, SourceInfo> = {
-  BLE:           { color: '#3b82f6', bgColor: '#dbeafe', labelVi: 'Thiết bị đeo',   labelEn: 'Wearable' },
-  POLAR_H10:     { color: '#2563eb', bgColor: '#dbeafe', labelVi: 'Polar H10',      labelEn: 'Polar H10' },
-  HEALTHKIT:     { color: '#10b981', bgColor: '#d1fae5', labelVi: 'Apple Health',   labelEn: 'Apple Health' },
-  HEALTHCONNECT: { color: '#06b6d4', bgColor: '#cffafe', labelVi: 'Health Connect', labelEn: 'Health Connect' },
-  MANUAL_ENTRY:  { color: '#f59e0b', bgColor: '#fef3c7', labelVi: 'Nhập tay',       labelEn: 'Manual' },
-  DERIVED:       { color: '#6366f1', bgColor: '#e0e7ff', labelVi: 'Suy ra',         labelEn: 'Derived' },
-  DEFAULT:       { color: '#94a3b8', bgColor: '#f1f5f9', labelVi: 'Khác',           labelEn: 'Other' },
-};
-
-function resolveSourceKey(payload: BoraclePayload): string {
-  const name = `${payload.device_name ?? ''} ${payload.device_id ?? ''}`.toLowerCase();
-  const src = (payload as any).source ?? '';
-  if (name.includes('polar') || name.includes('hr10')) return 'POLAR_H10';
-  if (src === 'MANUAL_ENTRY' || src === 'manual' || name.includes('manual')) return 'MANUAL_ENTRY';
-  if (src === 'DERIVED' || name.includes('derived')) return 'DERIVED';
-  if (src === 'HEALTHCONNECT') return 'HEALTHCONNECT';
-  if (src === 'HEALTH_KIT' || name.includes('healthkit') || name.includes('apple')) return 'HEALTHKIT';
-  if (name.includes('ble') || name.includes('boracle') || name.includes('nordic')) return 'BLE';
-  return 'DEFAULT';
-}
-
-function resolveSourceInfo(payload: BoraclePayload): SourceInfo {
-  return SOURCES[resolveSourceKey(payload)] ?? SOURCES.DEFAULT;
-}
-
+// Source colors are now centralized in @/shared/constants/sourceColors
+// Import: `SOURCE_CONFIG` and `resolveSourceKey` from that file
 // ─── Metric Config ────────────────────────────────────────────────────────────
 
 type MetricConfig = {
@@ -141,9 +133,9 @@ const SECTIONS: { key: string; icon: keyof typeof MaterialIcons.glyphMap; labelV
   { key: 'extra',     icon: 'more-horiz',        labelVi: 'Khác',       labelEn: 'More' },
 ];
 
-const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m'];
-const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần này', '1m': 'Tháng này', '3m': '3 tháng', '6m': '6 tháng' };
-const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'This week', '1m': 'This month', '3m': '3 mo', '6m': '6 mo' };
+const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '3m', '6m', '1y'];
+const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '3m': '3 tháng', '6m': '6 tháng', '1y': '1 năm' };
+const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'Week', '1m': 'Month', '3m': '3 mo', '6m': '6 mo', '1y': '1 year' };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -156,6 +148,7 @@ function startForRange(range: MetricRange): number | undefined {
     case '1m': return now - 30 * d;
     case '3m': return now - 90 * d;
     case '6m': return now - 180 * d;
+    case '1y': return now - 365 * d;
   }
 }
 
@@ -174,6 +167,11 @@ function windowForRange(range: MetricRange, offset: number): { since: number; un
     const monthStart = new Date(now.getFullYear(), now.getMonth() + offset, 1);
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
     return { since: monthStart.getTime(), until: monthEnd.getTime() };
+  }
+  if (range === '1y') {
+    const yearStart = new Date(now.getFullYear() + offset, 0, 1);
+    const yearEnd = new Date(now.getFullYear() + offset + 1, 0, 1);
+    return { since: yearStart.getTime(), until: yearEnd.getTime() };
   }
   const since = startForRange(range) ?? 0;
   return { since, until: Date.now() };
@@ -298,24 +296,287 @@ function sortAsc<T>(arr: T[], key: (t: T) => number): T[] {
   return [...arr].sort((a, b) => key(a) - key(b));
 }
 
-function buildPath(points: SeriesPoint[], w: number, h: number, pad = 16) {
+function buildSmoothPath(points: SeriesPoint[], w: number, h: number, pad = 16) {
   if (points.length === 0) return { line: '', area: '', dots: [] as { x: number; y: number; i: number }[] };
   const vals = points.map((p) => p.value);
   const lo = Math.min(...vals), hi = Math.max(...vals);
   const span = Math.max(1, hi - lo);
   const uw = Math.max(1, w - pad * 2);
   const uh = Math.max(1, h - pad * 2);
-  const stepX = points.length > 1 ? uw / (points.length - 1) : 0;
 
   const dots = points.map((_, i) => ({
-    x: pad + i * stepX,
+    x: pad + i * (uw / Math.max(1, points.length - 1)),
     y: pad + (1 - (points[i].value - lo) / span) * uh,
     i,
   }));
 
-  const line = dots.map((d, i) => `${i === 0 ? 'M' : 'L'}${d.x.toFixed(1)},${d.y.toFixed(1)}`).join(' ');
+  if (dots.length === 1) {
+    return { line: '', area: '', dots };
+  }
+
+  let line = `M${dots[0].x.toFixed(1)},${dots[0].y.toFixed(1)}`;
+  for (let i = 0; i < dots.length - 1; i++) {
+    const p0 = i > 0 ? dots[i - 1] : dots[0];
+    const p1 = dots[i];
+    const p2 = dots[i + 1];
+    const p3 = i < dots.length - 2 ? dots[i + 2] : p2;
+    const tension = 0.35;
+    const cp1x = p1.x + (p2.x - p0.x) * tension;
+    const cp1y = p1.y + (p2.y - p0.y) * tension;
+    const cp2x = p2.x - (p3.x - p1.x) * tension;
+    const cp2y = p2.y - (p3.y - p1.y) * tension;
+    line += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+  }
+
   const area = `${line} L${(pad + uw).toFixed(1)},${(pad + uh).toFixed(1)} L${pad},${(pad + uh).toFixed(1)} Z`;
   return { line, area, dots };
+}
+
+/** Build smooth bezier path from ChartDataPoint[] (backend API data). */
+function buildSmoothPathFromChart(points: ChartDataPoint[], w: number, h: number, pad = 16) {
+  if (points.length === 0) return { line: '', area: '', dots: [] as { x: number; y: number; i: number }[] };
+  const vals = points.map((p) => p.avg ?? 0);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = Math.max(1, hi - lo);
+  const uw = Math.max(1, w - pad * 2);
+  const uh = Math.max(1, h - pad * 2);
+
+  const dots = points.map((_, i) => ({
+    x: pad + i * (uw / Math.max(1, points.length - 1)),
+    y: pad + (1 - ((points[i].avg ?? 0) - lo) / span) * uh,
+    i,
+  }));
+
+  if (dots.length === 1) {
+    return { line: '', area: '', dots };
+  }
+
+  let line = `M${dots[0].x.toFixed(1)},${dots[0].y.toFixed(1)}`;
+  for (let i = 0; i < dots.length - 1; i++) {
+    const p0 = i > 0 ? dots[i - 1] : dots[0];
+    const p1 = dots[i];
+    const p2 = dots[i + 1];
+    const p3 = i < dots.length - 2 ? dots[i + 2] : p2;
+    const tension = 0.35;
+    const cp1x = p1.x + (p2.x - p0.x) * tension;
+    const cp1y = p1.y + (p2.y - p0.y) * tension;
+    const cp2x = p2.x - (p3.x - p1.x) * tension;
+    const cp2y = p2.y - (p3.y - p1.y) * tension;
+    line += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+  }
+
+  const area = `${line} L${(pad + uw).toFixed(1)},${(pad + uh).toFixed(1)} L${pad},${(pad + uh).toFixed(1)} Z`;
+  return { line, area, dots };
+}
+
+// ─── Notebook Metric Row
+
+function VitalChart({
+  points,
+  config,
+  selectedPoint,
+  onSelectPoint,
+  width,
+  height,
+  lang,
+  range,
+}: {
+  points: ChartDataPoint[];
+  config: MetricConfig;
+  selectedPoint: SeriesPoint | null;
+  onSelectPoint: (p: SeriesPoint | null) => void;
+  width: number;
+  height: number;
+  lang: 'vi' | 'en';
+  range: MetricRange;
+}) {
+  const isDark = useColorScheme() === 'dark';
+  const isBarChart = ['6m', '1y'].includes(range);
+
+  // For Line chart: smooth path from non-gap points
+  const validPoints = points.filter((p) => !p.gap && p.avg != null);
+  const { line, area, dots } = useMemo(
+    () => buildSmoothPathFromChart(validPoints, width, height),
+    [validPoints, width, height]
+  );
+
+  const vals = validPoints.map((p) => p.avg!);
+  const lo = vals.length > 0 ? Math.min(...vals) : 0;
+  const hi = vals.length > 0 ? Math.max(...vals) : 100;
+  const span = Math.max(1, hi - lo);
+
+  const pad = 16;
+  const uw = width - pad * 2;
+  const midY = pad + (1 - ((lo + hi) / 2 - lo) / span) * (height - pad * 2);
+  const topY = pad;
+  const botY = height - pad;
+
+  const labelTop = hi.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
+  const labelMid = Math.round((lo + hi) / 2).toLocaleString('vi-VN');
+  const labelBot = lo.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
+
+  const xLabels = useMemo(() => {
+    if (points.length < 2) return [];
+    const step = Math.max(1, Math.floor(points.length / 5));
+    return points
+      .filter((_, i) => i % step === 0 || i === points.length - 1)
+      .map((p, i) => {
+        const x = pad + i * (uw / Math.max(1, points.length - 1));
+        const text = range === '1d'
+          ? new Date(p.bucket).toLocaleTimeString(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+          : new Date(p.bucket).toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
+        return { x, text, isFirst: i === 0, isLast: i === points.length - 1 };
+      });
+  }, [points, lang, range, uw, pad]);
+
+  const gridColor = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
+  const gridColorMid = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)';
+  const labelColor = isDark ? '#4b5563' : '#9ca3af';
+  const selectedIdx = selectedPoint ? points.findIndex((p) => !p.gap && new Date(p.bucket).getTime() === selectedPoint.ts) : -1;
+
+  return (
+    <View>
+      <Pressable onPress={() => onSelectPoint(null)}>
+        <Svg width="100%" height={height + 20} viewBox={`0 0 ${width} ${height + 20}`}>
+          <Defs>
+            <LinearGradient id="areaGradLight" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0%" stopColor={config.accent} stopOpacity={0.25} />
+              <Stop offset="60%" stopColor={config.accent} stopOpacity={0.06} />
+              <Stop offset="100%" stopColor={config.accent} stopOpacity={0.01} />
+            </LinearGradient>
+            <LinearGradient id="areaGradDark" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0%" stopColor={config.accent} stopOpacity={0.3} />
+              <Stop offset="60%" stopColor={config.accent} stopOpacity={0.08} />
+              <Stop offset="100%" stopColor={config.accent} stopOpacity={0.02} />
+            </LinearGradient>
+          </Defs>
+
+          {/* Background */}
+          <Rect x={pad} y={topY} width={uw} height={height - pad * 2} fill={isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)'} rx={4} />
+
+          {/* Grid lines */}
+          <Line x1={pad} y1={topY} x2={pad + uw} y2={topY} stroke={gridColor} strokeWidth={1} />
+          <Line x1={pad} y1={midY} x2={pad + uw} y2={midY} stroke={gridColorMid} strokeWidth={1} strokeDasharray="4 4" />
+          <Line x1={pad} y1={botY} x2={pad + uw} y2={botY} stroke={gridColor} strokeWidth={1} />
+
+          {/* Y-axis labels */}
+          <SvgText x={pad - 6} y={topY + 4} fontSize={9} fill={labelColor} textAnchor="end" fontWeight="600">{labelTop}</SvgText>
+          <SvgText x={pad - 6} y={midY + 4} fontSize={9} fill={labelColor} textAnchor="end" fontWeight="600">{labelMid}</SvgText>
+          <SvgText x={pad - 6} y={botY + 4} fontSize={9} fill={labelColor} textAnchor="end" fontWeight="600">{labelBot}</SvgText>
+
+          {/* ─── Line / Area Chart ─────────────────────────────────────────── */}
+          {!isBarChart && ( <>
+          {/* Area fill */}
+          {area && <Path d={area} fill={isDark ? 'url(#areaGradDark)' : 'url(#areaGradLight)'} />}
+
+          {/* Line with glow */}
+          {line && (
+            <>
+              <Path d={line} fill="none" stroke={config.accent} strokeWidth={8} strokeLinecap="round" strokeLinejoin="round" opacity={0.12} />
+              <Path d={line} fill="none" stroke={config.accent} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
+            </>
+          )}
+          </> )}
+
+          {/* ─── Bar Chart (6m / 1y) ──────────────────────────────────────── */}
+          {isBarChart && validPoints.map((pt, i) => {
+            const x = pad + i * (uw / Math.max(1, validPoints.length - 1)) - (uw / Math.max(1, validPoints.length * 2));
+            const barW = Math.max(2, uw / Math.max(1, validPoints.length) - 2);
+            const barH = pt.avg != null ? Math.max(1, ((pt.avg! - lo) / span) * (height - pad * 2)) : 0;
+            const barY = pad + (height - pad * 2) - barH;
+            const barColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
+            return (
+              <React.Fragment key={i}>
+                <Rect
+                  x={x} y={barY} width={barW} height={barH}
+                  fill={barColor}
+                  opacity={0.8}
+                  rx={3}
+                />
+              </React.Fragment>
+            );
+          })}
+
+          {/* Dots */}
+          {dots.map((dot, i) => {
+            const pt = validPoints[i];
+            if (!pt) return null;
+            const srcColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
+            const isSelected = selectedPoint && new Date(pt.bucket).getTime() === selectedPoint.ts;
+            const isNearby = Math.abs(i - selectedIdx) <= 2;
+            const showDot = isSelected || (validPoints.length <= 20) || isNearby;
+            if (!showDot) return null;
+            const r = isSelected ? 7 : 4;
+            const opacity = isSelected ? 1 : (isNearby ? 0.7 : 0);
+            return (
+              <React.Fragment key={i}>
+                {isSelected && <Circle cx={dot.x} cy={dot.y} r={14} fill={srcColor} opacity={0.15} />}
+                <Circle
+                  cx={dot.x} cy={dot.y} r={r}
+                  fill={srcColor}
+                  stroke="#fff" strokeWidth={isSelected ? 2.5 : 1.5}
+                  opacity={opacity}
+                  onPress={() => {
+                    if (pt.avg != null) {
+                      onSelectPoint({
+                        ts: new Date(pt.bucket).getTime(),
+                        value: pt.avg,
+                        label: '',
+                        source: pt.topSource ?? '?',
+                        sourceKey: pt.topSource ?? 'DEFAULT',
+                        unit: config.unitVi,
+                        secondary: undefined,
+                      });
+                    }
+                  }}
+                />
+              </React.Fragment>
+            );
+          })}
+
+          {/* X-axis labels */}
+          {xLabels.map((lbl, i) => (
+            <SvgText
+              key={i} x={lbl.x} y={height + 14}
+              fontSize={9} fill={labelColor}
+              textAnchor={lbl.isFirst ? 'start' : lbl.isLast ? 'end' : 'middle'}
+              fontWeight="500"
+            >
+              {lbl.text}
+            </SvgText>
+          ))}
+        </Svg>
+
+        {/* Tooltip */}
+        {selectedPoint && (() => {
+          const idx = validPoints.findIndex((p) => new Date(p.bucket).getTime() === selectedPoint.ts);
+          const dot = dots[idx];
+          if (!dot) return null;
+          const srcColor = selectedPoint.sourceKey !== 'DEFAULT'
+            ? resolveChartSourceColor(selectedPoint.sourceKey)
+            : config.accent;
+          const srcInfo = SOURCE_CONFIG[selectedPoint.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
+          const tooltipX = Math.max(8, Math.min(dot.x - 72, width - 160));
+          return (
+            <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
+              <Text style={[styles.tooltipValue, { color: srcColor }]}>
+                {formatValue(config.key, selectedPoint.value, selectedPoint.secondary ?? null, config, lang)}
+              </Text>
+              <Text style={styles.tooltipTime}>
+                {formatDate(selectedPoint.ts, lang)} · {formatTime(selectedPoint.ts, lang)}
+              </Text>
+              <View style={styles.tooltipSrc}>
+                <View style={[styles.srcDotSm, { backgroundColor: srcColor }]} />
+                <Text style={[styles.tooltipSrcText, { color: srcColor }]}>
+                  {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
+                </Text>
+              </View>
+            </View>
+          );
+        })()}
+      </Pressable>
+    </View>
+  );
 }
 
 // ─── Notebook Metric Row ─────────────────────────────────────────────────────
@@ -334,7 +595,7 @@ function MetricNotebookRow({
   const isDark = useColorScheme() === 'dark';
   const extracted = payload ? getMetricValue(config.key, payload) : null;
   const hasData = extracted?.value != null;
-  const srcInfo = payload ? resolveSourceInfo(payload) : null;
+  const srcInfo = payload ? SOURCE_CONFIG[resolveSourceKey(payload)] ?? SOURCE_CONFIG.DEFAULT : null;
 
   return (
     <Pressable
@@ -376,149 +637,6 @@ function MetricNotebookRow({
         </View>
       </View>
       <MaterialIcons name="chevron-right" size={20} color={isDark ? '#334155' : '#cbd5e1'} />
-    </Pressable>
-  );
-}
-
-// ─── Chart ────────────────────────────────────────────────────────────────────
-
-function VitalChart({
-  points,
-  config,
-  selectedPoint,
-  onSelectPoint,
-  width,
-  height,
-  lang,
-}: {
-  points: SeriesPoint[];
-  config: MetricConfig;
-  selectedPoint: SeriesPoint | null;
-  onSelectPoint: (p: SeriesPoint | null) => void;
-  width: number;
-  height: number;
-  lang: 'vi' | 'en';
-}) {
-  const isDark = useColorScheme() === 'dark';
-  const { line, area, dots } = useMemo(() => buildPath(points, width, height), [points, width, height]);
-  const vals = points.map((p) => p.value);
-  const lo = vals.length > 0 ? Math.min(...vals) : 0;
-  const hi = vals.length > 0 ? Math.max(...vals) : 100;
-  const span = Math.max(1, hi - lo);
-
-  const midY = 16 + (1 - ((lo + hi) / 2 - lo) / span) * (height - 32);
-  const topY = 16;
-  const botY = height - 16;
-
-  const pad = 16;
-  const uw = width - pad * 2;
-
-  const labelTop = hi.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
-  const labelBot = lo.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
-
-  return (
-    <Pressable onPress={() => onSelectPoint(null)}>
-      <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-        <Defs>
-          <LinearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor={config.accent} stopOpacity={0.18} />
-            <Stop offset="100%" stopColor={config.accent} stopOpacity={0.01} />
-          </LinearGradient>
-        </Defs>
-
-        {/* Grid lines */}
-        <Line x1={pad} y1={topY} x2={pad + uw} y2={topY} stroke={isDark ? '#1e293b' : '#e2e8f0'} strokeWidth={1} />
-        <Line x1={pad} y1={midY} x2={pad + uw} y2={midY} stroke={isDark ? '#1e293b' : '#e2e8f0'} strokeWidth={1} strokeDasharray="4 4" />
-        <Line x1={pad} y1={botY} x2={pad + uw} y2={botY} stroke={isDark ? '#1e293b' : '#e2e8f0'} strokeWidth={1} />
-
-        {/* Y-axis labels */}
-        <SvgText x={pad - 4} y={topY + 4} fontSize={9} fill={isDark ? '#475569' : '#94a3af'} textAnchor="end">{labelTop}</SvgText>
-        <SvgText x={pad - 4} y={botY + 4} fontSize={9} fill={isDark ? '#475569' : '#94a3af'} textAnchor="end">{labelBot}</SvgText>
-
-        {/* Area fill */}
-        {area && <Path d={area} fill="url(#areaGrad)" />}
-
-        {/* Line */}
-        {line && (
-          <Path
-            d={line}
-            fill="none"
-            stroke={config.accent}
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {/* Dots */}
-        {dots.map((dot) => {
-          const pt = points[dot.i];
-          const srcKey = pt?.sourceKey ?? 'DEFAULT';
-          const srcColor = SOURCES[srcKey]?.color ?? SOURCES.DEFAULT.color;
-          const isSelected = selectedPoint?.ts === pt?.ts;
-          const r = isSelected ? 7 : 4;
-          return (
-            <Circle
-              key={dot.i}
-              cx={dot.x}
-              cy={dot.y}
-              r={r}
-              fill={srcColor}
-              stroke="#fff"
-              strokeWidth={isSelected ? 2.5 : 1.5}
-              onPress={() => onSelectPoint(pt ?? null)}
-            />
-          );
-        })}
-
-        {/* Selected ring */}
-        {selectedPoint && (() => {
-          const idx = points.findIndex((p) => p.ts === selectedPoint.ts);
-          if (idx < 0) return null;
-          const dot = dots[idx];
-          return (
-            <Circle
-              cx={dot.x}
-              cy={dot.y}
-              r={12}
-              fill="none"
-              stroke={config.accent}
-              strokeWidth={1.5}
-              opacity={0.35}
-            />
-          );
-        })()}
-      </Svg>
-
-      {/* Tooltip */}
-      {selectedPoint && (() => {
-        const idx = points.findIndex((p) => p.ts === selectedPoint.ts);
-        const dot = dots[idx];
-        if (!dot) return null;
-        const srcInfo = SOURCES[selectedPoint.sourceKey] ?? SOURCES.DEFAULT;
-        const tooltipX = Math.max(8, Math.min(dot.x - 72, width - 160));
-        return (
-          <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
-            <Text style={[styles.tooltipValue, { color: srcInfo.color }]}>
-              {formatValue(config.key, selectedPoint.value, selectedPoint.secondary ?? null, config, lang)}
-            </Text>
-            <Text style={styles.tooltipTime}>
-              {formatDate(selectedPoint.ts, lang)} · {formatTime(selectedPoint.ts, lang)}
-            </Text>
-            <View style={styles.tooltipSrc}>
-              <View style={[styles.srcDotSm, { backgroundColor: srcInfo.color }]} />
-              <Text style={[styles.tooltipSrcText, { color: srcInfo.color }]}>
-                {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
-              </Text>
-            </View>
-            {selectedPoint.note && (
-              <Text style={styles.tooltipNote} numberOfLines={2}>
-                {selectedPoint.note}
-              </Text>
-            )}
-          </View>
-        );
-      })()}
     </Pressable>
   );
 }
@@ -740,7 +858,7 @@ function ManualEntrySheet({
 
           {/* Source indicator */}
           <View style={styles.sheetSourceRow}>
-            <View style={[styles.srcDotSm, { backgroundColor: SOURCES.MANUAL_ENTRY.color }]} />
+            <View style={[styles.srcDotSm, { backgroundColor: SOURCE_CONFIG.MANUAL_ENTRY.color }]} />
             <Text style={[styles.sheetSourceText, { color: isDark ? '#475569' : '#94a3af' }]}>
               {lang === 'vi' ? 'Nguồn: Nhập tay' : 'Source: Manual Entry'}
             </Text>
@@ -813,7 +931,7 @@ function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' 
   return (
     <View style={styles.legendRow}>
       {unique.map((key) => {
-        const src = SOURCES[key] ?? SOURCES.DEFAULT;
+        const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
         return (
           <View key={key} style={styles.legendItem}>
             <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
@@ -868,11 +986,15 @@ function PeriodNav({
       const d = new Date(now.getFullYear(), now.getMonth() + offset * 6, 1);
       return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
     }
+    if (range === '1y') {
+      const d = new Date(now.getFullYear() + offset, 0, 1);
+      return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { year: 'numeric' });
+    }
     return '';
   }, [range, offset, lang]);
 
   return (
-    <View style={styles.periodNav}>
+    <View style={[styles.periodNav, { borderBottomColor: isDark ? '#1e293b' : '#f1f5f9' }]}>
       <Pressable
         style={[styles.periodBtn, { backgroundColor: isDark ? '#1e293b' : '#f1f5f9' }]}
         onPress={onPrev}
@@ -926,6 +1048,12 @@ export default function VitalsScreen() {
 
   const [latestByKey, setLatestByKey] = useState<Partial<Record<MetricKey, BoraclePayload | null>>>({});
   const [seriesByKey, setSeriesByKey] = useState<Partial<Record<MetricKey, SeriesPoint[]>>>({});
+  // API-sourced chart data (Tháng 1m / Năm 1y)
+  const [apiSeriesByKey, setApiSeriesByKey] = useState<Partial<Record<MetricKey, ChartSeriesResponse | null>>>({});
+  // SQLite aggregated chart data (Hôm nay 1d / Tuần 1w) — SQL GROUP BY
+  const [localAggByKey, setLocalAggByKey] = useState<Partial<Record<MetricKey, ChartDataPoint[]>>>({});
+  const [apiLoading, setApiLoading] = useState(false);
+  const [localAggLoading, setLocalAggLoading] = useState(false);
 
   const chartW = Math.min(SCREEN_W - 64, 480);
   const chartH = 200;
@@ -944,7 +1072,7 @@ export default function VitalsScreen() {
         const keys = METRICS.map((m) => m.key);
         const [latestResults, seriesResults, syncedAt] = await Promise.all([
           Promise.all(keys.map((k) => store.latestByMetric(k as any))),
-          Promise.all(keys.map((k) => store.recentByMetric(k as any, range === '6m' ? 300 : 120, since))),
+          Promise.all(keys.map((k) => store.recentByMetric(k as any, ['6m', '1y'].includes(range) ? 300 : 120, since))),
           store.latestPayloadTimestamp(),
         ]);
 
@@ -1019,21 +1147,109 @@ export default function VitalsScreen() {
     [range, periodOffset, store, lang]
   );
 
+  // Load chart data from backend API — for Tháng (1m), 3 tháng, 6 tháng, Năm (1y)
+  // Per spec: Server gánh việc tính toán data khổng lồ, Mobile chỉ há miệng chờ JSON.
+  const loadApiChart = useCallback(
+    async (silent = false) => {
+      if (!['1m', '3m', '6m', '1y'].includes(range)) return;
+
+      if (!silent) setApiLoading(true);
+      try {
+        const { since, until } = windowForRange(range, periodOffset);
+        const granularity = granularityForRange(range);
+
+        // Batch fetch all metric keys for efficiency
+        const seriesResp = await fetchBatchChartSeries(
+          METRICS.map((m) => m.key),
+          since,
+          until,
+          granularity,
+        );
+
+        const newApiSeries: Partial<Record<MetricKey, ChartSeriesResponse | null>> = {};
+        for (const resp of seriesResp) {
+          // Map backend key back to app key
+          const appKey = METRICS.find((m) =>
+            m.key.toLowerCase() === resp.metricKey ||
+            m.key.toLowerCase().replace(/_/g, '') === resp.metricKey
+          )?.key;
+          if (appKey) {
+            newApiSeries[appKey] = resp;
+          }
+        }
+        setApiSeriesByKey(newApiSeries);
+      } catch (e) {
+        // Non-fatal: fall back to local SQLite data
+        console.warn('[loadApiChart] Failed to fetch from backend, using local data:', e);
+      } finally {
+        if (!silent) setApiLoading(false);
+      }
+    },
+    [range, periodOffset]
+  );
+
+  // SQLite GROUP BY aggregation for 1d (hourly) and 1w (daily) charts.
+  // Per spec: SQL GROUP BY + AVG() ép nén data trực tiếp trong query.
+  // Real-time, xem offline được — server không cần.
+  const loadLocalAggregatedChart = useCallback(
+    async (silent = false) => {
+      if (!['1d', '1w'].includes(range)) return;
+      if (!silent) setLocalAggLoading(true);
+      try {
+        await store.init();
+        const { since, until } = windowForRange(range, periodOffset);
+        const aggFn = range === '1d' ? store.aggregateByHour.bind(store) : store.aggregateByDay.bind(store);
+
+        const keys = METRICS.map((m) => m.key);
+        const results = await Promise.all(
+          keys.map((k) => aggFn(k as any, since, until))
+        );
+
+        const newLocalAgg: Partial<Record<MetricKey, ChartDataPoint[]>> = {};
+        keys.forEach((k, i) => {
+          const rows = results[i];
+          newLocalAgg[k] = rows.map((r) => ({
+            bucket: new Date(r.bucket).toISOString(),
+            avg: r.avg,
+            min: r.min,
+            max: r.max,
+            count: r.count,
+            topSource: r.topSource,
+            topQuality: null,
+            gap: false,
+          }));
+        });
+        setLocalAggByKey(newLocalAgg);
+      } catch (e) {
+        console.warn('[loadLocalAggregatedChart] SQLite aggregation failed:', e);
+      } finally {
+        if (!silent) setLocalAggLoading(false);
+      }
+    },
+    [range, periodOffset, store]
+  );
+
   useFocusEffect(
     useCallback(() => {
       void load(false);
-      const iv = setInterval(() => void load(true), 15000);
+      void loadApiChart(false);
+      void loadLocalAggregatedChart(false);
+      const iv = setInterval(() => {
+        void load(true);
+        void loadApiChart(true);
+        void loadLocalAggregatedChart(true);
+      }, 15000);
       return () => clearInterval(iv);
-    }, [load])
+    }, [load, loadApiChart, loadLocalAggregatedChart])
   );
 
   useEffect(() => { void load(false); }, [load]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await load(false);
+    await Promise.all([load(false), loadApiChart(false), loadLocalAggregatedChart(false)]);
     setRefreshing(false);
-  }, [load]);
+  }, [load, loadApiChart, loadLocalAggregatedChart]);
 
   // Manual save
   const handleSave = useCallback(
@@ -1082,6 +1298,57 @@ export default function VitalsScreen() {
     () => sourceFilter === 'ALL' ? series : series.filter((p) => p.sourceKey === sourceFilter),
     [series, sourceFilter]
   );
+
+  // Routing theo spec:
+  //   1d / 1w  → SQLite GROUP BY + AVG()  (offline-first, real-time)
+  //   1m / 3m / 6m / 1y → Backend Clean DB API (server gánh data lớn)
+  const useApiData = ['1m', '3m', '6m', '1y'].includes(range);
+  const useLocalAgg = ['1d', '1w'].includes(range);
+  const apiSeriesForKey = apiSeriesByKey[selectedKey];
+  const localAggForKey = localAggByKey[selectedKey];
+
+  // Normalize a source string to SourceKey for consistent comparison
+  const toSourceKey = (src: string | null | undefined): string => {
+    if (!src) return 'DEFAULT';
+    const upper = src.toUpperCase();
+    if (upper.includes('APPLE') || upper.includes('HEALTHKIT')) return 'HEALTH_KIT';
+    if (upper.includes('HEALTH_CONNECT')) return 'HEALTH_CONNECT';
+    if (upper.includes('POLAR') || upper.includes('HR10')) return 'POLAR_H10';
+    if (upper.includes('BLE') && !upper.includes('POLAR')) return 'BLE';
+    if (upper.includes('MANUAL')) return 'MANUAL_ENTRY';
+    if (upper.includes('DERIVED')) return 'DERIVED';
+    return 'DEFAULT';
+  };
+
+  const chartDisplayPoints = useMemo((): ChartDataPoint[] | null => {
+    const { since, until } = windowForRange(range, periodOffset);
+
+    if (useApiData && apiSeriesForKey?.points) {
+      const filtered = sourceFilter === 'ALL'
+        ? apiSeriesForKey.points
+        : apiSeriesForKey.points.filter((p) => toSourceKey(p.topSource) === sourceFilter);
+      return filtered.length > 0 ? filtered : null;
+    }
+    if (useLocalAgg && localAggForKey) {
+      const filtered = sourceFilter === 'ALL'
+        ? localAggForKey
+        : localAggForKey.filter((p) => toSourceKey(p.topSource) === sourceFilter);
+      return filtered.length > 0 ? filtered : null;
+    }
+    // Fallback: raw client-side process (chỉ khi SQLite aggregation thất bại)
+    const raw: RawSeriesPoint[] = filteredSeries.map((p) => ({
+      ts: p.ts,
+      value: p.value,
+      sourceKey: p.sourceKey,
+      unit: p.unit,
+      secondary: p.secondary,
+      note: p.note,
+      dbId: p.dbId,
+    }));
+    return processRawSeriesForChart(raw, range, since, until);
+  }, [useApiData, apiSeriesForKey, useLocalAgg, localAggForKey, filteredSeries, range, periodOffset, sourceFilter]);
+
+  const chartLoading = loading || (useApiData && apiLoading) || (useLocalAgg && localAggLoading);
 
   const filteredSources = useMemo(() => {
     const s = new Set<string>();
@@ -1274,7 +1541,7 @@ export default function VitalsScreen() {
                   {['ALL', ...activeSources].map((key) => {
                     const src = key === 'ALL'
                       ? { color: config.accent, bgColor: `${config.accent}18`, labelVi: 'Tất cả', labelEn: 'All' }
-                      : (SOURCES[key] ?? SOURCES.DEFAULT);
+                      : (SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT);
                     const active = sourceFilter === key;
                     return (
                       <Pressable
@@ -1315,7 +1582,7 @@ export default function VitalsScreen() {
 
             {/* Chart */}
             <View style={[styles.chartWrap, { backgroundColor: isDark ? '#0c1724' : '#ffffff', borderColor }]}>
-              {loading ? (
+              {chartLoading || loading ? (
                 <View style={styles.chartLoading}>
                   <View style={[styles.chartShimmer, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
                 </View>
@@ -1331,15 +1598,25 @@ export default function VitalsScreen() {
               ) : (
                 <>
                   <SourceLegend sources={filteredSources} lang={lang} />
+                  {chartDisplayPoints != null && chartDisplayPoints.length > 0 ? (
                   <VitalChart
-                    points={filteredSeries}
+                    points={chartDisplayPoints}
                     config={config}
                     selectedPoint={selectedPoint}
                     onSelectPoint={setSelectedPoint}
                     width={chartW}
                     height={chartH}
                     lang={lang}
+                    range={range}
                   />
+                  ) : (
+                    <View style={styles.chartEmpty}>
+                      <MaterialIcons name="show-chart" size={36} color={isDark ? '#1e293b' : '#e2e8f0'} />
+                      <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
+                        {lang === 'vi' ? 'Chưa có dữ liệu' : 'No data available'}
+                      </Text>
+                    </View>
+                  )}
                 </>
               )}
             </View>
@@ -1618,14 +1895,17 @@ const styles = StyleSheet.create({
 
   // Range chips
   rangeRow: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 10, gap: 6 },
-  rangeChip: { borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1 },
+  rangeChip: {
+    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1.5,
+    shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 4, elevation: 1,
+  },
   rangeChipText: { fontSize: 12, fontWeight: '700' },
 
   // Period Nav
   periodNav: {
     flexDirection: 'row', alignItems: 'center',
     paddingHorizontal: 14, paddingVertical: 8, gap: 8,
-    borderBottomWidth: 1, borderBottomColor: '#f1f5f9',
+    borderBottomWidth: 1,
   },
   periodBtn: {
     width: 32, height: 32, borderRadius: 16,
@@ -1637,6 +1917,7 @@ const styles = StyleSheet.create({
   // Chart
   chartWrap: {
     margin: 12, borderRadius: 16, padding: 10, minHeight: 220, borderWidth: 1,
+    shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 12, elevation: 2,
   },
   chartLoading: { height: 200, justifyContent: 'center' },
   chartShimmer: { height: 160, borderRadius: 12, marginHorizontal: 8, opacity: 0.5 },

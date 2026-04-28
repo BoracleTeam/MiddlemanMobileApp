@@ -38,6 +38,7 @@ import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+import { SOURCE_CONFIG, resolveSourceKey } from '@/shared/constants/sourceColors';
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
 
@@ -63,35 +64,7 @@ type SeriesPoint = {
 };
 
 // ─── Source Color Palette ──────────────────────────────────────────────────────
-
-type SourceInfo = { color: string; bgColor: string; labelVi: string; labelEn: string };
-
-const SOURCES: Record<string, SourceInfo> = {
-  BLE:           { color: '#3b82f6', bgColor: '#dbeafe', labelVi: 'Thiết bị đeo',   labelEn: 'Wearable' },
-  POLAR_H10:     { color: '#2563eb', bgColor: '#dbeafe', labelVi: 'Polar H10',      labelEn: 'Polar H10' },
-  HEALTHKIT:     { color: '#10b981', bgColor: '#d1fae5', labelVi: 'Apple Health',   labelEn: 'Apple Health' },
-  HEALTHCONNECT: { color: '#06b6d4', bgColor: '#cffafe', labelVi: 'Health Connect', labelEn: 'Health Connect' },
-  MANUAL_ENTRY:  { color: '#f59e0b', bgColor: '#fef3c7', labelVi: 'Nhập tay',       labelEn: 'Manual' },
-  DERIVED:       { color: '#6366f1', bgColor: '#e0e7ff', labelVi: 'Suy ra',         labelEn: 'Derived' },
-  DEFAULT:       { color: '#94a3b8', bgColor: '#f1f5f9', labelVi: 'Khác',           labelEn: 'Other' },
-};
-
-function resolveSourceKey(payload: BoraclePayload): string {
-  const name = `${payload.device_name ?? ''} ${payload.device_id ?? ''}`.toLowerCase();
-  const src = (payload as any).source ?? '';
-  if (name.includes('polar') || name.includes('hr10')) return 'POLAR_H10';
-  if (src === 'MANUAL_ENTRY' || src === 'manual' || name.includes('manual')) return 'MANUAL_ENTRY';
-  if (src === 'DERIVED' || name.includes('derived')) return 'DERIVED';
-  if (src === 'HEALTHCONNECT') return 'HEALTHCONNECT';
-  if (src === 'HEALTH_KIT' || name.includes('healthkit') || name.includes('apple')) return 'HEALTHKIT';
-  if (name.includes('ble') || name.includes('boracle') || name.includes('nordic')) return 'BLE';
-  return 'DEFAULT';
-}
-
-function resolveSourceInfo(payload: BoraclePayload): SourceInfo {
-  return SOURCES[resolveSourceKey(payload)] ?? SOURCES.DEFAULT;
-}
-
+// Source colors centralized in @/shared/constants/sourceColors
 // ─── Metric Config ────────────────────────────────────────────────────────────
 
 type MetricConfig = {
@@ -304,7 +277,7 @@ function MetricNotebookRow({
   const isDark = useColorScheme() === 'dark';
   const extracted = payload ? getMetricValue(config.key, payload) : null;
   const hasData = extracted?.value != null;
-  const srcInfo = payload ? resolveSourceInfo(payload) : null;
+  const srcInfo = payload ? SOURCE_CONFIG[resolveSourceKey(payload)] ?? SOURCE_CONFIG.DEFAULT : null;
 
   return (
     <Pressable
@@ -424,7 +397,7 @@ function VitalChart({
         {dots.map((dot) => {
           const pt = points[dot.i];
           const srcKey = pt?.sourceKey ?? 'DEFAULT';
-          const srcColor = SOURCES[srcKey]?.color ?? SOURCES.DEFAULT.color;
+          const srcColor = SOURCE_CONFIG[srcKey]?.color ?? SOURCE_CONFIG.DEFAULT.color;
           const isSelected = selectedPoint?.ts === pt?.ts;
           const r = isSelected ? 7 : 4;
           return (
@@ -465,7 +438,7 @@ function VitalChart({
         const idx = points.findIndex((p) => p.ts === selectedPoint.ts);
         const dot = dots[idx];
         if (!dot) return null;
-        const srcInfo = SOURCES[selectedPoint.sourceKey] ?? SOURCES.DEFAULT;
+        const srcInfo = SOURCE_CONFIG[selectedPoint.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
         const tooltipX = Math.max(8, Math.min(dot.x - 72, width - 160));
         return (
           <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
@@ -705,7 +678,7 @@ function ManualEntrySheet({
 
           {/* Source indicator */}
           <View style={styles.sheetSourceRow}>
-            <View style={[styles.srcDotSm, { backgroundColor: SOURCES.MANUAL_ENTRY.color }]} />
+            <View style={[styles.srcDotSm, { backgroundColor: SOURCE_CONFIG.MANUAL_ENTRY.color }]} />
             <Text style={[styles.sheetSourceText, { color: isDark ? '#475569' : '#94a3af' }]}>
               {lang === 'vi' ? 'Nguồn: Nhập tay' : 'Source: Manual Entry'}
             </Text>
@@ -778,7 +751,7 @@ function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' 
   return (
     <View style={styles.legendRow}>
       {unique.map((key) => {
-        const src = SOURCES[key] ?? SOURCES.DEFAULT;
+        const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
         return (
           <View key={key} style={styles.legendItem}>
             <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
@@ -808,7 +781,7 @@ function SwipeableRow({
   const isDark = useColorScheme() === 'dark';
   const tx = useRef(new Animated.Value(0)).current;
   const open = useRef(false);
-  const srcInfo = SOURCES[point.sourceKey] ?? SOURCES.DEFAULT;
+  const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
 
   const close = useCallback(() => {
     Animated.spring(tx, { toValue: 0, friction: 8, useNativeDriver: true }).start();

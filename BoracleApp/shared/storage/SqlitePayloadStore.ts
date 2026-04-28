@@ -2,6 +2,15 @@ import { validateAndNormalizeBoraclePayload, type BoraclePayload } from '@/domai
 import { DatabaseMigration } from './DatabaseMigration';
 import { QUERIES } from './DatabaseSchema';
 
+export interface SqliteAggregationRow {
+  bucket: number;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+  count: number;
+  topSource: string;
+}
+
 const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
 const STORAGE_PRESSURE_STATE_KEY = 'sync_storage_pressure_v1';
 const DEFAULT_DB_MAX_SIZE_MB = 64;
@@ -648,6 +657,132 @@ export class SqlitePayloadStore {
         payload: JSON.parse(row.payload_json),
         unit: (row.unit ?? 'raw') as BoraclePayload['unit'],
         timestamp: row.timestamp,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  // ─── Aggregation Queries for Chart (Spec: vitals_chart.md) ────────────────────
+  // Downsample using SQL GROUP BY + AVG() directly in SQLite.
+  // Avoids loading thousands of raw rows into memory on mobile.
+
+  /**
+   * Hourly aggregates — used for "Today" (24h) chart.
+   * Each bucket = 1 hour. Returns AVG(payload.value).
+   */
+  async aggregateByHour(
+    metricType: BoraclePayload['metric_type'],
+    sinceMs: number,
+    untilMs: number,
+  ): Promise<SqliteAggregationRow[]> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(`
+        SELECT
+          (timestamp / 3600000) * 3600000   AS bucket,
+          AVG(CAST(json_extract(payload_json, '$.value') AS REAL)) AS avg_value,
+          MIN(CAST(json_extract(payload_json, '$.value') AS REAL)) AS min_value,
+          MAX(CAST(json_extract(payload_json, '$.value') AS REAL)) AS max_value,
+          COUNT(*)                            AS point_count,
+          (
+            SELECT device_name
+            FROM payloads p2
+            WHERE p2.deleted_at IS NULL
+              AND p2.metric_type = ?
+              AND p2.timestamp >= ?
+              AND p2.timestamp < ?
+              AND (p2.timestamp / 3600000) * 3600000 = (payloads.timestamp / 3600000) * 3600000
+            GROUP BY device_name
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+          )                                   AS top_source
+        FROM payloads
+        WHERE deleted_at IS NULL
+          AND metric_type = ?
+          AND timestamp >= ?
+          AND timestamp < ?
+        GROUP BY (timestamp / 3600000)
+        ORDER BY bucket ASC
+      `);
+      const result = stmt.executeSync<{
+        bucket: number;
+        avg_value: number | null;
+        min_value: number | null;
+        max_value: number | null;
+        point_count: number;
+        top_source: string | null;
+      }>([metricType, sinceMs, untilMs, metricType, sinceMs, untilMs]);
+
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows.map((row) => ({
+        bucket: row.bucket,
+        avg: row.avg_value ?? null,
+        min: row.min_value ?? null,
+        max: row.max_value ?? null,
+        count: row.point_count,
+        topSource: row.top_source ?? 'UNKNOWN',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Daily aggregates — used for "Week" (7d) chart.
+   * Each bucket = 1 day. Returns AVG(payload.value).
+   */
+  async aggregateByDay(
+    metricType: BoraclePayload['metric_type'],
+    sinceMs: number,
+    untilMs: number,
+  ): Promise<SqliteAggregationRow[]> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(`
+        SELECT
+          (timestamp / 86400000) * 86400000  AS bucket,
+          AVG(CAST(json_extract(payload_json, '$.value') AS REAL)) AS avg_value,
+          MIN(CAST(json_extract(payload_json, '$.value') AS REAL)) AS min_value,
+          MAX(CAST(json_extract(payload_json, '$.value') AS REAL)) AS max_value,
+          COUNT(*)                            AS point_count,
+          (
+            SELECT device_name
+            FROM payloads p2
+            WHERE p2.deleted_at IS NULL
+              AND p2.metric_type = ?
+              AND p2.timestamp >= ?
+              AND p2.timestamp < ?
+              AND (p2.timestamp / 86400000) * 86400000 = (payloads.timestamp / 86400000) * 86400000
+            GROUP BY device_name
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+          )                                   AS top_source
+        FROM payloads
+        WHERE deleted_at IS NULL
+          AND metric_type = ?
+          AND timestamp >= ?
+          AND timestamp < ?
+        GROUP BY (timestamp / 86400000)
+        ORDER BY bucket ASC
+      `);
+      const result = stmt.executeSync<{
+        bucket: number;
+        avg_value: number | null;
+        min_value: number | null;
+        max_value: number | null;
+        point_count: number;
+        top_source: string | null;
+      }>([metricType, sinceMs, untilMs, metricType, sinceMs, untilMs]);
+
+      const rows = Array.isArray(result) ? result : Array.from(result);
+      return rows.map((row) => ({
+        bucket: row.bucket,
+        avg: row.avg_value ?? null,
+        min: row.min_value ?? null,
+        max: row.max_value ?? null,
+        count: row.point_count,
+        topSource: row.top_source ?? 'UNKNOWN',
       }));
     } catch {
       return [];
