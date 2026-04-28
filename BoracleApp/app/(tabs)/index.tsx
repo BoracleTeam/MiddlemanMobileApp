@@ -1930,14 +1930,14 @@ export default function HomeScreen() {
             )
           ) : (
             <Pressable
-              onPress={() => router.push('/(tabs)/ble')}
+              onPress={() => router.push('/(tabs)/devices')}
               style={({ pressed }) => [
                 styles.heroIdleContent,
                 pressed && styles.cardPressed,
               ]}>
               <View style={styles.heroIdleIconWrap}>
                 <MaterialIcons
-                  name="bluetooth-searching"
+                  name="devices-other"
                   size={32}
                   color="rgba(255,255,255,0.45)"
                 />
@@ -2348,7 +2348,7 @@ export default function HomeScreen() {
                 { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
                 pressed && styles.cardPressed,
               ]}
-              onPress={() => router.push('/(tabs)/health')}>
+              onPress={() => router.push('/(tabs)/vital')}>
               <MaterialIcons name="insights" size={17} color={ui.accent} />
               <Text style={[styles.quickActionText, { color: ui.accent }]}>
                 {t('home.quick.detailReport')}

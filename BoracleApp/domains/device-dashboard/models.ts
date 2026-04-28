@@ -19,6 +19,7 @@ export type UnifiedSourceStatus = 'active' | 'available' | 'connecting' | 'synci
 
 export type UnifiedDeviceSource = {
   id: string;
+  bleId?: string | null; // BLE address (MAC/UUID) used for BLE connect/disconnect; null if disconnected
   kind: UnifiedSourceKind;
   title: string;
   subtitle: string;
@@ -34,10 +35,15 @@ export type UnifiedDeviceSource = {
   errorMessage?: string | null;
   supportNote?: string | null;
   longPressHint?: string | null;
+  // My Devices specific fields
+  lastSeenAt?: number | null;      // Timestamp when device was last seen (for disconnected devices)
+  connectionState?: 'connected' | 'disconnected' | 'connecting' | 'syncing';
+  deviceType?: 'ble' | 'wearable' | 'health_platform';
+  enabled?: boolean;                // Whether sync is enabled (true) or paused (false)
 };
 
 export type UnifiedDeviceSection = {
-  key: 'active' | 'available';
+  key: 'active' | 'available' | 'my-devices';
   title: string;
   subtitle: string;
   data: UnifiedDeviceSource[];

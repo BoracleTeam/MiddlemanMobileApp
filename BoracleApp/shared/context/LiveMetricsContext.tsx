@@ -75,6 +75,9 @@ type LiveMetricsActions = {
   /** Update connection status for a device. */
   setDeviceStatus: (deviceId: string, status: DeviceStatus, deviceName?: string, source?: DeviceSource) => void;
 
+  /** Force immediate sync of liveDevicesRef to React state. Call after direct ref updates. */
+  forceSync: () => void;
+
   /** Update battery level for a device. */
   setDeviceBattery: (deviceId: string, pct: number) => void;
 
@@ -133,6 +136,22 @@ export function metricTypeToLiveKey(
 // Direct write path: adapter.onMetric → liveDevicesRef.current[id] = newValue → pendingSyncRef = true
 export const liveDevicesRef = { current: {} as Record<string, LiveDevice> };
 
+// Module-level flag to force immediate sync. Set this to true when liveDevicesRef is
+// updated directly and you want the UI to update immediately (not wait for next tick).
+let _forceSyncNextTick = false;
+export function forceLiveMetricsSync(): void {
+  _forceSyncNextTick = true;
+  console.log('[LiveMetrics] forceLiveMetricsSync called, device count:', Object.keys(liveDevicesRef.current).length);
+  // Schedule immediate sync if not already scheduled
+  if (_syncTimeoutRef) return;
+  _syncTimeoutRef = setTimeout(() => {
+    _syncTimeoutRef = null;
+    _forceSyncNextTick = false;
+  }, 0);
+}
+
+let _syncTimeoutRef: ReturnType<typeof setTimeout> | null = null;
+
 export function LiveMetricsProvider({ children }: { children: React.ReactNode }) {
   // Throttle: only sync from ref → state every 500ms so React re-renders stay bounded.
   const syncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -149,12 +168,20 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
   // Sync ref → state on a 500ms ticker.
   useEffect(() => {
     syncTimerRef.current = setInterval(() => {
+      // Check for force sync flag (set when liveDevicesRef is updated directly)
+      const force = _forceSyncNextTick;
+      if (force) {
+        _forceSyncNextTick = false;
+        pendingSyncRef.current = true;
+        console.log('[LiveMetrics] Force sync triggered');
+      }
       if (!pendingSyncRef.current) return;
       pendingSyncRef.current = false;
 
       const now = Date.now();
       const snapshot = liveDevicesRef.current;
       const updated: Record<string, LiveDevice> = {};
+      // console.log('[LiveMetrics] Syncing, devices count:', Object.keys(snapshot).length);
 
       let newPrimary: string | null = null;
       let bestPriority = 99; // lower = higher priority
@@ -200,6 +227,15 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
         });
 
       if (keysChanged || prev.primaryDeviceId !== newPrimary) {
+        console.log('[LiveMetrics] Syncing state change:', { keysChanged, prevPrimary: prev.primaryDeviceId, newPrimary, deviceCount: Object.keys(updated).length });
+        // Log status changes for debugging
+        for (const k of nextKeys) {
+          const p = prev.devices[k];
+          const n = updated[k];
+          if (p && p.status !== n.status) {
+            console.log('[LiveMetrics] Status change:', k, p.status, '->', n.status);
+          }
+        }
         prevStateRef.current = { devices: updated, primaryDeviceId: newPrimary };
         setDevices(updated);
         setPrimaryDeviceId(newPrimary);
@@ -255,6 +291,11 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
 
   const removeDevice = useCallback((deviceId: string) => {
     delete liveDevicesRef.current[deviceId];
+    pendingSyncRef.current = true;
+  }, []);
+
+  /** Force immediate sync of liveDevicesRef to React state. */
+  const forceSync = useCallback(() => {
     pendingSyncRef.current = true;
   }, []);
 
@@ -335,8 +376,9 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
       getPrimaryDevice,
       getActiveDevices,
       syncFromSqliteStore,
+      forceSync,
     }),
-    [devices, primaryDeviceId, updateDeviceMetrics, setDeviceStatus, setDeviceBattery, removeDevice, getPrimaryDevice, getActiveDevices, syncFromSqliteStore]
+    [devices, primaryDeviceId, updateDeviceMetrics, setDeviceStatus, setDeviceBattery, removeDevice, getPrimaryDevice, getActiveDevices, syncFromSqliteStore, forceSync]
   );
 
   return (

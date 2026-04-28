@@ -36,6 +36,12 @@ export function decodeDeviceFirmwareRevision(base64Value: string, ctx: DecoderCo
   return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'firmware_revision' });
 }
 
+export function decodeDeviceSerialNumber(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
+  const value = decodeUtf8(base64Value);
+  if (!value) return null;
+  return makePayload(ctx, 'DEVICE_INFO', 'string', value, { field: 'serial_number' });
+}
+
 export function decodeBondManagementFeature(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
   const bytes = Buffer.from(base64Value, 'base64');
   if (bytes.length === 0) return null;

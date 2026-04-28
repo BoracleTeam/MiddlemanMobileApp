@@ -24,7 +24,8 @@ function resolveSyncEndpoint(): string {
 function resolveSyncIntervalMs(): number {
   const rawValue = process.env.EXPO_PUBLIC_SYNC_INTERVAL_MS;
   const parsed = Number(rawValue);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
+  // TEMPORARY: Increased from 60000ms (1 min) to 300000ms (5 min) for testing
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 300000;
 }
 
 export async function initSyncRuntime(): Promise<void> {

@@ -78,38 +78,11 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="ble"
-        options={{
-          title: t("tab.ble"),
-          tabBarIcon: ({ color }) => (
-            <MaterialIcons name="bluetooth" size={28} color={color} />
-          ),
-        }}
-      />
-      <Tabs.Screen
         name="devices"
         options={{
           title: t("tab.devices"),
           tabBarIcon: ({ color }) => (
             <MaterialIcons name="devices" size={28} color={color} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="health"
-        options={{
-          title: t("tab.healthkit"),
-          tabBarIcon: ({ color }) => (
-            <MaterialIcons name="healing" size={28} color={color} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="healthconnect"
-        options={{
-          title: t("tab.healthconnect"),
-          tabBarIcon: ({ color }) => (
-            <MaterialIcons name="favorite" size={28} color={color} />
           ),
         }}
       />

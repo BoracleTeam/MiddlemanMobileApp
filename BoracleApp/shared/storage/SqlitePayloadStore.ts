@@ -673,6 +673,25 @@ export class SqlitePayloadStore {
     }
   }
 
+  /**
+   * Hard-delete all payload records for a specific device.
+   * Called when a BLE device disconnects so stale local data does not
+   * continue to drive the UI sparkline after the device is offline.
+   */
+  async deleteByDeviceId(deviceId: string): Promise<void> {
+    try {
+      const db = this.getDatabase();
+      const stmt = db.prepareSync(`DELETE FROM payloads WHERE device_id = ?`);
+      const result = stmt.executeSync([deviceId]);
+      const changes = (result as any)?.changes ?? 0;
+      if (changes > 0) {
+        console.info(`[SqlitePayloadStore] deleteByDeviceId: removed ${changes} records for deviceId=${deviceId}`);
+      }
+    } catch (e) {
+      console.error(`[SqlitePayloadStore] deleteByDeviceId failed for ${deviceId}:`, e);
+    }
+  }
+
   private async enforceDatabaseSizeCap(options: {
     capBytes: number;
     policy: 'drop_oldest' | 'quarantine_oldest';

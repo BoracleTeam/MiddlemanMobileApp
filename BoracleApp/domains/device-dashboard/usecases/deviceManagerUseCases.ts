@@ -45,28 +45,51 @@ const METRIC_KIND_BY_PAYLOAD: Record<string, DeviceMetricKind> = {
 export function buildSections(
   activeSources: UnifiedDeviceSource[],
   availableSources: UnifiedDeviceSource[],
-  language: string
+  language: string,
+  myDevicesSources?: UnifiedDeviceSource[]
 ): UnifiedDeviceSection[] {
-  return [
-    {
+  const sections: UnifiedDeviceSection[] = [];
+
+  // My Devices section - always show first if there are registered devices
+  if (myDevicesSources && myDevicesSources.length > 0) {
+    sections.push({
+      key: 'my-devices',
+      title: language === 'vi' ? 'Thiết bị của tôi' : 'My Devices',
+      subtitle:
+        language === 'vi'
+          ? 'Các thiết bị đã đăng ký và trạng thái kết nối hiện tại.'
+          : 'Your registered devices and current connection status.',
+      data: myDevicesSources,
+    });
+  }
+
+  // Active Sources section - currently connected devices
+  if (activeSources.length > 0) {
+    sections.push({
       key: 'active',
-      title: language === 'vi' ? 'Active Sources' : 'Active Sources',
+      title: language === 'vi' ? 'Đang kết nối' : 'Active Connections',
       subtitle:
         language === 'vi'
           ? 'Thiết bị BLE đang kết nối và nền tảng sức khỏe đã bật.'
           : 'Connected BLE devices and enabled health platforms.',
       data: activeSources,
-    },
-    {
+    });
+  }
+
+  // Available Integrations section
+  if (availableSources.length > 0) {
+    sections.push({
       key: 'available',
-      title: language === 'vi' ? 'Available Integrations' : 'Available Integrations',
+      title: language === 'vi' ? 'Thêm thiết bị mới' : 'Add New Device',
       subtitle:
         language === 'vi'
-          ? 'Nguồn dữ liệu chưa kích hoạt và điểm vào quét BLE.'
-          : 'Inactive integrations and BLE discovery entry points.',
+          ? 'Quét thiết bị BLE mới hoặc kết nối nền tảng sức khỏe.'
+          : 'Scan for new BLE devices or connect health platforms.',
       data: availableSources,
-    },
-  ];
+    });
+  }
+
+  return sections;
 }
 
 export function deriveBleMetricKinds(serviceUUIDs: string[], payloads: BoraclePayload[]): DeviceMetricKind[] {

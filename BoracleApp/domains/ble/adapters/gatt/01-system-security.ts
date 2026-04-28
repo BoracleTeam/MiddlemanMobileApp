@@ -4,6 +4,7 @@ import {
   decodeDeviceFirmwareRevision,
   decodeDeviceManufacturer,
   decodeDeviceModel,
+  decodeDeviceSerialNumber,
 } from './decoders';
 import { normalizeUuid, type ServiceRule, UUID } from './shared';
 
@@ -19,6 +20,7 @@ export const SystemAndSecurityServices: ServiceRule[] = [
       { characteristicUUID: normalizeUuid(UUID.MODEL_NUMBER), mode: 'read', decode: decodeDeviceModel },
       { characteristicUUID: normalizeUuid(UUID.MANUFACTURER_NAME), mode: 'read', decode: decodeDeviceManufacturer },
       { characteristicUUID: normalizeUuid(UUID.FIRMWARE_REVISION), mode: 'read', decode: decodeDeviceFirmwareRevision },
+      { characteristicUUID: normalizeUuid(UUID.SERIAL_NUMBER), mode: 'read', decode: decodeDeviceSerialNumber },
     ],
   },
   // Battery Service (0x180F): low-power and battery life UX signal.

@@ -10,7 +10,10 @@ import {
   stopBleForegroundService,
 } from "@/domains/ble/core/BleServiceBridge";
 import { useBleEdgeStream } from "@/domains/ble/hooks/useBleEdgeStream";
-import { devicePersistenceService } from "@/domains/device-dashboard/services/DevicePersistenceService";
+import { UUID, decodeUtf8 } from "@/domains/ble/adapters/gatt/shared";
+import { devicePersistenceService, type RegisteredDevice } from "@/domains/device-dashboard/services/DevicePersistenceService";
+import { deviceStateService } from "@/domains/device-dashboard/services/DeviceStateService";
+import { type HealthPlatform } from "@/domains/device-dashboard/services/DevicePersistenceService";
 import { useHealthConnectStream } from "@/domains/healthconnect/hooks/useHealthConnectStream";
 import { healthConnectService } from "@/domains/healthconnect/services/HealthConnectService";
 import {
@@ -59,9 +62,25 @@ type HealthKitModule = {
 const healthKitManager = new HealthKitManagerService();
 const DEVICE_DASHBOARD_ONBOARDED_KEY = "DEVICE_DASHBOARD_ONBOARDED_V1";
 
+// Auto-reconnect timeout in ms (10 seconds)
+const AUTO_RECONNECT_TIMEOUT = 10_000;
+
 export function useDeviceManager({ language }: UseDeviceManagerArgs) {
   const ble = useBleEdgeStream();
-  const healthConnect = useHealthConnectStream();
+
+  // Track enabled state for health connect via ref (written by boot effect, read by useHealthConnectStream)
+  const healthConnectEnabledRef = useRef(true);
+  const healthConnect = useHealthConnectStream({
+    enabled: healthConnectEnabledRef.current,
+  });
+
+  /**
+   * Tracks whether the user has ever tapped the "Connect" button for Health Connect.
+   * Once attempted (even if denied), the Connect card is hidden permanently for this session.
+   * Resets to false when the user manually enables HC permission via system settings
+   * (i.e. wasAuthorized=false → nowAuthorized=true), so the card reappears correctly.
+   */
+  const healthConnectAttemptedRef = useRef(false);
 
   const [healthKit, setHealthKit] = useState<HealthKitState>({
     isAuthorized: false,
@@ -83,11 +102,25 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
   const [hasSeenFirstConnectionCta, setHasSeenFirstConnectionCta] =
     useState(false);
   const [onboardingReady, setOnboardingReady] = useState(false);
+  // Registered BLE devices from local SQLite cache
+  const [registeredDevices, setRegisteredDevices] = useState<RegisteredDevice[]>([]);
+  // Health platforms state (separate from BLE devices)
+  const [healthPlatforms, setHealthPlatforms] = useState<HealthPlatform[]>([]);
+  // Track which registered devices are being auto-reconnected
+  const [reconnectingDeviceIds, setReconnectingDeviceIds] = useState<Set<string>>(new Set());
+  // Track devices not found during auto-reconnect scan
+  const [notFoundDeviceIds, setNotFoundDeviceIds] = useState<Set<string>>(new Set());
+  // Local state for pull-to-refresh - separate from auto-reconnect logic
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const pendingHealthKitPermissionRef = useRef(false);
   const inFlightKeysRef = useRef(new Set<string>());
   const [backgroundServiceRunning, setBackgroundServiceRunning] =
     useState(false);
+  // Ref to track if auto-reconnect has been initiated
+  const autoReconnectInitiatedRef = useRef(false);
+  // Ref for reconnect timeout
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isScanning = ble.status === "scanning";
   const isBleConnected = ble.connectedDeviceIds.length > 0;
@@ -326,8 +359,94 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
 
   // Sync backend device registry on app start
   useEffect(() => {
-    void devicePersistenceService.syncFromBackend();
+    void (async () => {
+      // Initialize DeviceStateService FIRST so BackgroundMonitor has latest state
+      await deviceStateService.initialize();
+      // Then sync from backend (this may update SQLite with new device info)
+      await devicePersistenceService.syncFromBackend();
+      // CRITICAL: After syncFromBackend, update DeviceStateService with latest states
+      // so BackgroundMonitor has accurate enabled/disabled info
+      const devices = await devicePersistenceService.getRegisteredDevices();
+      const bleDevices = devices.filter(d => d.sourceType === 'ble');
+      const states = new Map<string, boolean>();
+      for (const device of bleDevices) {
+        states.set(device.id, device.enabled);
+      }
+      deviceStateService.setStates(states);
+      // Sync the healthConnectEnabledRef from the health platform table (NOT BLE table)
+      console.log('[useDeviceManager] boot: loading healthPlatforms from DB...');
+      const healthPlatforms = await devicePersistenceService.getHealthPlatforms();
+      console.log('[useDeviceManager] boot: loaded healthPlatforms=', JSON.stringify(healthPlatforms));
+      const hcDevice = healthPlatforms.find(d => d.id === 'healthconnect:android');
+      if (hcDevice) {
+        healthConnectEnabledRef.current = hcDevice.enabled;
+        console.log('[useDeviceManager] boot: set healthConnectEnabledRef=', hcDevice.enabled);
+      }
+    })();
   }, []);
+
+  // Track Health Connect permission changes and sync to BE
+  const prevHealthConnectAuthorizedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+
+    const wasAuthorized = prevHealthConnectAuthorizedRef.current;
+    const nowAuthorized = healthConnect.isAuthorized;
+
+    console.log(`[useDeviceManager] effect trigger: was=${wasAuthorized}, now=${nowAuthorized}`);
+
+    // First mount: sync initial state to BE if authorized.
+    // Note: we intentionally do NOT call setHealthPlatforms here with a hardcoded enabled=true.
+    // loadInitialData (boot effect) will load the correct enabled value from SQLite.
+    if (wasAuthorized === null) {
+      prevHealthConnectAuthorizedRef.current = nowAuthorized;
+      if (nowAuthorized) {
+        console.log('[useDeviceManager] Initial: Health Connect authorized, registering + syncing...');
+        void devicePersistenceService.registerHealthPlatform({
+          id: 'healthconnect:android',
+          name: 'Health Connect (Android)',
+          sourceType: 'healthconnect',
+        });
+      }
+      return;
+    }
+
+    // Permission changed: true → false (user revoked permission)
+    if (wasAuthorized && !nowAuthorized) {
+      console.log('[useDeviceManager] Health Connect permission revoked, syncing disabled to BE...');
+      devicePersistenceService.setHealthPlatformEnabled('healthconnect:android', false);
+    }
+
+    // Permission changed: false → true (user granted permission)
+    if (!wasAuthorized && nowAuthorized) {
+      console.log('[useDeviceManager] Health Connect permission granted, registering + syncing...');
+      healthConnectAttemptedRef.current = false;
+      // await the registration so SQLite is updated before we read grantedKinds
+      void (async () => {
+        await devicePersistenceService.registerHealthPlatform({
+          id: 'healthconnect:android',
+          name: 'Health Connect (Android)',
+          sourceType: 'healthconnect',
+        });
+
+        const grantedKinds = await healthConnectService.getGrantedMetricTypes();
+        // Reload from DB so we get the real enabled value (preserved from before)
+        const updatedPlatforms = await devicePersistenceService.getHealthPlatforms();
+        const updated = updatedPlatforms.find(p => p.id === 'healthconnect:android');
+        if (updated) {
+          setHealthPlatforms(prev => {
+            const idx = prev.findIndex(d => d.id === 'healthconnect:android');
+            const base = idx === -1 ? updated : { ...prev[idx], ...updated };
+            return idx === -1
+              ? [...prev, { ...base, grantedMetricKinds: grantedKinds }]
+              : prev.map(d => d.id === 'healthconnect:android'
+                  ? { ...d, grantedMetricKinds: grantedKinds }
+                  : d);
+          });
+        }
+      })();
+    }
+  }, [healthConnect.isAuthorized]);
 
   const openSystemSettings = useCallback(async () => {
     try {
@@ -354,9 +473,14 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
   );
 
   const handleOpenDiscovery = useCallback(async () => {
+    // Always show the modal first
     setDiscoveryVisible(true);
+    // If scan is already running, don't call startScan again (runExclusive handles this)
     await runExclusive("ble-scan", async () => {
-      ble.startScan();
+      // Check if ble.startScan is already running by looking at ble.status
+      if (ble.status !== "scanning") {
+        ble.startScan();
+      }
     });
   }, [ble, runExclusive]);
 
@@ -371,20 +495,71 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       setPairingDeviceId(deviceId);
       setPairingDeviceName(deviceName);
       await runExclusive("ble-pair", async () => {
-        await ble.connectById(deviceId);
-        // Persist device info to local cache and backend after successful connection
-        await devicePersistenceService.registerDevice({
-          id: deviceId,
-          name: deviceName,
-          sourceType: "ble",
-        });
+        const connected = await ble.connectById(deviceId);
+        if (!connected) {
+          // Connection failed — abort registration
+          return;
+        }
+        // Read Serial Number characteristic (0x2A25) for stable hardware identity
+        // At this point deviceId is the connected BLE address
+        let serialNumber: string | null = null;
+        try {
+          const base64Value = await ble.readCharacteristic(
+            deviceId,
+            UUID.DEVICE_INFORMATION,
+            UUID.SERIAL_NUMBER
+          );
+          if (base64Value) {
+            serialNumber = decodeUtf8(base64Value);
+          }
+        } catch {
+          // Serial Number read is best-effort — device may not support it
+        }
+        // Use Serial Number as stable id; MAC (deviceId) as lastKnownBleId
+        const stableId = serialNumber ?? deviceId;
+        // Check if this device already exists in our registry (same Serial Number)
+        const existingDevice = registeredDevices.find(d => d.id === stableId);
+        if (existingDevice) {
+          // Device already registered — update MAC if it changed
+          if (existingDevice.lastKnownBleId !== deviceId) {
+            console.log(`[useDeviceManager] MAC changed for "${stableId}": ${existingDevice.lastKnownBleId} → ${deviceId}`);
+            await devicePersistenceService.updateLastKnownBleId(stableId, deviceId);
+            setRegisteredDevices(prev =>
+              prev.map(d => d.id === stableId ? { ...d, lastKnownBleId: deviceId, lastConnectedAt: Date.now() } : d)
+            );
+          } else {
+            // Same MAC, just refresh lastConnectedAt
+            await devicePersistenceService.touchLastConnected(stableId);
+          }
+        } else {
+          // New device — persist to local cache and backend
+          await devicePersistenceService.registerDevice({
+            id: stableId,
+            lastKnownBleId: deviceId,
+            serialNumber,
+            name: deviceName,
+            sourceType: "ble",
+          });
+          setRegisteredDevices(prev => [...prev, {
+            id: stableId,
+            lastKnownBleId: deviceId,
+            serialNumber,
+            name: deviceName,
+            sourceType: 'ble' as const,
+            registeredAt: Date.now(),
+            lastConnectedAt: Date.now(),
+            serverId: null,
+            syncedAt: null,
+            enabled: true,
+          }]);
+        }
         // Refresh BackgroundMonitor's known device list so it watches the new device
         await backgroundMonitor.refreshKnownDevices();
         // Start Android Foreground Service to keep BLE alive in background
         await startBleForegroundService(deviceName);
       });
     },
-    [ble, backgroundMonitor, runExclusive],
+    [ble, backgroundMonitor, runExclusive, registeredDevices, devicePersistenceService],
   );
 
   const connectHealthKit = useCallback(async () => {
@@ -402,15 +577,92 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       setHealthKit((prev) => ({ ...prev, isAuthorized, isSyncing: false }));
       if (!isAuthorized) {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        return;
       }
+      // Register HealthKit as a health platform (separate from BLE devices)
+      await devicePersistenceService.registerHealthPlatform({
+        id: 'healthkit:ios',
+        name: 'Apple Health',
+        sourceType: 'healthkit',
+      });
+
+      // Fetch granted metric kinds
+      const grantedKinds = await healthKitManager.getGrantedMetricTypes();
+
+      setHealthPlatforms(prev => {
+        const idx = prev.findIndex(d => d.id === 'healthkit:ios');
+        if (idx === -1) {
+          return [...prev, {
+            id: 'healthkit:ios',
+            name: 'Apple Health',
+            sourceType: 'healthkit',
+            enabled: true,
+            lastSyncAt: null,
+            registeredAt: Date.now(),
+            grantedMetricKinds: grantedKinds,
+          }];
+        }
+        const updated = [...prev];
+        updated[idx] = { ...updated[idx], grantedMetricKinds: grantedKinds, enabled: true };
+        return updated;
+      });
     });
   }, [runExclusive]);
 
   const connectHealthConnect = useCallback(async () => {
+    // Mark that the user has attempted to connect — hide the Connect card from now on
+    healthConnectAttemptedRef.current = true;
     await runExclusive("healthconnect-connect", async () => {
       await healthConnect.requestSync({ daysBack: 7, forceUploadAll: true });
+      // Register Health Connect as a health platform (separate from BLE devices)
+      if (healthConnect.isAuthorized) {
+        await devicePersistenceService.registerHealthPlatform({
+          id: 'healthconnect:android',
+          name: 'Health Connect (Android)',
+          sourceType: 'healthconnect',
+        });
+
+        // Fetch granted metric kinds and update local state
+        const grantedKinds = await healthConnectService.getGrantedMetricTypes();
+
+        setHealthPlatforms(prev => {
+          const idx = prev.findIndex(d => d.id === 'healthconnect:android');
+          if (idx === -1) {
+            return [...prev, {
+              id: 'healthconnect:android',
+              name: 'Health Connect (Android)',
+              sourceType: 'healthconnect' as const,
+              enabled: true,
+              lastSyncAt: null,
+              registeredAt: Date.now(),
+              grantedMetricKinds: grantedKinds,
+            }];
+          }
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], grantedMetricKinds: grantedKinds, enabled: true };
+          return updated;
+        });
+      }
     });
   }, [healthConnect, runExclusive]);
+
+  // Sync for health platforms (separate from BLE)
+  const handleHealthPlatformSync = useCallback(
+    async (platformId: string) => {
+      if (platformId === 'healthkit:ios') {
+        await triggerHealthKitSync(7);
+        await devicePersistenceService.updateHealthPlatformSync(platformId);
+        setHealthPlatforms(prev =>
+          prev.map(p => p.id === platformId ? { ...p, lastSyncAt: Date.now() } : p)
+        );
+        return;
+      }
+      if (platformId === 'healthconnect:android') {
+        await connectHealthConnect();
+      }
+    },
+    [connectHealthConnect, triggerHealthKitSync],
+  );
 
   const handleManualSync = useCallback(
     async (source: UnifiedDeviceSource) => {
@@ -435,13 +687,26 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
           return;
         }
 
-        if (ble.connectedDeviceIds.includes(source.id)) {
+        const bleId = source.bleId;
+        if (!bleId) {
+          // No BLE address known — open Discovery to let user find the device
+          await handleOpenDiscovery();
+          return;
+        }
+
+        if (ble.connectedDeviceIds.includes(bleId)) {
           await runExclusive("ble-disconnect", async () => {
-            await ble.disconnect(source.id);
+            await ble.disconnect(bleId, true); // paused=true to prevent auto-reconnect
           });
           return;
         }
 
+        // Step 1: Try connecting with lastKnownBleId
+        const success = await ble.connectById(bleId);
+        if (success) return; // Great, done
+
+        // Step 2: Failed — open Discovery Sheet; if user picks the same device
+        // and it reconnects, handlePairDevice will update lastKnownBleId via Serial Number match.
         await handleOpenDiscovery();
         return;
       }
@@ -471,18 +736,27 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
   );
 
   const handleRefreshAll = useCallback(async () => {
-    if (isBleConnected) {
-      await ble.disconnect();
-    }
-    ble.clearPayloadLog();
-    ble.clearSyncLog();
-    ble.startScan();
+    setIsRefreshing(true);
+    console.log('[useDeviceManager] handleRefreshAll START');
+    try {
+      if (isBleConnected) {
+        console.log('[useDeviceManager] disconnecting BLE before refresh...');
+        await ble.disconnect();
+        console.log('[useDeviceManager] BLE disconnected');
+      }
+      ble.clearPayloadLog();
+      ble.clearSyncLog();
+      ble.startScan();
 
-    if (Platform.OS === "ios" && healthKit.isAuthorized) {
-      await triggerHealthKitSync(7);
-    }
-    if (Platform.OS === "android") {
-      await connectHealthConnect();
+      if (Platform.OS === "ios" && healthKit.isAuthorized) {
+        await triggerHealthKitSync(7);
+      }
+      if (Platform.OS === "android") {
+        await connectHealthConnect();
+      }
+    } finally {
+      console.log('[useDeviceManager] handleRefreshAll END');
+      setIsRefreshing(false);
     }
   }, [
     ble,
@@ -494,21 +768,106 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
 
   const disconnectBle = useCallback(
     async (deviceId?: string) => {
-      const targetDeviceId = deviceId ?? ble.connectedDeviceIds[0];
-      if (!targetDeviceId) return;
+      // deviceId is the Serial Number (stable id), need to look up BLE address
+      const serialId = deviceId ?? ble.connectedDeviceIds[0];
+      if (!serialId) return;
 
+      const device = registeredDevices.find(d => d.id === serialId);
+      // Use BLE address for disconnect, fall back to serialId if not found
+      const bleId = device?.lastKnownBleId ?? serialId;
+
+      console.log('[useDeviceManager] disconnectBle START', { serialId, bleId });
       await runExclusive("ble-disconnect", async () => {
-        await ble.disconnect(targetDeviceId);
+        console.log('[useDeviceManager] disconnectBle runExclusive', { bleId });
+
+        // Update DeviceStateService FIRST - this is the source of truth for BackgroundMonitor
+        await deviceStateService.setEnabled(bleId, false);
+
+        // Also persist to SQLite (redundant but safe)
+        await devicePersistenceService.setDeviceEnabled(serialId, false);
+
+        // Update local UI state
+        setRegisteredDevices(prev =>
+          prev.map(d => d.id === serialId ? { ...d, enabled: false } : d)
+        );
+
+        await ble.disconnect(bleId, true); // paused=true to prevent auto-reconnect
+        console.log('[useDeviceManager] disconnectBle ble.disconnect DONE', { bleId });
+
         // Stop Foreground Service when no devices remain connected
         const remaining = ble.connectedDeviceIds.filter(
-          (id) => id !== targetDeviceId,
+          (id) => id !== bleId,
         );
         if (remaining.length === 0) {
           await stopBleForegroundService();
         }
+        // BackgroundMonitor will be notified via DeviceStateService.onStateChanged
       });
+      console.log('[useDeviceManager] disconnectBle END', { serialId, bleId });
     },
-    [ble, runExclusive],
+    [ble, runExclusive, registeredDevices],
+  );
+
+  const setDeviceEnabled = useCallback(
+    async (deviceId: string, enabled: boolean) => {
+      console.log('[useDeviceManager] setDeviceEnabled START', { deviceId, enabled });
+
+      // Check if this is a Health platform
+      const targetHealthPlatform = healthPlatforms.find(d => d.id === deviceId);
+      const isHealthPlatform = !!targetHealthPlatform;
+
+      if (isHealthPlatform) {
+        // Health platforms: only toggle sync on/off (no disconnect/reconnect)
+        console.log('[useDeviceManager] setDeviceEnabled: Health platform — toggling sync', { deviceId, enabled });
+        await devicePersistenceService.setHealthPlatformEnabled(deviceId, enabled);
+        setHealthPlatforms(prev =>
+          prev.map(d => d.id === deviceId ? { ...d, enabled } : d)
+        );
+
+        // Update Health Connect polling ref
+        if (deviceId === 'healthconnect:android') {
+          healthConnectEnabledRef.current = enabled;
+        }
+        console.log('[useDeviceManager] setDeviceEnabled END (Health)', { deviceId, enabled });
+        return;
+      }
+
+      // BLE devices: look up BLE address
+      const device = registeredDevices.find(d => d.id === deviceId);
+      const bleId = device?.lastKnownBleId ?? deviceId;
+      console.log('[useDeviceManager] setDeviceEnabled: BLE device', { deviceId, bleId, enabled });
+
+      // Update DeviceStateService FIRST - this is the source of truth for BackgroundMonitor
+      // (keyed by Serial for stability)
+      await deviceStateService.setEnabled(deviceId, enabled);
+
+      // Also persist to SQLite (redundant but safe)
+      await devicePersistenceService.setDeviceEnabled(deviceId, enabled);
+      setRegisteredDevices(prev =>
+        prev.map(d => d.id === deviceId ? { ...d, enabled } : d)
+      );
+
+      if (enabled) {
+        console.log('[useDeviceManager] setDeviceEnabled: ENABLING BLE device', { deviceId, bleId });
+        ble.unpauseDevice(bleId);
+        setNotFoundDeviceIds(prev => {
+          const next = new Set(prev);
+          next.delete(deviceId);
+          return next;
+        });
+        void ble.connectById(bleId);
+      } else {
+        console.log('[useDeviceManager] setDeviceEnabled: DISABLING BLE device', { deviceId, bleId });
+        ble.pauseDevice(bleId);
+        if (ble.connectedDeviceIds.includes(bleId)) {
+          await ble.disconnect(bleId, true);
+        }
+        await stopBleForegroundService();
+        // BackgroundMonitor will be notified via DeviceStateService.onStateChanged
+      }
+      console.log('[useDeviceManager] setDeviceEnabled END (BLE)', { deviceId, bleId, enabled });
+    },
+    [ble, registeredDevices, setNotFoundDeviceIds, deviceStateService, devicePersistenceService],
   );
 
   const repository = useMemo(
@@ -594,7 +953,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       sources.push(
         ...repository.getPlatformSources([
           {
-            id: "healthconnect",
+            id: "healthconnect:android",
             kind: "healthconnect",
             title: "Health Connect",
             subtitle:
@@ -769,25 +1128,227 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     pairingError,
   ]);
 
-  const sections: UnifiedDeviceSection[] = useMemo(
-    () => repository.buildSections(activeSources, availableSources, language),
-    [activeSources, availableSources, language, repository],
-  );
+  // List of names that indicate junk/noise BLE devices
+  const JUNK_BLE_NAMES = [
+    'unknown', 'unknown device', 'unnamed', 'ble sensor',
+    'ble_device', 'ble-device', 'bluetooth', 'bt', 'hc',
+    'ibeacon', 'eddystone', 'altbeacon', 'sensor', 'beacon',
+    'nordic', 'ti', 'cc2540', 'cc2541', 'nrf5', 'nrf52',
+    'auto', 'automated', 'system', 'core', 'default',
+  ];
+
+  const isJunkDevice = (name: string | null | undefined): boolean => {
+    if (!name) return true;
+    const lowerName = name.toLowerCase().trim();
+    if (lowerName.length < 3) return true;
+    if (JUNK_BLE_NAMES.some(junk => lowerName.includes(junk) && lowerName.length < 15)) return true;
+    // Filter out devices with only numbers or very short random strings
+    if (/^[\d\-_a-f]{8,}$/i.test(lowerName)) return true;
+    return false;
+  };
 
   const discoveredDevices: DiscoveryDevice[] = useMemo(
     () =>
-      ble.scanList.map((device) => ({
-        id: device.id,
-        name: device.name || device.localName || "BLE Sensor",
-        subtitle: `${device.id} · RSSI ${device.rssi ?? "—"} dBm`,
-        metricKinds: deriveBleMetricKinds(device.serviceUUIDs, []),
-        signalStrength: device.rssi,
-      })),
+      ble.scanList
+        .filter(device => {
+          const name = device.name || device.localName;
+          return !isJunkDevice(name);
+        })
+        .map((device) => ({
+          id: device.id,
+          name: device.name || device.localName || "Unknown",
+          subtitle: `${device.id.slice(-8)} · RSSI ${device.rssi ?? "—"} dBm`,
+          metricKinds: deriveBleMetricKinds(device.serviceUUIDs, []),
+          signalStrength: device.rssi,
+        })),
     [ble.scanList],
   );
 
+  // Build My Devices sources from registered devices.
+  // NOTE: ble.payloadLog is intentionally OMITTED from deps to prevent a full card
+  // re-render on every 500ms BLE sample update — that caused visible UI jumpiness.
+  // The ble.payloadLog prop reference is stable (the prop itself doesn't change;
+  // only the data it points to changes). We rely on ble.connectedDeviceIds changes
+  // to drive re-renders only on connect/disconnect events, not on every sample.
+  const myDevicesSources: UnifiedDeviceSource[] = useMemo(() => {
+    const sources = repository.buildMyDevicesSources(
+      registeredDevices,
+      ble.connectedDeviceIds,
+      ble.connectingDeviceIds,
+      ble.scanList,
+      ble.payloadLog,
+      language,
+      healthConnect.isAuthorized,
+      healthKit.isAuthorized,
+    );
+    console.log('[useDeviceManager] myDevicesSources:', sources.map(d => ({
+      id: d.id,
+      deviceType: d.deviceType,
+      connectionState: d.connectionState,
+      status: d.status,
+      enabled: (d as any).enabled,
+      sourceType: d.kind,
+    })));
+    console.log('[useDeviceManager] healthPlatforms state:', healthPlatforms.map(p => ({
+      id: p.id,
+      enabled: p.enabled,
+      sourceType: p.sourceType,
+    })));
+    return sources;
+  }, [registeredDevices, ble.connectedDeviceIds, ble.connectingDeviceIds, ble.scanList, language, repository, healthConnect.isAuthorized, healthKit.isAuthorized, healthPlatforms]);
+
+  // Auto-reconnect effect: Load registered devices and initiate reconnection on mount
+  // Only runs once when the component mounts to avoid re-running on every ble state change
+  useEffect(() => {
+    if (autoReconnectInitiatedRef.current) return;
+    autoReconnectInitiatedRef.current = true;
+
+    let cancelled = false;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    const initAutoReconnect = async () => {
+      // Load registered BLE devices from SQLite
+      const devices = await devicePersistenceService.getRegisteredDevices();
+      if (cancelled) return;
+      setRegisteredDevices(devices);
+
+      // Load health platforms separately
+      const platforms = await devicePersistenceService.getHealthPlatforms();
+      if (cancelled) return;
+      setHealthPlatforms(platforms);
+
+      // Get BLE device IDs for auto-reconnect
+      const bleDevices = devices.filter(d => d.sourceType === 'ble');
+      if (bleDevices.length === 0) return;
+
+      // Start scanning for auto-reconnect
+      ble.startScan();
+
+      // Wait a short time for scan to start and populate scanList
+      await new Promise(resolve => setTimeout(resolve, 500));
+
+      // Set up reconnecting devices
+      const bleDeviceIds = bleDevices.map(d => d.id);
+      setReconnectingDeviceIds(new Set(bleDeviceIds));
+
+      // Set timeout for not found devices (10 seconds)
+      reconnectTimeout = setTimeout(() => {
+        if (cancelled) return;
+        // Check which devices were not found (check by BLE address)
+        setNotFoundDeviceIds(prev => {
+          const notFound = new Set<string>();
+          for (const device of bleDevices) {
+            const bleId = device.lastKnownBleId ?? device.id;
+            if (!ble.connectedDeviceIds.includes(bleId)) {
+              notFound.add(device.id);
+            }
+          }
+          return notFound;
+        });
+        setReconnectingDeviceIds(new Set());
+      }, AUTO_RECONNECT_TIMEOUT);
+
+      // Attempt to connect to known BLE devices (only enabled ones)
+      for (const device of bleDevices) {
+        if (cancelled) break;
+        // Skip disabled devices
+        if (device.enabled === false) continue;
+        // Prefer lastKnownBleId (MAC), fall back to id (Serial)
+        const bleId = device.lastKnownBleId ?? device.id;
+        // Check if device is already in scan list by BLE address
+        const found = ble.scanList.find(d => d.id === bleId);
+        if (found) {
+          try {
+            await ble.connectById(bleId);
+          } catch {
+            // Connection attempt failed, will be retried by background monitor
+          }
+        }
+      }
+    };
+
+    void initAutoReconnect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+      }
+    };
+  }, []); // Empty deps - only run once on mount
+
+  // Update not found devices when scan list changes during auto-reconnect
+  // Only runs when a device connects - avoids triggering on every scanList update
+  useEffect(() => {
+    if (reconnectingDeviceIds.size === 0) return;
+
+    // Check if any reconnecting device is now connected
+    let allFound = true;
+    for (const deviceId of reconnectingDeviceIds) {
+      if (!ble.connectedDeviceIds.includes(deviceId)) {
+        allFound = false;
+        break;
+      }
+    }
+
+    // If all devices found, clear reconnecting state
+    if (allFound) {
+      setReconnectingDeviceIds(new Set());
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+    }
+  }, [ble.connectedDeviceIds]);
+
+  // Auto-timeout for pull-to-refresh: reset isRefreshing after 5 seconds max
+  useEffect(() => {
+    if (!isRefreshing) return;
+    const timeout = setTimeout(() => {
+      setIsRefreshing(false);
+    }, 5000);
+    return () => clearTimeout(timeout);
+  }, [isRefreshing]);
+
+  // Handle removing a registered device (revoke access)
+  const handleRemoveDevice = useCallback(async (deviceId: string) => {
+    const targetHealthPlatform = healthPlatforms.find(d => d.id === deviceId);
+
+    if (targetHealthPlatform) {
+      // Health platforms: open system settings for user to revoke permission
+      console.log('[useDeviceManager] handleRemoveDevice: Health platform — opening settings', { deviceId });
+      if (targetHealthPlatform.sourceType === 'healthconnect') {
+        healthConnectService.openSettings();
+      } else {
+        // HealthKit: open Apple Health app settings
+        try {
+          await Linking.openURL('x-apple-health://');
+        } catch {
+          await Linking.openSettings();
+        }
+      }
+      return;
+    }
+
+    // BLE devices: unregister and disconnect
+    const device = registeredDevices.find(d => d.id === deviceId);
+    const bleId = device?.lastKnownBleId ?? deviceId;
+    console.log('[useDeviceManager] handleRemoveDevice: BLE device', { deviceId, bleId });
+
+    // Update DeviceStateService FIRST
+    deviceStateService.removeDevice(deviceId);
+
+    // Unregister from persistence
+    await devicePersistenceService.unregisterDevice(deviceId);
+    setRegisteredDevices(prev => prev.filter(d => d.id !== deviceId));
+    ble.blockDevice(bleId);
+    if (ble.connectedDeviceIds.includes(bleId)) {
+      await ble.disconnect(bleId, true);
+    }
+    // BackgroundMonitor will be notified via DeviceStateService.onStateChanged
+  }, [ble, healthPlatforms, registeredDevices]);
+
   return {
-    sections,
     discoveryVisible,
     discoveredDevices,
     permissionGuide,
@@ -802,6 +1363,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     pairingDeviceId,
     busyMap,
     connectedBleDeviceIds: ble.connectedDeviceIds,
+    connectingBleDeviceIds: ble.connectingDeviceIds,
     backgroundMonitor,
     openDiscovery: handleOpenDiscovery,
     closeDiscovery: handleCloseDiscovery,
@@ -810,15 +1372,31 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     disconnectBle,
     canConnectHealthKit: Platform.OS === "ios" && !healthKit.isAuthorized,
     canConnectHealthConnect:
-      Platform.OS === "android" && !healthConnect.isAuthorized,
+      Platform.OS === "android" &&
+      !healthConnect.isAuthorized &&
+      !healthConnectAttemptedRef.current,
     platform: Platform.OS,
     primaryAction: handlePrimaryAction,
     manualSync: handleManualSync,
+    healthPlatformSync: handleHealthPlatformSync,
     pairDevice: handlePairDevice,
     dismissPermissionGuide: () => setPermissionGuide(null),
     openSystemSettings,
     openSourceSettings,
     refreshAll: handleRefreshAll,
+    // Health platform state access for UI
+    healthConnect,
+    healthKit,
+    // My Devices related
+    myDevicesSources,    // BLE devices only
+    registeredDevices,   // BLE devices only
+    healthPlatforms,      // Health platforms (separate)
+    reconnectingDeviceIds: Array.from(reconnectingDeviceIds),
+    notFoundDeviceIds: Array.from(notFoundDeviceIds),
+    removeDevice: handleRemoveDevice,
+    reconnecting: reconnectingDeviceIds.size > 0,
+    isRefreshing,
+    setDeviceEnabled,
   };
 }
 

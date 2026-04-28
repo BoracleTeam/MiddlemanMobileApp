@@ -219,6 +219,40 @@ export class HealthConnectService {
   }
 
   /**
+   * Get the list of metric kinds for which the user has granted read permissions.
+   * Returns an array like ['heart', 'steps', 'spo2'].
+   */
+  async getGrantedMetricTypes(): Promise<string[]> {
+    try {
+      const ready = await this.ensureInitialized();
+      if (!ready) return [];
+
+      const grantedPermissions = await getGrantedPermissions();
+      const grantedReadTypes = grantedPermissions
+        .filter((p) => p.accessType === "read")
+        .map((p) => p.recordType);
+
+      const HC_TYPE_TO_KIND: Record<string, string> = {
+        HeartRate: "heart",
+        Steps: "steps",
+        OxygenSaturation: "spo2",
+        BloodPressure: "pressure",
+        ActiveCaloriesBurned: "calories",
+        Distance: "distance",
+      };
+
+      const kinds = grantedReadTypes
+        .map((type) => HC_TYPE_TO_KIND[type])
+        .filter(Boolean);
+
+      return kinds;
+    } catch (err) {
+      console.error("[HealthConnectService] getGrantedMetricTypes error:", err);
+      return [];
+    }
+  }
+
+  /**
    * Fetch latest metrics from Health Connect
    */
   async fetchLatestMetrics(daysBack = 1): Promise<HealthConnectMetric[]> {

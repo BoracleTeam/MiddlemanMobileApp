@@ -64,6 +64,14 @@ export type HealthConnectStreamState = {
 
 export function useHealthConnectStream({
   pollEveryMs = HC_POLL_MS_DEFAULT,
+  enabled = true,
+  enabledRef,
+}: {
+  pollEveryMs?: number;
+  enabled?: boolean;
+  /** Optional ref — when provided, the hook reads this instead of the snapshot `enabled` prop,
+   *  ensuring the polling stops immediately when the user toggles the switch off. */
+  enabledRef?: React.MutableRefObject<boolean>;
 } = {}) {
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [metrics, setMetrics] = useState<HealthConnectMetric[]>([]);
@@ -82,6 +90,20 @@ export function useHealthConnectStream({
   const pendingSettingsReturnRef = useRef(false);
   const lastHcFetchAtRef = useRef<number>(0);
   const cancelledRef = useRef(false);
+  const _internalEnabledRef = useRef(enabled);
+  const effectiveEnabledRef = enabledRef ?? _internalEnabledRef;
+
+  // Keep effectiveEnabledRef in sync with the `enabled` prop (for cases where no external ref is passed)
+  useEffect(() => {
+    _internalEnabledRef.current = enabled;
+  }, [enabled]);
+
+  // Keep effectiveEnabledRef in sync when an external ref is provided
+  useEffect(() => {
+    if (enabledRef) {
+      effectiveEnabledRef.current = enabledRef.current;
+    }
+  }, [enabledRef]);
 
   /** Session-level dedup: only insert into SQLite if timestamp is newer than last inserted. */
   const insertedDedupRef = useRef<Record<string, number>>({});
@@ -96,6 +118,7 @@ export function useHealthConnectStream({
   // ─── Core sync: fetch → SQLite → SyncManager drain ─────────────────────────
 
   const performHcFetch = useCallback(async (isAuto = false) => {
+    if (!effectiveEnabledRef.current) return; // Skip if disabled
     if (!isAuthorizedRef.current) {
       if (!isAuto) setError("Chưa có quyền Health Connect.");
       return;
@@ -238,9 +261,11 @@ export function useHealthConnectStream({
           await performHcFetch(false);
 
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-          pollTimerRef.current = setInterval(() => {
-            if (!cancelledRef.current) performHcFetch(true).catch(() => {});
-          }, pollEveryMs);
+          if (effectiveEnabledRef.current) {
+            pollTimerRef.current = setInterval(() => {
+              if (!cancelledRef.current && effectiveEnabledRef.current) performHcFetch(true).catch(() => {});
+            }, pollEveryMs);
+          }
         }
 
         if (!cancelledRef.current) setIsLoading(false);
@@ -258,6 +283,8 @@ export function useHealthConnectStream({
     const subscription = AppState.addEventListener(
       "change",
       async (nextState: AppStateStatus) => {
+        if (!effectiveEnabledRef.current) return; // Skip if disabled
+
         const prevState = appStateRef.current;
         appStateRef.current = nextState;
 
@@ -267,6 +294,7 @@ export function useHealthConnectStream({
         pendingSettingsReturnRef.current = false;
         const hasPermission = await healthConnectService.hasPermissions();
 
+        // Permission granted while in settings (false → true)
         if (!isAuthorizedRef.current && hasPermission) {
           isAuthorizedRef.current = true;
           setIsAuthorized(true);
@@ -276,8 +304,23 @@ export function useHealthConnectStream({
 
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
           pollTimerRef.current = setInterval(() => {
-            if (!cancelledRef.current) performHcFetch(true).catch(() => {});
+            if (!cancelledRef.current && effectiveEnabledRef.current) performHcFetch(true).catch(() => {});
           }, pollEveryMs);
+          return;
+        }
+
+        // Permission revoked while in settings (true → false)
+        if (isAuthorizedRef.current && !hasPermission) {
+          console.log('[useHealthConnectStream] Permission revoked (app resumed from settings)');
+          isAuthorizedRef.current = false;
+          setIsAuthorized(false);
+          setError(null);
+
+          // Stop polling since we no longer have permission
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
           return;
         }
 

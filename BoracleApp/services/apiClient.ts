@@ -64,6 +64,10 @@ export async function apiCall<T = any>(
   headers.set('Content-Type', 'application/json');
   headers.set('Accept', 'application/json');
 
+  const method = fetchOptions.method ?? 'GET';
+  const bodyStr = fetchOptions.body as string | undefined;
+  console.log(`[apiCall] --> ${method} ${url}`, bodyStr ? JSON.parse(bodyStr) : '');
+
   let response = await fetch(url, {
     ...fetchOptions,
     headers,
@@ -83,39 +87,49 @@ export async function apiCall<T = any>(
     });
   }
 
+  let responseBody: unknown;
+  try {
+    responseBody = response.status === 204 ? null : await response.json();
+  } catch {
+    responseBody = null;
+  }
+
+  console.log(`[apiCall] <-- ${response.status} ${url}`, responseBody);
+
   if (!response.ok) {
-    const message = await parseErrorMessage(response);
+    const message = parseErrorMessage(response.status, responseBody);
     console.warn(`[apiCall] HTTP ${response.status} on ${url}:`, message);
     throw new Error(message);
   }
 
-  return response.json() as T;
+  return responseBody as T;
 }
 
-async function parseErrorMessage(response: Response): Promise<string> {
-  try {
-    const data = await response.json();
-
-    // Handle 422 validation errors (common format)
-    if (response.status === 422) {
-      // Try common validation error formats
-      if (data?.errors && Array.isArray(data.errors)) {
-        const errorMessages = data.errors.map((e: any) => e.message || e.error || JSON.stringify(e)).join('; ');
-        return `Validation failed: ${errorMessages}`;
-      }
-      if (data?.message) return data.message;
-      if (data?.error) return typeof data.error === 'string' ? data.error : JSON.stringify(data.error);
-      if (data?.detail) return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+function parseErrorMessage(status: number, data: unknown): string {
+  // Handle 422 validation errors (common format)
+  if (status === 422) {
+    const d = data as Record<string, unknown> | null;
+    // Try common validation error formats
+    if (d?.errors && Array.isArray(d.errors)) {
+      const errorMessages = d.errors.map((e: unknown) => {
+        if (typeof e === 'string') return e;
+        if (typeof e === 'object' && e !== null) return JSON.stringify(e);
+        return String(e);
+      }).join('; ');
+      return `Validation failed: ${errorMessages}`;
     }
-
-    // Handle other errors
-    if (typeof data?.message === 'string' && data.message) return data.message;
-    if (typeof data?.error === 'string' && data.error) return data.error;
-    if (data?.error && typeof data.error === 'object') return JSON.stringify(data.error);
-    if (typeof data?.detail === 'string' && data.detail) return data.detail;
-
-    return `HTTP ${response.status}`;
-  } catch {
-    return `HTTP ${response.status}`;
+    if (typeof d?.message === 'string' && d.message) return d.message;
+    if (typeof d?.error === 'string' && d.error) return d.error;
+    if (d?.error && typeof d.error === 'object') return JSON.stringify(d.error);
+    if (typeof d?.detail === 'string' && d.detail) return d.detail;
   }
+
+  // Handle other errors
+  const d = data as Record<string, unknown> | null;
+  if (typeof d?.message === 'string' && d.message) return d.message;
+  if (typeof d?.error === 'string' && d.error) return d.error;
+  if (d?.error && typeof d.error === 'object') return JSON.stringify(d.error);
+  if (typeof d?.detail === 'string' && d.detail) return d.detail;
+
+  return `HTTP ${status}`;
 }

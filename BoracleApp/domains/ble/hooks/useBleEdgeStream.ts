@@ -10,8 +10,8 @@ import { getSharedPayloadStore } from '@/shared/storage/syncRuntime';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
-import { upsertBleDevice } from '@/services/bleDeviceService';
-import { liveDevicesRef, metricTypeToLiveKey } from '@/shared/context/LiveMetricsContext';
+import { liveDevicesRef, forceLiveMetricsSync, metricTypeToLiveKey } from '@/shared/context/LiveMetricsContext';
+import { deviceEventEmitter } from '@/shared/events/DeviceEventEmitter';
 
 export type DiscoveredDevice = {
   id: string;
@@ -50,6 +50,42 @@ export function useBleEdgeStream() {
   const connectedRef = useRef<Map<string, Device>>(new Map());
   const disconnectSubByDeviceRef = useRef<Map<string, { remove: () => void }>>(new Map());
   const connectingDeviceIdsRef = useRef<Set<string>>(new Set());
+
+  /** Devices that should not auto-reconnect (user intentionally removed them). */
+  const blockedDeviceIdsRef = useRef<Set<string>>(new Set());
+  /** Devices that are paused (user toggled off) — should not auto-reconnect. */
+  const pausedDeviceIdsRef = useRef<Set<string>>(new Set());
+  /** Set to true once destroy() is called; prevents any new async work after unmount. */
+  const abortedRef = useRef(false);
+
+  // Debounce error messages during reconnect phase to prevent UI jitter.
+  // Instead of immediately showing "Disconnected. Reconnecting…", we delay
+  // the error message so brief disconnects don't cause visible flickering.
+  const errorMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingErrorMessageRef = useRef<string | null>(null);
+
+  const showErrorMessageDebounced = useCallback((msg: string, delayMs = 1500) => {
+    pendingErrorMessageRef.current = msg;
+    if (errorMessageTimerRef.current) {
+      clearTimeout(errorMessageTimerRef.current);
+    }
+    errorMessageTimerRef.current = setTimeout(() => {
+      // Only show if still in reconnecting state
+      if (pendingErrorMessageRef.current === msg) {
+        setErrorMessage(msg);
+        pendingErrorMessageRef.current = null;
+      }
+    }, delayMs);
+  }, []);
+
+  const clearErrorMessageDebounced = useCallback(() => {
+    pendingErrorMessageRef.current = null;
+    if (errorMessageTimerRef.current) {
+      clearTimeout(errorMessageTimerRef.current);
+      errorMessageTimerRef.current = null;
+    }
+    setErrorMessage(null);
+  }, []);
 
   // FLOW 3: UI throttle (500ms) — keep UI responsive while collecting raw BLE data.
   const uiQueueRef = useRef<BoraclePayload[]>([]);
@@ -210,6 +246,23 @@ export function useBleEdgeStream() {
     uiQueueRef.current = [];
   }, []);
 
+  /** Reset all data buffers — call when disconnecting or tearing down. */
+  const resetAllDataBuffers = useCallback((deviceId?: string) => {
+    console.log('[useBleEdgeStream] resetAllDataBuffers START', { deviceId });
+    stopUiThrottle();
+    uiQueueRef.current = [];
+    dbBatchRef.current = [];
+    // Clear the React state payload log so stale data no longer drives the UI.
+    setPayloadLog([]);
+    // Hard-delete payload records from SQLite for the disconnected device.
+    // Without this, a disconnected device still shows a growing sparkline from
+    // old DB records that were never removed.
+    if (deviceId) {
+      void store.deleteByDeviceId(deviceId);
+    }
+    console.log('[useBleEdgeStream] resetAllDataBuffers END', { deviceId });
+  }, [stopUiThrottle, store]);
+
   const startDbBatchWorker = useCallback(() => {
     if (dbBatchTimerRef.current) return;
     dbBatchTimerRef.current = setInterval(() => {
@@ -226,7 +279,7 @@ export function useBleEdgeStream() {
   }, [flushDbBatch]);
 
   const startScan = useCallback(() => {
-    setErrorMessage(null);
+    clearErrorMessageDebounced();
     setScanMode('filtered');
     setStatus('scanning');
     scanMapRef.current.clear();
@@ -253,20 +306,21 @@ export function useBleEdgeStream() {
       onDone: () => {
         setStatus((s) => (s === 'scanning' ? 'idle' : s));
         if (scanMapRef.current.size === 0) {
-          setErrorMessage(
-            'Không tìm thấy thiết bị BLE. Kiểm tra Bluetooth đang bật, thiết bị đã quảng bá service GATT tương thích, và app có quyền Bluetooth.'
+          showErrorMessageDebounced(
+            'Không tìm thấy thiết bị BLE. Kiểm tra Bluetooth đang bật, thiết bị đã quảng bá service GATT tương thích, và app có quyền Bluetooth.',
+            3000
           );
         }
       },
       onError: (e) => {
-        setErrorMessage(String(e));
-        setStatus('error');
+        showErrorMessageDebounced(String(e), 2000);
+        setStatus('idle');
       },
     }).catch((e) => {
-      setErrorMessage(String(e));
-      setStatus('error');
+      showErrorMessageDebounced(String(e), 2000);
+      setStatus('idle');
     });
-  }, [bleService]);
+  }, [bleService, showErrorMessageDebounced, clearErrorMessageDebounced]);
 
   const stopScan = useCallback(() => {
     bleService.stopScan();
@@ -299,17 +353,53 @@ export function useBleEdgeStream() {
   }, []);
 
   const connectById = useCallback(
-    async (deviceId: string) => {
-      if (connectingDeviceIdsRef.current.has(deviceId)) return;
+    async (deviceId: string): Promise<boolean> => {
+      if (abortedRef.current) return false;
+      if (connectingDeviceIdsRef.current.has(deviceId)) return false;
       if (connectedRef.current.has(deviceId)) {
         refreshConnectedSummary();
-        return;
+        return true;
+      }
+
+      // If device is not in scan list, start scanning and wait for it to appear
+      // Add to connecting set immediately so UI shows "connecting" right away,
+      // before we even wait for the device to appear in scan results.
+      connectingDeviceIdsRef.current.add(deviceId);
+
+      if (!scanMapRef.current.has(deviceId)) {
+        console.log(`[BLE] Device ${deviceId} not in scan list, starting scan...`);
+        startScan();
+        // Wait up to 10 seconds for device to appear in scan results
+        const maxWaitMs = 10_000;
+        const checkInterval = 500;
+        let waited = 0;
+        await new Promise<void>((resolve) => {
+          const check = () => {
+            if (scanMapRef.current.has(deviceId)) {
+              resolve();
+              return;
+            }
+            waited += checkInterval;
+            if (waited >= maxWaitMs) {
+              console.log(`[BLE] Device ${deviceId} not found after ${maxWaitMs}ms, clearing connecting state`);
+              connectingDeviceIdsRef.current.delete(deviceId);
+              resolve();
+              return;
+            }
+            setTimeout(check, checkInterval);
+          };
+          check();
+        });
       }
 
       connectingDeviceIdsRef.current.add(deviceId);
       try {
         setErrorMessage(null);
         setStatus('connecting');
+        if (abortedRef.current) {
+          connectingDeviceIdsRef.current.delete(deviceId);
+          return false;
+        }
         // Update LiveMetricsContext so Hero shows CONNECTING state immediately.
         liveDevicesRef.current[deviceId] = {
           deviceId,
@@ -321,18 +411,15 @@ export function useBleEdgeStream() {
         };
         // FLOW 2: stop scan -> connect -> discover services/characteristics
         const d = await bleService.connectAndDiscover(deviceId, 20000);
+        if (abortedRef.current) {
+          connectingDeviceIdsRef.current.delete(deviceId);
+          return false;
+        }
         connectedRef.current.set(d.id, d);
         await updateDeviceServicesInScanList(d);
 
         // Persist device to backend so auto-reconnect list stays up-to-date.
-        const scannedInfo = scanMapRef.current.get(d.id);
-        upsertBleDevice({
-          deviceId: d.id,
-          deviceName: d.name ?? d.localName ?? scannedInfo?.name ?? scannedInfo?.localName ?? undefined,
-          serviceUuid: scannedInfo?.serviceUUIDs?.[0] ?? undefined,
-        }).catch(() => {
-          // Non-critical — offline or unauthenticated; silently ignore.
-        });
+        // (DevicePersistenceService.registerDevice handles backend sync; no duplicate needed here)
 
         // FLOW 4 prep: handle disconnect -> auto reconnect
         disconnectSubByDeviceRef.current.get(d.id)?.remove();
@@ -350,8 +437,34 @@ export function useBleEdgeStream() {
             source: 'ble',
           };
 
+          // Skip auto-reconnect if device was blocked (user intentionally removed it)
+          // or paused (user toggled off via Disconnect button).
+          if (blockedDeviceIdsRef.current.has(d.id) || pausedDeviceIdsRef.current.has(d.id)) {
+            liveDevicesRef.current[d.id] = {
+              ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
+              deviceId: d.id,
+              status: 'DISCONNECTED',
+              source: 'ble',
+            };
+            forceLiveMetricsSync();
+            clearErrorMessageDebounced();
+            if (pausedDeviceIdsRef.current.has(d.id)) {
+              setErrorMessage('Device paused. Toggle on to reconnect.');
+            } else {
+              setErrorMessage('Device removed. Auto-reconnect disabled.');
+            }
+            refreshConnectedSummary();
+            return;
+          }
+
+          // Prevent duplicate reconnect attempts: only proceed if not already connecting/reconnecting.
+          if (connectingDeviceIdsRef.current.has(d.id)) {
+            return;
+          }
+
           connectingDeviceIdsRef.current.add(d.id);
-          setErrorMessage('Disconnected. Reconnecting…');
+          // Debounce error message so brief disconnects don't cause UI jitter.
+          showErrorMessageDebounced('Disconnected. Reconnecting…', 2000);
           refreshConnectedSummary();
 
           try {
@@ -368,8 +481,14 @@ export function useBleEdgeStream() {
               status: 'CONNECTED',
               source: 'ble',
             };
-            await adapter.attachToDevice(re, pushPayload, (line) => setErrorMessage(line));
-            setErrorMessage(null);
+            forceLiveMetricsSync();
+            await adapter.attachToDevice(re, pushPayload, (line) => {
+              clearErrorMessageDebounced();
+              setErrorMessage(line);
+            });
+            // Restart UI throttle and DB batch workers so live data resumes on reconnect.
+            startUiThrottle();
+            startDbBatchWorker();
             connectingDeviceIdsRef.current.delete(re.id);
             refreshConnectedSummary();
           } catch (e) {
@@ -381,10 +500,12 @@ export function useBleEdgeStream() {
               status: 'DISCONNECTED',
               source: 'ble',
             };
+            forceLiveMetricsSync();
+            clearErrorMessageDebounced();
             setErrorMessage(`Reconnect failed: ${String(e)}`);
             refreshConnectedSummary();
             if (connectedRef.current.size === 0) {
-              setStatus('error');
+              setStatus('idle');
             }
           }
         });
@@ -392,7 +513,10 @@ export function useBleEdgeStream() {
 
         startUiThrottle();
         startDbBatchWorker();
-        await adapter.attachToDevice(d, pushPayload, (line) => setErrorMessage(line));
+        await adapter.attachToDevice(d, pushPayload, (line) => {
+          clearErrorMessageDebounced();
+          setErrorMessage(line);
+        });
         // Mark as CONNECTED in LiveMetricsContext.
         liveDevicesRef.current[d.id] = {
           ...(liveDevicesRef.current[d.id] ?? { deviceId: d.id, metrics: {}, lastSeenAt: Date.now() }),
@@ -400,8 +524,10 @@ export function useBleEdgeStream() {
           status: 'CONNECTED',
           source: 'ble',
         };
+        forceLiveMetricsSync();
         connectingDeviceIdsRef.current.delete(d.id);
         refreshConnectedSummary();
+        return true;
       } catch (e) {
         connectingDeviceIdsRef.current.delete(deviceId);
         // Mark as DISCONNECTED on connect failure.
@@ -411,24 +537,46 @@ export function useBleEdgeStream() {
           status: 'DISCONNECTED',
           source: 'ble',
         };
+        forceLiveMetricsSync();
+        clearErrorMessageDebounced();
         setErrorMessage(String(e));
         refreshConnectedSummary();
         if (connectedRef.current.size === 0) {
-          setStatus('error');
+          setStatus('idle');
         }
+        return false;
       }
     },
-    [adapter, bleService, pushPayload, refreshConnectedSummary, startUiThrottle, startDbBatchWorker, updateDeviceServicesInScanList]
+    [adapter, bleService, pushPayload, refreshConnectedSummary, startUiThrottle, startDbBatchWorker, updateDeviceServicesInScanList, showErrorMessageDebounced, clearErrorMessageDebounced]
   );
 
   const disconnect = useCallback(
-    async (deviceId?: string) => {
+    async (deviceId?: string, paused = false) => {
+      if (abortedRef.current) return;
       const targets =
         typeof deviceId === 'string' && deviceId.length > 0
           ? [deviceId]
           : Array.from(connectedRef.current.keys());
 
+      console.log('[useBleEdgeStream] disconnect START', { deviceId, paused, targetCount: targets.length, targets });
+      // Reset all data buffers for the disconnected device(s).
+      // This clears pending UI queue entries so stale payloads
+      // don't continue to appear in the live chat after disconnect.
+      resetAllDataBuffers();
+      // Hard-delete all payload records from SQLite for each disconnected device
+      // so sparkline data from a device that is offline does not persist in the DB.
       for (const id of targets) {
+        console.log('[useBleEdgeStream] disconnect: deleting DB records for', { id });
+        void store.deleteByDeviceId(id);
+      }
+
+      for (const id of targets) {
+        // Mark as paused BEFORE disconnect fires the onDeviceDisconnected callback
+        if (paused) {
+          console.log('[useBleEdgeStream] disconnect: marking paused', { id });
+          pausedDeviceIdsRef.current.add(id);
+        }
+
         adapter.detachDevice(id);
         disconnectSubByDeviceRef.current.get(id)?.remove();
         disconnectSubByDeviceRef.current.delete(id);
@@ -436,15 +584,21 @@ export function useBleEdgeStream() {
         connectingDeviceIdsRef.current.delete(id);
 
         // Mark as DISCONNECTED in LiveMetricsContext so Hero immediately updates.
+        console.log('[useBleEdgeStream] Setting device status to DISCONNECTED:', id);
         liveDevicesRef.current[id] = {
           ...(liveDevicesRef.current[id] ?? { deviceId: id, metrics: {}, lastSeenAt: Date.now() }),
           deviceId: id,
           status: 'DISCONNECTED',
           source: 'ble',
         };
+        console.log('[useBleEdgeStream] Calling forceLiveMetricsSync');
+        // Force immediate UI sync so Hero card updates right away
+        forceLiveMetricsSync();
+        console.log('[useBleEdgeStream] After forceLiveMetricsSync, ref status:', liveDevicesRef.current[id]?.status);
 
         try {
           await bleService.disconnect(id);
+          console.log('[useBleEdgeStream] disconnect: bleService.disconnect DONE', { id });
         } catch {
           // ignore disconnect errors
         }
@@ -453,17 +607,56 @@ export function useBleEdgeStream() {
       refreshConnectedSummary();
 
       if (connectedRef.current.size === 0 && connectingDeviceIdsRef.current.size === 0) {
+        console.log('[useBleEdgeStream] disconnect: no more connected devices, stopping workers');
         stopUiThrottle();
         stopDbBatchWorker();
       }
+      console.log('[useBleEdgeStream] disconnect END', { deviceId, paused });
     },
-    [adapter, bleService, refreshConnectedSummary, stopDbBatchWorker, stopUiThrottle]
+    [adapter, bleService, refreshConnectedSummary, stopDbBatchWorker, stopUiThrottle, store]
   );
 
   const clearPayloadLog = useCallback(() => setPayloadLog([]), []);
   const clearSyncLog = useCallback(() => setSyncLog([]), []);
-  const destroy = useCallback(() => {
+
+  /**
+   * Block a device from auto-reconnecting.
+   * Call this when user intentionally removes a device.
+   */
+  const blockDevice = useCallback((deviceId: string) => {
+    blockedDeviceIdsRef.current.add(deviceId);
+    bleService.blockDevice(deviceId);
+  }, [bleService]);
+
+  /**
+   * Pause a device: prevent auto-reconnect on disconnect.
+   * Call this when user taps "Disconnect" to pause sync.
+   */
+  const pauseDevice = useCallback((deviceId: string) => {
+    pausedDeviceIdsRef.current.add(deviceId);
+  }, []);
+
+  /**
+   * Unpause a device: allow auto-reconnect on disconnect.
+   * Call this when user toggles the device back on.
+   */
+  const unpauseDevice = useCallback((deviceId: string) => {
+    pausedDeviceIdsRef.current.delete(deviceId);
+  }, []);
+
+  /**
+   * Clean up all BLE resources and reset state.
+   * Call this when the hook is unmounting or user intentionally tears down.
+   */
+  const teardown = useCallback(() => {
     adapter.detachAll();
+    abortedRef.current = true;
+    // Clear debounced error message timer
+    if (errorMessageTimerRef.current) {
+      clearTimeout(errorMessageTimerRef.current);
+      errorMessageTimerRef.current = null;
+    }
+    pendingErrorMessageRef.current = null;
     for (const sub of disconnectSubByDeviceRef.current.values()) {
       sub.remove();
     }
@@ -472,10 +665,11 @@ export function useBleEdgeStream() {
     connectingDeviceIdsRef.current.clear();
     setConnectedDeviceIds([]);
     setConnectedDeviceId(null);
-    stopUiThrottle();
-    stopDbBatchWorker();
+    setErrorMessage(null);
+    // Reset all data buffers so no stale data leaks to UI.
+    resetAllDataBuffers();
     bleService.destroy();
-  }, [adapter, bleService, stopUiThrottle, stopDbBatchWorker]);
+  }, [adapter, bleService, resetAllDataBuffers]);
 
   useEffect(() => {
     store
@@ -487,12 +681,31 @@ export function useBleEdgeStream() {
       });
   }, [store]);
 
+  // Listen for device blocked events from DevicePersistenceService.
+  useEffect(() => {
+    const sub = deviceEventEmitter.addBlockedListener((event) => {
+      blockDevice(event.deviceId);
+    });
+    return () => sub.remove();
+  }, [blockDevice]);
+
   useEffect(() => {
     const sub = bleService.onStateChange((state) => setBleRadioState(state), true);
     return () => sub.remove();
   }, [bleService]);
 
-  useEffect(() => destroy, [destroy]);
+  useEffect(() => () => teardown(), []);
+
+  /**
+   * Read a GATT characteristic from a connected device.
+   * Returns decoded UTF-8 string value, or null on failure.
+   */
+  const readCharacteristic = useCallback(
+    async (deviceId: string, serviceUUID: string, characteristicUUID: string): Promise<string | null> => {
+      return bleService.readCharacteristicById(deviceId, serviceUUID, characteristicUUID);
+    },
+    [bleService],
+  );
 
   return {
     status,
@@ -502,6 +715,7 @@ export function useBleEdgeStream() {
     scanMode,
     connectedDeviceId,
     connectedDeviceIds,
+    connectingDeviceIds: Array.from(connectingDeviceIdsRef.current),
     scanList,
     payloadLog,
     syncLog,
@@ -509,8 +723,13 @@ export function useBleEdgeStream() {
     startScan,
     stopScan,
     connectById,
+    readCharacteristic,
     disconnect,
+    blockDevice,
+    pauseDevice,
+    unpauseDevice,
     clearPayloadLog,
     clearSyncLog,
+    resetAllDataBuffers,
   };
 }

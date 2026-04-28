@@ -1,10 +1,39 @@
-import { 
-  requestAuthorization, 
-  enableBackgroundDelivery, 
+import {
+  requestAuthorization,
+  enableBackgroundDelivery,
   authorizationStatusFor,
-  AuthorizationStatus
+  AuthorizationStatus,
 } from '@kingstinct/react-native-healthkit';
 import { QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
+
+/** Mapping from HK quantity type identifiers to DeviceMetricKind */
+const HK_TYPE_TO_KIND: Record<string, string> = {
+  HKQuantityTypeIdentifierHeartRate: 'heart',
+  HKQuantityTypeIdentifierRestingHeartRate: 'heart',
+  HKQuantityTypeIdentifierWalkingHeartRateAverage: 'heart',
+  HKQuantityTypeIdentifierBloodPressureSystolic: 'pressure',
+  HKQuantityTypeIdentifierBloodPressureDiastolic: 'pressure',
+  HKQuantityTypeIdentifierOxygenSaturation: 'spo2',
+  HKQuantityTypeIdentifierBodyTemperature: 'temperature',
+  HKQuantityTypeIdentifierRespiratoryRate: 'heart',
+  HKQuantityTypeIdentifierStepCount: 'steps',
+  HKQuantityTypeIdentifierDistanceWalkingRunning: 'steps',
+  HKQuantityTypeIdentifierActiveEnergyBurned: 'calories',
+  HKQuantityTypeIdentifierBasalEnergyBurned: 'calories',
+  HKQuantityTypeIdentifierFlightsClimbed: 'steps',
+  HKQuantityTypeIdentifierHeartRateVariabilitySDNN: 'heart',
+};
+
+/** HK category types (not in QUANTITY_TYPES) */
+const HK_CATEGORY_TYPES = [
+  'HKCategoryTypeIdentifierSleepAnalysis',
+  'HKCategoryTypeIdentifierAppleStandHour',
+];
+
+/** HK category type to DeviceMetricKind mapping */
+const HK_CATEGORY_TYPE_TO_KIND: Record<string, string> = {
+  HKCategoryTypeIdentifierSleepAnalysis: 'sleep',
+};
 
 export class HealthKitManagerService {
   private readonly toRead = QUANTITY_TYPES;
@@ -32,6 +61,47 @@ export class HealthKitManagerService {
       return status === AuthorizationStatus.sharingAuthorized;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Returns the list of DeviceMetricKind values for which the user has granted
+   * read permission. Reads authorization status per type and maps to metric kinds.
+   */
+  public async getGrantedMetricTypes(): Promise<string[]> {
+    try {
+      const kinds = new Set<string>();
+
+      // Check quantity types
+      for (const typeId of this.toRead) {
+        try {
+          const status = await authorizationStatusFor(typeId as any);
+          if (status === AuthorizationStatus.sharingAuthorized) {
+            const kind = HK_TYPE_TO_KIND[typeId];
+            if (kind) kinds.add(kind);
+          }
+        } catch {
+          // Silently ignore per-type errors
+        }
+      }
+
+      // Check category types
+      for (const typeId of HK_CATEGORY_TYPES) {
+        try {
+          const status = await authorizationStatusFor(typeId as any);
+          if (status === AuthorizationStatus.sharingAuthorized) {
+            const kind = HK_CATEGORY_TYPE_TO_KIND[typeId];
+            if (kind) kinds.add(kind);
+          }
+        } catch {
+          // Silently ignore per-type errors
+        }
+      }
+
+      return Array.from(kinds);
+    } catch (err) {
+      console.error('[HealthKitManagerService] getGrantedMetricTypes error:', err);
+      return [];
     }
   }
 

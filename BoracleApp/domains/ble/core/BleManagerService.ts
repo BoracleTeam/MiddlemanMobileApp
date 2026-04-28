@@ -5,6 +5,18 @@ export class BleManagerService {
   private manager = new BleManager();
   private scanTimer: ReturnType<typeof setTimeout> | null = null;
   private scanFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
+
+  /** Devices that should NOT be auto-reconnected (e.g., after user deletes them). */
+  private blockedDeviceIds = new Set<string>();
+
+  private getManager(): InstanceType<typeof BleManager> | null {
+    return this.destroyed ? null : this.manager;
+  }
+
+  private isDestroyed(): boolean {
+    return this.destroyed;
+  }
 
   private formatBleError(error: unknown): string {
     if (!error) return 'Unknown BLE error';
@@ -33,11 +45,19 @@ export class BleManagerService {
   }
 
   onStateChange(listener: (state: State) => void, emitCurrentState = true) {
-    return this.manager.onStateChange(listener, emitCurrentState);
+    const m = this.getManager();
+    if (!m) return { remove: () => {} };
+    return m.onStateChange(listener, emitCurrentState);
   }
 
   async getState() {
-    return this.manager.state();
+    const m = this.getManager();
+    if (!m) return 'Unknown';
+    try {
+      return await m.state();
+    } catch {
+      return 'Unknown';
+    }
   }
 
   /** Best-effort permission check (Android). iOS handled by Info.plist prompts. */
@@ -64,6 +84,11 @@ export class BleManagerService {
     onDone?: () => void;
     onError?: (err: Error | string) => void;
   }) {
+    if (this.isDestroyed()) {
+      options.onError?.('BLE manager is no longer available');
+      return;
+    }
+
     const { onDevice, onDone, onError, onScanModeChange, durationMs = 15000, serviceUUIDFilters = [] } = options;
 
     try {
@@ -83,13 +108,16 @@ export class BleManagerService {
       let discoveredCount = 0;
 
       this.scanTimer = setTimeout(() => {
+        if (this.isDestroyed()) return;
         this.stopScan();
         onDone?.();
       }, durationMs);
 
       const runScan = (filters: string[] | null, mode: 'filtered' | 'broad') => {
+        if (this.isDestroyed()) return;
         onScanModeChange?.(mode);
         this.manager.startDeviceScan(filters, null, (error, device) => {
+          if (this.isDestroyed()) return;
           if (error) {
             this.stopScan();
             onError?.(this.formatBleError(error));
@@ -113,7 +141,7 @@ export class BleManagerService {
       // Fall back to broad scan so iPad still discovers the peripheral.
       if (filter) {
         this.scanFallbackTimer = setTimeout(() => {
-          if (discoveredCount > 0) return;
+          if (this.isDestroyed() || discoveredCount > 0) return;
           try {
             this.manager.stopDeviceScan();
             runScan(null, 'broad');
@@ -138,6 +166,7 @@ export class BleManagerService {
       clearTimeout(this.scanFallbackTimer);
       this.scanFallbackTimer = null;
     }
+    if (this.destroyed) return;
     try {
       this.manager.stopDeviceScan();
     } catch {
@@ -150,14 +179,57 @@ export class BleManagerService {
    * stop scan -> connect -> discover services/characteristics
    */
   async connectAndDiscover(deviceId: string, timeoutMs = 20000) {
+    if (this.isDestroyed()) throw new Error('BLE manager is no longer available');
     this.stopScan();
     const bleState = await this.getState();
     if (bleState !== 'PoweredOn') {
       throw new Error(`Bluetooth chưa sẵn sàng (${bleState})`);
     }
-    const device = await this.manager.connectToDevice(deviceId, { timeout: timeoutMs });
+    const m = this.getManager();
+    if (!m) throw new Error('BLE manager is no longer available');
+    const device = await m.connectToDevice(deviceId, { timeout: timeoutMs });
     await device.discoverAllServicesAndCharacteristics();
     return device;
+  }
+
+  /**
+   * Read a specific GATT characteristic from a connected device.
+   * Used to extract hardware identity (e.g. Serial Number 0x2A25).
+   */
+  async readCharacteristic(
+    device: Device,
+    serviceUUID: string,
+    characteristicUUID: string
+  ): Promise<string | null> {
+    try {
+      const chars = await device.characteristicsForService(serviceUUID);
+      const char = chars.find((c) => c.uuid.toLowerCase() === characteristicUUID.toLowerCase());
+      if (!char) return null;
+      const result = await char.read();
+      return result.value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Read a GATT characteristic by device ID (looks up the connected Device object internally).
+   * Returns decoded UTF-8 string value, or null on failure.
+   */
+  async readCharacteristicById(
+    deviceId: string,
+    serviceUUID: string,
+    characteristicUUID: string
+  ): Promise<string | null> {
+    try {
+      const m = this.getManager();
+      if (!m) return null;
+      const device = await m.deviceForId(deviceId);
+      if (!device) return null;
+      return this.readCharacteristic(device, serviceUUID, characteristicUUID);
+    } catch {
+      return null;
+    }
   }
 
   /** FLOW 4 prep: disconnect subscription */
@@ -165,10 +237,19 @@ export class BleManagerService {
     deviceId: string,
     listener: (error: unknown, device: Device | null) => void
   ) {
-    return this.manager.onDeviceDisconnected(deviceId, listener);
+    const m = this.getManager();
+    if (!m) return { remove: () => {} };
+    return m.onDeviceDisconnected(deviceId, listener);
   }
 
   async autoReconnect(deviceId: string, options?: { scanMs?: number; serviceUUIDFilters?: string[] }) {
+    if (this.blockedDeviceIds.has(deviceId)) {
+      return Promise.reject(new Error('Device is blocked from auto-reconnect'));
+    }
+    if (this.isDestroyed()) {
+      return Promise.reject(new Error('BLE manager is no longer available'));
+    }
+
     const scanMs = options?.scanMs ?? 10000;
     const serviceUUIDFilters = options?.serviceUUIDFilters ?? [];
     return new Promise<Device>((resolve, reject) => {
@@ -180,8 +261,16 @@ export class BleManagerService {
         reject(new Error('autoReconnect timeout'));
       }, scanMs);
 
-      this.manager.startDeviceScan(serviceUUIDFilters.length ? serviceUUIDFilters : null, null, async (error, device) => {
-        if (done) return;
+      const m = this.getManager();
+      if (!m) {
+        done = true;
+        clearTimeout(timer);
+        reject(new Error('BLE manager is no longer available'));
+        return;
+      }
+
+      m.startDeviceScan(serviceUUIDFilters.length ? serviceUUIDFilters : null, null, async (error, device) => {
+        if (done || this.isDestroyed()) return;
         if (error) {
           done = true;
           clearTimeout(timer);
@@ -204,11 +293,40 @@ export class BleManagerService {
   }
 
   async disconnect(deviceId: string) {
+    if (this.isDestroyed()) return;
     return this.manager.cancelDeviceConnection(deviceId);
   }
 
+  /**
+   * Block a device from auto-reconnect attempts.
+   * Call this when user intentionally removes a device.
+   */
+  blockDevice(deviceId: string): void {
+    this.blockedDeviceIds.add(deviceId);
+  }
+
+  /**
+   * Check if a device is blocked from auto-reconnect.
+   */
+  isDeviceBlocked(deviceId: string): boolean {
+    return this.blockedDeviceIds.has(deviceId);
+  }
+
+  /**
+   * Remove a device from the blocked list (allows auto-reconnect again).
+   */
+  unblockDevice(deviceId: string): void {
+    this.blockedDeviceIds.delete(deviceId);
+  }
+
   destroy() {
+    this.destroyed = true;
     this.stopScan();
-    this.manager.destroy();
+    try {
+      const m = this.manager as unknown as { destroy?: () => void };
+      m.destroy?.();
+    } catch {
+      // ignore if already destroyed or method unavailable
+    }
   }
 }

@@ -50,6 +50,7 @@ export const UUID = {
   MODEL_NUMBER: toFullUuid('2A24'),
   MANUFACTURER_NAME: toFullUuid('2A29'),
   FIRMWARE_REVISION: toFullUuid('2A26'),
+  SERIAL_NUMBER: toFullUuid('2A25'),
 
   // Characteristics - Bond Management.
   BOND_MANAGEMENT_FEATURE: toFullUuid('2AA5'),

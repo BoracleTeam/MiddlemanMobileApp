@@ -3,8 +3,9 @@
  *
  * Auto-reconnect logic for known BLE devices.
  *
- * Strategy:
- * - On mount: load known device IDs from DevicePersistenceService
+ * Architecture (revised):
+ * - Reads enabled device IDs from DeviceStateService (in-memory, always current)
+ * - Subscribes to state changes via deviceEventEmitter
  * - Watch scanList from useBleEdgeStream
  * - When a known device appears in scan results but is NOT yet connected → auto-connect
  * - Exponential backoff: 5s → 10s → 20s → 40s → 60s max between retries
@@ -14,7 +15,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 
-import { devicePersistenceService } from "@/domains/device-dashboard/services/DevicePersistenceService";
+import { deviceEventEmitter } from "@/shared/events/DeviceEventEmitter";
+import { deviceStateService } from "@/domains/device-dashboard/services/DeviceStateService";
 
 const BASE_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
@@ -74,11 +76,14 @@ export function useBackgroundMonitor({
   // Track whether we're returning from background so we can fast-path the scan
   const returningFromBackgroundRef = useRef(false);
 
-  // Load known devices from local cache on mount
+  // Load known devices from DeviceStateService on mount
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const ids = await devicePersistenceService.getKnownBleDeviceIds();
+      await deviceStateService.initialize();
+      if (cancelled) return;
+
+      const ids = deviceStateService.getEnabledDeviceIds();
       if (!cancelled) {
         setKnownDeviceIds(ids);
         if (ids.length > 0) {
@@ -89,6 +94,17 @@ export function useBackgroundMonitor({
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Subscribe to deviceEventEmitter for state changes
+  useEffect(() => {
+    const unsubscribe = deviceEventEmitter.addStateChangedListener(() => {
+      // Re-read all enabled device IDs from service
+      const ids = deviceStateService.getEnabledDeviceIds();
+      setKnownDeviceIds(ids);
+    });
+
+    return () => unsubscribe.remove();
   }, []);
 
   // Track foreground/background app state
@@ -103,7 +119,10 @@ export function useBackgroundMonitor({
           setReconnectAttempts(0);
           returningFromBackgroundRef.current = true;
         }
-        if (knownDeviceIds.length > 0 && enabled) {
+        // Re-read enabled devices on foreground return
+        const ids = deviceStateService.getEnabledDeviceIds();
+        setKnownDeviceIds(ids);
+        if (ids.length > 0 && enabled) {
           setStatus("watching");
         }
       } else if (nextState === "background") {
@@ -114,7 +133,7 @@ export function useBackgroundMonitor({
       }
     });
     return () => subscription.remove();
-  }, [enabled, knownDeviceIds.length]);
+  }, [enabled]);
 
   // Calculate next retry delay (exponential backoff)
   const nextRetryDelayMs = useCallback((attempt: number): number => {
@@ -135,9 +154,12 @@ export function useBackgroundMonitor({
     if (!enabled || status === "paused") return;
     if (knownDeviceIds.length === 0) return;
     // Find known devices visible in scan but not connected
+    // Use DeviceStateService.isEnabled() for accurate, real-time state check
     const reconnectCandidates = scanList.filter(
       (d) =>
-        knownDeviceIds.includes(d.id) && !connectedDeviceIds.includes(d.id),
+        knownDeviceIds.includes(d.id) &&
+        !connectedDeviceIds.includes(d.id) &&
+        deviceStateService.isEnabled(d.id),
     );
 
     if (reconnectCandidates.length === 0) return;
@@ -171,7 +193,7 @@ export function useBackgroundMonitor({
     status,
   ]);
 
-  // When a device connects successfully, reset attempt counter and update persistence
+  // When a device connects successfully, reset attempt counter
   useEffect(() => {
     const justConnected = connectedDeviceIds.filter((id) =>
       knownDeviceIds.includes(id),
@@ -182,20 +204,17 @@ export function useBackgroundMonitor({
     setReconnectAttempts(0);
     setStatus("watching");
     clearRetryTimer();
-
-    // Update lastConnectedAt in local cache for reconnected devices
-    for (const deviceId of justConnected) {
-      void devicePersistenceService.touchLastConnected(deviceId);
-    }
   }, [clearRetryTimer, connectedDeviceIds, knownDeviceIds]);
 
   // When not scanning and we have known devices but none connected → start scan
   useEffect(() => {
     if (!enabled) return;
     if (appStateRef.current !== "active") return;
-    if (knownDeviceIds.length === 0) return;
+    // Re-check enabled devices from service (in case they changed)
+    const currentEnabled = deviceStateService.getEnabledDeviceIds();
+    if (currentEnabled.length === 0) return;
 
-    const allKnownConnected = knownDeviceIds.every((id) =>
+    const allKnownConnected = currentEnabled.every((id) =>
       connectedDeviceIds.includes(id),
     );
     if (allKnownConnected) return;
@@ -211,7 +230,7 @@ export function useBackgroundMonitor({
     }, delay);
 
     return () => clearTimeout(timer);
-  }, [connectedDeviceIds, enabled, isScanning, knownDeviceIds, startScan]);
+  }, [connectedDeviceIds, enabled, isScanning, startScan]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -221,20 +240,17 @@ export function useBackgroundMonitor({
   }, [clearRetryTimer]);
 
   /**
-   * Public API: refresh known device list (call after a new device is registered)
+   * Public API: refresh known device list from DeviceStateService
    */
   const refreshKnownDevices = useCallback(async () => {
-    const ids = await devicePersistenceService.getKnownBleDeviceIds();
+    await deviceStateService.initialize();
+    const ids = deviceStateService.getEnabledDeviceIds();
     setKnownDeviceIds(ids);
     if (ids.length > 0) {
       setStatus("watching");
     }
+    console.log('[BackgroundMonitor] refreshKnownDevices:', ids);
   }, []);
-
-  // Expose refreshKnownDevices via a ref so callers can trigger it
-  // (stored in a ref to avoid dep array issues)
-  const refreshRef = useRef(refreshKnownDevices);
-  refreshRef.current = refreshKnownDevices;
 
   return {
     status,
