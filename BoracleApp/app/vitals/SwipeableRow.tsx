@@ -1,6 +1,8 @@
 import React, { useCallback, useRef } from 'react';
-import { Animated, PanResponder, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+
+import { useColorScheme } from '@/hooks/use-color-scheme';
 
 interface SourceInfo {
   color: string;
@@ -39,23 +41,22 @@ function formatDate(ts: number, lang: 'vi' | 'en'): string {
   return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function SwipeableRow({ point, lang, onDelete }: any) {
   const isDark = useColorScheme() === 'dark';
   const srcInfo = SOURCES[point.sourceKey] ?? SOURCES.DEFAULT;
   const dbId = point.dbId;
 
   const SWIPE_MAX = 90;
-  const THRESHOLD = 28;
 
   const translateX = useRef(new Animated.Value(0)).current;
   const startX = useRef(0);
   const currentX = useRef(0);
 
-  const rowBg = isDark ? '#3d4663' : '#ffffff';
-  const borderColor = isDark ? '#4a5578' : '#e5e7eb';
-  const valueColor = isDark ? '#f8fafc' : '#1f2937';
-  const labelColor = isDark ? '#a8b3cf' : '#6b7280';
+  const rowBg = isDark ? '#172033' : '#ffffff';
+  const borderColor = isDark ? '#27344a' : '#e5e7eb';
+  const valueColor = isDark ? '#f8fafc' : '#0f172a';
+  const labelColor = isDark ? '#a5b4c7' : '#64748b';
+  const subtleColor = isDark ? '#475569' : '#cbd5e1';
 
   const panResponder = useRef(
     PanResponder.create({
@@ -133,7 +134,7 @@ function SwipeableRow({ point, lang, onDelete }: any) {
                   {point.value}{point.unit ? ` ${point.unit}` : ''}
                 </Text>
                 {point.note && (
-                  <MaterialIcons name="note" size={13} color={isDark ? '#475569' : '#cbd5e1'} style={{ marginLeft: 4 }} />
+                  <MaterialIcons name="note" size={13} color={subtleColor} style={{ marginLeft: 4 }} />
                 )}
               </View>
               <View style={styles.logMetaRow}>
@@ -154,12 +155,12 @@ function SwipeableRow({ point, lang, onDelete }: any) {
             <Text style={[styles.logAbsoluteTime, { color: labelColor }]}>
               {formatTime(point.ts, lang)}
             </Text>
-            <Text style={[styles.logDate, { color: isDark ? '#334155' : '#cbd5e1' }]}>
+            <Text style={[styles.logDate, { color: subtleColor }]}>
               {formatDate(point.ts, lang)}
             </Text>
           </View>
 
-          <MaterialIcons name="unfold-more" size={16} color={isDark ? '#1e293b' : '#e2e8f0'} style={{ marginLeft: 6 }} />
+          <MaterialIcons name="unfold-more" size={16} color={subtleColor} style={{ marginLeft: 6 }} />
         </View>
       </Animated.View>
     </View>

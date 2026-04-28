@@ -35,6 +35,7 @@ import type { BoraclePayload, BoracleMetricType } from '@/domains/ble/adapters/G
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+import { SwipeableRow } from './SwipeableRow';
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
 type MetricKey =
@@ -792,7 +793,7 @@ function StatsRow({ points, config, lang }: { points: SeriesPoint[]; config: Met
   return (
     <View style={styles.statsRow}>
       {pills.map((p) => (
-        <View key={p.label} style={[styles.statPill, { backgroundColor: isDark ? '#1e293b' : '#f8fafc', borderColor: isDark ? '#1e293b' : '#e2e8f0' }]}>
+        <View key={p.label} style={[styles.statPill, { backgroundColor: isDark ? '#172033' : '#ffffff', borderColor: isDark ? '#27344a' : '#e2e8f0' }]}>
           <Text style={[styles.statLabel, { color: isDark ? '#475569' : '#94a3af' }]}>{p.label}</Text>
           <Text style={[styles.statValue, { color: p.color }]}>
             {formatValue(config.key, p.value, null, config, lang)}
@@ -826,7 +827,6 @@ function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' 
   );
 }
 
-import { SwipeableRow } from './SwipeableRow';
 // ─── Period Navigator ─────────────────────────────────────────────────────────
 
 function PeriodNav({
@@ -1146,10 +1146,15 @@ export default function VitalsScreen() {
   }, [sourceFilter, selectedKey, range, periodOffset]);
 
   const bg = isDark ? '#0a0e1a' : '#f0f2f8';
-  const cardBg = isDark ? '#0f172a' : '#ffffff';
+  const cardBg = isDark ? '#101827' : '#ffffff';
   const textPrimary = isDark ? '#f1f5f9' : '#0f172a';
   const textSecondary = isDark ? '#64748b' : '#64748b';
-  const borderColor = isDark ? '#1e293b' : '#e2e8f0';
+  const borderColor = isDark ? '#27344a' : '#e2e8f0';
+  const historyBg = isDark ? '#101827' : '#ffffff';
+  const historyTextPrimary = isDark ? '#f8fafc' : '#0f172a';
+  const historyTextSecondary = isDark ? '#a5b4c7' : '#64748b';
+  const historyLine = isDark ? '#27344a' : '#e2e8f0';
+  const historyEmptyIcon = isDark ? '#334155' : '#cbd5e1';
 
   return (
     <View style={{ flex: 1, backgroundColor: bg }}>
@@ -1190,7 +1195,7 @@ export default function VitalsScreen() {
           <View style={[styles.detailCard, { backgroundColor: cardBg }]}>
             {/* Header with collapse button */}
             <Pressable
-              style={[styles.detailHeader, { backgroundColor: config.accentLight }]}
+              style={[styles.detailHeader, { backgroundColor: isDark ? '#111c2d' : '#ffffff', borderBottomColor: borderColor }]}
               onPress={() => router.back()}
             >
               <View style={[styles.detailIconWrap, { backgroundColor: config.accent }]}>
@@ -1224,14 +1229,20 @@ export default function VitalsScreen() {
                   style={[
                     styles.rangeChip,
                     r === range
-                      ? { backgroundColor: config.accent }
-                      : { backgroundColor: isDark ? '#1e293b' : '#f1f5f9' },
+                      ? {
+                          backgroundColor: isDark ? config.accent : '#ffffff',
+                          borderColor: config.accent,
+                        }
+                      : {
+                          backgroundColor: isDark ? '#172033' : '#ffffff',
+                          borderColor,
+                        },
                   ]}
                 >
                   <Text
                     style={[
                       styles.rangeChipText,
-                      { color: r === range ? '#fff' : (isDark ? '#94a3b8' : '#64748b') },
+                      { color: r === range ? (isDark ? '#fff' : config.accent) : (isDark ? '#94a3b8' : '#64748b') },
                     ]}
                   >
                     {lang === 'vi' ? RANGE_LABELS_VI[r] : RANGE_LABELS_EN[r]}
@@ -1271,7 +1282,9 @@ export default function VitalsScreen() {
                         style={[
                           styles.sourceFilterChip,
                           {
-                            backgroundColor: active ? src.bgColor : (isDark ? '#111827' : '#ffffff'),
+                            backgroundColor: active
+                              ? (isDark ? `${src.color}22` : '#ffffff')
+                              : (isDark ? '#172033' : '#ffffff'),
                             borderColor: active ? src.color : borderColor,
                           },
                         ]}
@@ -1290,7 +1303,7 @@ export default function VitalsScreen() {
 
             {selfInsight && (
               <View style={[styles.insightCard, { backgroundColor: isDark ? '#111827' : '#ffffff', borderColor }]}>
-                <View style={[styles.insightIcon, { backgroundColor: `${selfInsight.color}18` }]}>
+                <View style={[styles.insightIcon, { backgroundColor: isDark ? `${selfInsight.color}22` : '#ffffff', borderColor: `${selfInsight.color}44` }]}>
                   <MaterialIcons name={selfInsight.icon} size={18} color={selfInsight.color} />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -1301,7 +1314,7 @@ export default function VitalsScreen() {
             )}
 
             {/* Chart */}
-            <View style={[styles.chartWrap, { backgroundColor: isDark ? '#0c1724' : '#f8fafc' }]}>
+            <View style={[styles.chartWrap, { backgroundColor: isDark ? '#0c1724' : '#ffffff', borderColor }]}>
               {loading ? (
                 <View style={styles.chartLoading}>
                   <View style={[styles.chartShimmer, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
@@ -1336,12 +1349,12 @@ export default function VitalsScreen() {
           </View>
 
           {/* ── History Log ─────────────────────────────────────── */}
-          <View style={[styles.logCard, { backgroundColor: cardBg }]}>
+          <View style={[styles.logCard, { backgroundColor: historyBg, borderColor: historyLine }]}>
             <View style={styles.logCardHeader}>
-              <Text style={[styles.logCardTitle, { color: textPrimary }]}>
+              <Text style={[styles.logCardTitle, { color: historyTextPrimary }]}>
                 {lang === 'vi' ? 'Nhật ký' : 'History'}
               </Text>
-              <Text style={[styles.logCardCount, { color: textSecondary }]}>
+              <Text style={[styles.logCardCount, { color: historyTextSecondary }]}>
                 {filteredSeries.length > 0
                   ? lang === 'vi'
                     ? `${filteredSeries.length} bản ghi · vuốt trái để xóa, phải để sửa`
@@ -1352,8 +1365,8 @@ export default function VitalsScreen() {
 
             {filteredSeries.length === 0 ? (
               <View style={styles.logEmpty}>
-                <MaterialIcons name="inbox" size={28} color={isDark ? '#1e293b' : '#e2e8f0'} />
-                <Text style={[styles.logEmptyText, { color: textSecondary }]}>
+                <MaterialIcons name="inbox" size={28} color={historyEmptyIcon} />
+                <Text style={[styles.logEmptyText, { color: historyTextSecondary }]}>
                   {series.length === 0
                     ? (lang === 'vi' ? 'Chưa có bản ghi nào' : 'No records yet')
                     : (lang === 'vi' ? 'Không có bản ghi từ nguồn này' : 'No records from this source')}
@@ -1375,11 +1388,11 @@ export default function VitalsScreen() {
                 return groups.map(({ group, items }) => (
                   <View key={group}>
                     <View style={styles.dateGroupHeader}>
-                      <View style={[styles.dateGroupLine, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
-                      <Text style={[styles.dateGroupLabel, { color: textSecondary }]}>
+                      <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
+                      <Text style={[styles.dateGroupLabel, { color: historyTextSecondary }]}>
                         {getDateGroupLabel(group, lang)}
                       </Text>
-                      <View style={[styles.dateGroupLine, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
+                      <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
                     </View>
                     {items.map((pt, idx) => (
                       <SwipeableRow
@@ -1592,6 +1605,7 @@ const styles = StyleSheet.create({
   detailHeader: {
     flexDirection: 'row', alignItems: 'center',
     padding: 14, gap: 10,
+    borderBottomWidth: 1,
   },
   detailIconWrap: {
     width: 40, height: 40, borderRadius: 12,
@@ -1604,7 +1618,7 @@ const styles = StyleSheet.create({
 
   // Range chips
   rangeRow: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 10, gap: 6 },
-  rangeChip: { borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6 },
+  rangeChip: { borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1 },
   rangeChipText: { fontSize: 12, fontWeight: '700' },
 
   // Period Nav
@@ -1622,7 +1636,7 @@ const styles = StyleSheet.create({
 
   // Chart
   chartWrap: {
-    margin: 12, borderRadius: 16, padding: 10, minHeight: 220,
+    margin: 12, borderRadius: 16, padding: 10, minHeight: 220, borderWidth: 1,
   },
   chartLoading: { height: 200, justifyContent: 'center' },
   chartShimmer: { height: 160, borderRadius: 12, marginHorizontal: 8, opacity: 0.5 },
@@ -1677,6 +1691,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 12,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1696,7 +1711,8 @@ const styles = StyleSheet.create({
   logCard: {
     marginHorizontal: 16, marginTop: 16, marginBottom: 24,
     borderRadius: 20, padding: 16,
-    shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 16, elevation: 2,
+    borderWidth: 1,
+    shadowColor: '#0f172a', shadowOpacity: 0.06, shadowRadius: 16, elevation: 2,
   },
   logCardHeader: { marginBottom: 12 },
   logCardTitle: { fontSize: 16, fontWeight: '800' },
