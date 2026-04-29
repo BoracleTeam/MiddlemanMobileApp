@@ -1,8 +1,24 @@
-import { BleManager, type Device, type State } from 'react-native-ble-plx';
 import { PermissionsAndroid, Platform } from 'react-native';
 
+// Guard BLE import - only load on native platforms
+let BleManager: any = null;
+let BleManagerAvailable = false;
+
+if (Platform.OS === 'ios' || Platform.OS === 'android') {
+  try {
+    const ble = require('react-native-ble-plx');
+    BleManager = ble.BleManager;
+    BleManagerAvailable = true;
+  } catch (error) {
+    console.warn('[BLE] BLE Manager not available', error);
+  }
+}
+
+export type Device = any;
+export type State = string;
+
 export class BleManagerService {
-  private manager = new BleManager();
+  private manager: any = null;
   private scanTimer: ReturnType<typeof setTimeout> | null = null;
   private scanFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
@@ -16,6 +32,18 @@ export class BleManagerService {
 
   private isDestroyed(): boolean {
     return this.destroyed;
+  }
+
+  constructor() {
+    if (BleManagerAvailable && BleManager) {
+      try {
+        this.manager = new BleManager();
+      } catch (error) {
+        console.warn('[BLE] Failed to initialize BleManager', error);
+      }
+    } else {
+      console.log('[BLE] BleManager not available (Expo Go?), using stub');
+    }
   }
 
   private formatBleError(error: unknown): string {

@@ -1,26 +1,45 @@
-import { Ionicons } from '@expo/vector-icons';
-import * as Application from 'expo-application';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
-import Constants from 'expo-constants';
-import { Image } from 'expo-image';
-import { router, useLocalSearchParams } from 'expo-router';
-import React, { useState } from 'react';
-import { ActivityIndicator, Alert, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { useAuth } from '../contexts/AuthContext';
-import { signIn, signInWithGoogle, GooglePlatform } from '../services/authService';
+import React, { useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  Pressable,
+} from "react-native";
+import { Image } from "expo-image";
+import { router, useLocalSearchParams } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import Constants from "expo-constants";
+import * as Application from "expo-application";
+import * as WebBrowser from "expo-web-browser";
+import * as Google from "expo-auth-session/providers/google";
+import { signIn, signInWithGoogle } from "../services/authService";
+import {
+  clearRememberedEmail,
+  getRememberedEmail,
+  saveAuthCredentials,
+  saveRememberedEmail,
+} from "../services/tokenManager";
 import {
   authenticateWithBiometric,
   getBiometricHardwareSupport,
   getBiometricLoginCredentials,
   isBiometricLoginEnabled,
   saveBiometricLoginCredentials,
-} from '../services/securityService';
+} from "../services/securityService";
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import {
-  clearRememberedEmail,
-  getRememberedEmail,
-  saveAuthCredentials,
-  saveRememberedEmail,
-} from '../services/tokenManager';
+  authenticateWithBiometric,
+  getBiometricHardwareSupport,
+  getBiometricLoginCredentials,
+  isBiometricLoginEnabled,
+  saveBiometricLoginCredentials,
+} from "../services/securityService";
+import { useAuth } from "../contexts/AuthContext";
 import {
   deriveNameFromEmail,
   getCurrentUserProfile,
@@ -28,7 +47,8 @@ import {
   hashPassword,
   setCurrentUserProfile,
   setRegisteredUserProfile,
-} from '../shared/storage/UserProfileStore';
+} from "../shared/storage/UserProfileStore";
+import { setIntroOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 
 export default function SignInScreen() {
   const { setUser } = useAuth();
@@ -42,31 +62,36 @@ export default function SignInScreen() {
   };
 
   const androidGoogleClientId =
-    process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || appExtra.googleAuth?.androidClientId || '';
+    process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ||
+    appExtra.googleAuth?.androidClientId ||
+    "";
   const iosGoogleClientId =
-    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || appExtra.googleAuth?.iosClientId || '';
+    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ||
+    appExtra.googleAuth?.iosClientId ||
+    "";
   const webGoogleClientId =
     process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || appExtra.googleAuth?.webClientId || '';
+  const missingClientIdPlaceholder = "MISSING_GOOGLE_CLIENT_ID";
 
   // Use Web Client ID for webClientId on all platforms (including Android)
   const effectiveWebClientId = webGoogleClientId;
-
   const isGoogleConfiguredForPlatform =
-    Platform.OS === 'ios'
+    Platform.OS === "ios"
       ? Boolean(iosGoogleClientId)
-      : Platform.OS === 'android'
+      : Platform.OS === "android"
         ? Boolean(androidGoogleClientId)
         : Boolean(webGoogleClientId);
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
   const [isBiometricSubmitting, setIsBiometricSubmitting] = useState(false);
-  const [biometricEnabledForLogin, setBiometricEnabledForLogin] = useState(false);
-  const [biometricLabel, setBiometricLabel] = useState('Biometric');
+  const [biometricEnabledForLogin, setBiometricEnabledForLogin] =
+    useState(false);
+  const [biometricLabel, setBiometricLabel] = useState("Biometric");
   const [errors, setErrors] = useState<{
     email?: string;
     password?: string;
@@ -81,29 +106,29 @@ export default function SignInScreen() {
 
   const getDeviceId = async () => {
     try {
-      if (Platform.OS === 'android') {
-        return Application.getAndroidId() || '';
+      if (Platform.OS === "android") {
+        return Application.getAndroidId() || "";
       }
 
-      if (Platform.OS === 'ios') {
-        return (await Application.getIosIdForVendorAsync()) || '';
+      if (Platform.OS === "ios") {
+        return (await Application.getIosIdForVendorAsync()) || "";
       }
 
-      return '';
+      return "";
     } catch {
-      return '';
+      return "";
     }
   };
 
   React.useEffect(() => {
-    if (typeof params.email === 'string' && params.email.trim()) {
+    if (typeof params.email === "string" && params.email.trim()) {
       setEmail(params.email);
     }
   }, [params.email]);
 
   React.useEffect(() => {
     async function hydrateRememberedEmail() {
-      if (typeof params.email === 'string' && params.email.trim()) {
+      if (typeof params.email === "string" && params.email.trim()) {
         return;
       }
 
@@ -125,12 +150,12 @@ export default function SignInScreen() {
         getBiometricLoginCredentials(),
       ]);
 
-      if (support.supportedTypes.includes('facial')) {
-        setBiometricLabel('Face ID / Touch ID');
-      } else if (support.supportedTypes.includes('fingerprint')) {
-        setBiometricLabel('Fingerprint');
+      if (support.supportedTypes.includes("facial")) {
+        setBiometricLabel("Face ID / Touch ID");
+      } else if (support.supportedTypes.includes("fingerprint")) {
+        setBiometricLabel("Fingerprint");
       } else {
-        setBiometricLabel('Biometric');
+        setBiometricLabel("Biometric");
       }
 
       const canUseQuickLogin =
@@ -151,13 +176,17 @@ export default function SignInScreen() {
     });
   }, []);
 
+<<<<<<< HEAD
+  }, []);
+
   const validateEmail = (value: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return emailRegex.test(value);
   };
 
   const validatePassword = (value: string) => {
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
+    const passwordRegex =
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
     return passwordRegex.test(value);
   };
 
@@ -165,13 +194,13 @@ export default function SignInScreen() {
     const newErrors: typeof errors = {};
 
     if (!email.trim()) {
-      newErrors.email = 'Email is required';
+      newErrors.email = "Email is required";
     } else if (!validateEmail(email.trim())) {
-      newErrors.email = 'Please enter a valid email address';
+      newErrors.email = "Please enter a valid email address";
     }
 
     if (!password) {
-      newErrors.password = 'Password is required';
+      newErrors.password = "Password is required";
     }
 
     setErrors(newErrors);
@@ -189,7 +218,7 @@ export default function SignInScreen() {
 
       await saveAuthCredentials({
         token: response.token,
-        refreshToken: response.refreshToken || '',
+        refreshToken: response.refreshToken || "",
         type: response.type,
         userId: String(response.user.id),
         email: response.user.email,
@@ -199,13 +228,19 @@ export default function SignInScreen() {
       const pwHash = hashPassword(password);
       const existingRegistered = await getRegisteredUserProfile();
       const existingCurrent = await getCurrentUserProfile();
-      const baseProfile = existingRegistered ?? existingCurrent ?? {
-        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
+      const baseProfile = existingRegistered ??
+        existingCurrent ?? {
+          fullName:
+            response.user.fullName || deriveNameFromEmail(response.user.email),
+          email: response.user.email,
+          phoneNumber: response.user.phoneNumber || undefined,
+          role: "Middleman Mobile Operator",
+        };
+      const updatedProfile = {
+        ...baseProfile,
         email: response.user.email,
-        phoneNumber: response.user.phoneNumber || undefined,
-        role: 'Middleman Mobile Operator',
+        passwordHash: pwHash,
       };
-      const updatedProfile = { ...baseProfile, email: response.user.email, passwordHash: pwHash };
       await setRegisteredUserProfile(updatedProfile);
       await setCurrentUserProfile(updatedProfile);
 
@@ -222,37 +257,43 @@ export default function SignInScreen() {
 
       setUser({
         token: response.token,
-        refreshToken: response.refreshToken || '',
+        refreshToken: response.refreshToken || "",
         type: response.type,
         userId: String(response.user.id),
         email: response.user.email,
       });
 
-      Alert.alert('Success', 'Logged in successfully!', [
+      Alert.alert("Success", "Logged in successfully!", [
         {
-          text: 'OK',
-          onPress: () => router.replace('/(tabs)'),
+          text: "OK",
+          onPress: () => router.replace("/(tabs)"),
         },
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Sign in failed. Please try again.";
       setErrors((prev) => ({ ...prev, email: message }));
-      Alert.alert('Sign In Failed', message);
+      Alert.alert("Sign In Failed", message);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleSocialSignIn = (provider: string) => {
-    if (provider === 'Google') {
+    if (provider === "Google") {
       void handleGoogleSignIn();
       return;
     }
-    if (provider === 'Biometric') {
+    if (provider === "Biometric") {
       void handleBiometricSignIn();
       return;
     }
-    Alert.alert(`${provider} Sign-In`, `${provider} login will be connected later.`);
+    Alert.alert(
+      `${provider} Sign-In`,
+      `${provider} login will be connected later.`,
+    );
   };
 
   const handleBiometricSignIn = async () => {
@@ -264,8 +305,8 @@ export default function SignInScreen() {
       const enabled = await isBiometricLoginEnabled();
       if (!enabled) {
         Alert.alert(
-          'Biometric Login Off',
-          'Please enable biometric login from Profile > Security first.'
+          "Biometric Login Off",
+          "Please enable biometric login from Profile > Security first.",
         );
         return;
       }
@@ -273,19 +314,19 @@ export default function SignInScreen() {
       const credentials = await getBiometricLoginCredentials();
       if (!credentials) {
         Alert.alert(
-          'No Saved Credentials',
-          'Sign in once with email/password after enabling biometric to use quick login.'
+          "No Saved Credentials",
+          "Sign in once with email/password after enabling biometric to use quick login.",
         );
         return;
       }
 
       const biometricResult = await authenticateWithBiometric(
-        'Quick Sign In',
-        'Use Face ID / fingerprint to sign in quickly.'
+        "Quick Sign In",
+        "Use Face ID / fingerprint to sign in quickly.",
       );
       if (!biometricResult.success) {
-        if (biometricResult.status !== 'cancelled') {
-          Alert.alert('Biometric Sign-In Failed', biometricResult.message);
+        if (biometricResult.status !== "cancelled") {
+          Alert.alert("Biometric Sign-In Failed", biometricResult.message);
         }
         return;
       }
@@ -297,7 +338,7 @@ export default function SignInScreen() {
 
       await saveAuthCredentials({
         token: response.token,
-        refreshToken: response.refreshToken || '',
+        refreshToken: response.refreshToken || "",
         type: response.type,
         userId: String(response.user.id),
         email: response.user.email,
@@ -305,21 +346,22 @@ export default function SignInScreen() {
 
       setUser({
         token: response.token,
-        refreshToken: response.refreshToken || '',
+        refreshToken: response.refreshToken || "",
         type: response.type,
         userId: String(response.user.id),
         email: response.user.email,
       });
 
-      Alert.alert('Success', 'Signed in with biometrics!', [
+      Alert.alert("Success", "Signed in with biometrics!", [
         {
-          text: 'OK',
-          onPress: () => router.replace('/(tabs)'),
+          text: "OK",
+          onPress: () => router.replace("/(tabs)"),
         },
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Biometric sign in failed.';
-      Alert.alert('Biometric Sign-In Failed', message);
+      const message =
+        error instanceof Error ? error.message : "Biometric sign in failed.";
+      Alert.alert("Biometric Sign-In Failed", message);
     } finally {
       setIsBiometricSubmitting(false);
     }
@@ -329,20 +371,21 @@ export default function SignInScreen() {
     console.log('[Google Auth] handleGoogleSignIn called');
     if (!isGoogleConfiguredForPlatform) {
       const missingKey =
-        Platform.OS === 'ios'
-          ? 'EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID'
-          : Platform.OS === 'android'
-            ? 'EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID'
-            : 'EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID';
+        Platform.OS === "ios"
+          ? "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID"
+          : Platform.OS === "android"
+            ? "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID"
+            : "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID";
       Alert.alert(
-        'Google Sign-In Not Configured',
-        `Missing ${missingKey}. Please set this env var and restart Expo.`
+        "Google Sign-In Not Configured",
+        `Missing ${missingKey}. Please set this env var and restart Expo.`,
       );
       return;
     }
 
     try {
       setIsGoogleSubmitting(true);
+<<<<<<< HEAD
 
       // Configure Google Sign-In for native mobile (Android/iOS)
       const configureOptions: Parameters<typeof GoogleSignin.configure>[0] = {
@@ -436,27 +479,58 @@ export default function SignInScreen() {
     }
   };
 
+  const handleResetOnboarding = async () => {
+    try {
+      await setIntroOnboardingCompleted(false);
+      router.replace("/onboarding");
+    } catch {
+      Alert.alert("Error", "Failed to reset onboarding");
+    }
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.header}>
         <View style={styles.backButton} />
         <Text style={styles.headerTitle}>SIGN IN</Text>
-        <View style={styles.backButton} />
+        <Pressable
+          onPress={handleResetOnboarding}
+          style={({ pressed }) => [
+            styles.headerButton,
+            pressed && { opacity: 0.6 },
+          ]}
+          hitSlop={8}
+        >
+          <Text style={styles.headerButtonText}>Test Demo</Text>
+        </Pressable>
       </View>
 
       <View style={styles.logoContainer}>
         <View style={styles.logoBox}>
-          <Image source={require('@/assets/images/logo.png')} style={styles.logo} contentFit="contain" />
+          <Image
+            source={require("@/assets/images/logo.png")}
+            style={styles.logo}
+            contentFit="contain"
+          />
         </View>
         <Text style={styles.welcomeText}>WELCOME</Text>
       </View>
 
-      <Text style={styles.subtitle}>Nice to see you again. Sign in to start exploring.</Text>
+      <Text style={styles.subtitle}>
+        Nice to see you again. Sign in to start exploring.
+      </Text>
 
       <View style={styles.form}>
         <Text style={styles.label}>Username or email</Text>
-        <View style={[styles.inputContainer, errors.email && styles.inputError]}>
-          <Ionicons name="mail-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[styles.inputContainer, errors.email && styles.inputError]}
+        >
+          <Ionicons
+            name="mail-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Enter your email"
@@ -473,8 +547,15 @@ export default function SignInScreen() {
         {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
         <Text style={styles.label}>Password</Text>
-        <View style={[styles.inputContainer, errors.password && styles.inputError]}>
-          <Ionicons name="lock-closed-outline" size={20} color="#999" style={styles.inputIcon} />
+        <View
+          style={[styles.inputContainer, errors.password && styles.inputError]}
+        >
+          <Ionicons
+            name="lock-closed-outline"
+            size={20}
+            color="#999"
+            style={styles.inputIcon}
+          />
           <TextInput
             style={styles.input}
             placeholder="Enter your password"
@@ -482,29 +563,58 @@ export default function SignInScreen() {
             value={password}
             onChangeText={(text) => {
               setPassword(text);
-              if (errors.password) setErrors({ ...errors, password: undefined });
+              if (errors.password)
+                setErrors({ ...errors, password: undefined });
             }}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
           />
-          <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeIcon}>
-            <Ionicons name={showPassword ? 'eye-outline' : 'eye-off-outline'} size={20} color="#999" />
+          <TouchableOpacity
+            onPress={() => setShowPassword(!showPassword)}
+            style={styles.eyeIcon}
+          >
+            <Ionicons
+              name={showPassword ? "eye-outline" : "eye-off-outline"}
+              size={20}
+              color="#999"
+            />
           </TouchableOpacity>
         </View>
-        {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
+        {errors.password && (
+          <Text style={styles.errorText}>{errors.password}</Text>
+        )}
 
-        <TouchableOpacity style={styles.forgotPassword} onPress={() => Alert.alert('Coming Soon', 'Forgot password screen will be added next.') }>
+        <TouchableOpacity
+          style={styles.forgotPassword}
+          onPress={() =>
+            Alert.alert(
+              "Coming Soon",
+              "Forgot password screen will be added next.",
+            )
+          }
+        >
           <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.rememberMeRow} onPress={() => setRememberMe((prev) => !prev)} activeOpacity={0.8}>
-          <Ionicons name={rememberMe ? 'checkbox' : 'square-outline'} size={20} color={rememberMe ? '#00008B' : '#999'} />
+        <TouchableOpacity
+          style={styles.rememberMeRow}
+          onPress={() => setRememberMe((prev) => !prev)}
+          activeOpacity={0.8}
+        >
+          <Ionicons
+            name={rememberMe ? "checkbox" : "square-outline"}
+            size={20}
+            color={rememberMe ? "#00008B" : "#999"}
+          />
           <Text style={styles.rememberMeText}>Remember me</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity 
-          style={[styles.signInButton, isSubmitting && styles.signInButtonDisabled]} 
-          onPress={handleSignIn} 
+        <TouchableOpacity
+          style={[
+            styles.signInButton,
+            isSubmitting && styles.signInButtonDisabled,
+          ]}
+          onPress={handleSignIn}
           activeOpacity={0.8}
           disabled={isSubmitting}
         >
@@ -523,26 +633,45 @@ export default function SignInScreen() {
 
         <View style={styles.socialContainer}>
           <TouchableOpacity
-            style={[styles.socialButton, isGoogleSubmitting && styles.socialButtonDisabled]}
-            onPress={() => handleSocialSignIn('Google')}
-            disabled={isGoogleSubmitting || isSubmitting || !isGoogleConfiguredForPlatform}
+            style={[
+              styles.socialButton,
+              isGoogleSubmitting && styles.socialButtonDisabled,
+            ]}
+            onPress={() => handleSocialSignIn("Google")}
+            disabled={
+              isGoogleSubmitting ||
+              isSubmitting ||
+              !isGoogleConfiguredForPlatform
+            }
           >
             <Ionicons name="logo-google" size={28} color="#DB4437" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Facebook')}>
+          <TouchableOpacity
+            style={styles.socialButton}
+            onPress={() => handleSocialSignIn("Facebook")}
+          >
             <Ionicons name="logo-facebook" size={28} color="#4267B2" />
           </TouchableOpacity>
           {biometricEnabledForLogin && (
             <TouchableOpacity
-              style={[styles.socialButton, isBiometricSubmitting && styles.socialButtonDisabled]}
-              onPress={() => handleSocialSignIn('Biometric')}
-              disabled={isBiometricSubmitting || isSubmitting || isGoogleSubmitting}
+              style={[
+                styles.socialButton,
+                isBiometricSubmitting && styles.socialButtonDisabled,
+              ]}
+              onPress={() => handleSocialSignIn("Biometric")}
+              disabled={
+                isBiometricSubmitting || isSubmitting || isGoogleSubmitting
+              }
             >
               {isBiometricSubmitting ? (
                 <ActivityIndicator size="small" color="#00008B" />
               ) : (
                 <Ionicons
-                  name={biometricLabel.includes('Face') ? 'scan-outline' : 'finger-print-outline'}
+                  name={
+                    biometricLabel.includes("Face")
+                      ? "scan-outline"
+                      : "finger-print-outline"
+                  }
                   size={28}
                   color="#00008B"
                 />
@@ -552,8 +681,8 @@ export default function SignInScreen() {
         </View>
 
         <View style={styles.signUpContainer}>
-          <Text style={styles.signUpText}>Don{'\''}t have an account? </Text>
-          <TouchableOpacity onPress={() => router.push('/signup')}>
+          <Text style={styles.signUpText}>Don{"'"}t have an account? </Text>
+          <TouchableOpacity onPress={() => router.push("/signup")}>
             <Text style={styles.signUpLink}>Sign Up</Text>
           </TouchableOpacity>
         </View>
@@ -565,29 +694,40 @@ export default function SignInScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: "#FFFFFF",
     paddingHorizontal: 24,
   },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingTop: 50,
     paddingBottom: 20,
   },
   backButton: {
     width: 40,
     height: 40,
-    justifyContent: 'center',
-    alignItems: 'center',
+    justifyContent: "center",
+    alignItems: "center",
   },
   headerTitle: {
     fontSize: 20,
-    fontWeight: '700',
-    color: '#00008B',
+    fontWeight: "700",
+    color: "#00008B",
+  },
+  headerButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: "#F0F0F0",
+    borderRadius: 8,
+  },
+  headerButtonText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#666666",
   },
   logoContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     marginTop: 10,
     marginBottom: 20,
   },
@@ -596,10 +736,10 @@ const styles = StyleSheet.create({
     height: 100,
     borderRadius: 20,
     borderWidth: 2,
-    borderColor: '#00008B',
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
+    borderColor: "#00008B",
+    backgroundColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
     marginBottom: 15,
   },
   logo: {
@@ -608,14 +748,14 @@ const styles = StyleSheet.create({
   },
   welcomeText: {
     fontSize: 24,
-    fontWeight: '700',
-    color: '#00008B',
+    fontWeight: "700",
+    color: "#00008B",
     letterSpacing: 1,
   },
   subtitle: {
     fontSize: 14,
-    color: '#666',
-    textAlign: 'center',
+    color: "#666",
+    textAlign: "center",
     marginBottom: 30,
     paddingHorizontal: 20,
   },
@@ -624,14 +764,14 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 14,
-    fontWeight: '600',
-    color: '#333',
+    fontWeight: "600",
+    color: "#333",
     marginBottom: 8,
   },
   inputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F5F5F5',
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F5F5F5",
     borderRadius: 12,
     paddingHorizontal: 15,
     marginBottom: 5,
@@ -639,11 +779,11 @@ const styles = StyleSheet.create({
   },
   inputError: {
     borderWidth: 1,
-    borderColor: '#FF3B30',
+    borderColor: "#FF3B30",
   },
   errorText: {
     fontSize: 12,
-    color: '#FF3B30',
+    color: "#FF3B30",
     marginBottom: 10,
     marginLeft: 5,
   },
@@ -653,74 +793,74 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     fontSize: 14,
-    color: '#333',
+    color: "#333",
   },
   eyeIcon: {
     padding: 5,
   },
   forgotPassword: {
-    alignSelf: 'flex-end',
+    alignSelf: "flex-end",
     marginBottom: 24,
     marginTop: 8,
   },
   forgotPasswordText: {
     fontSize: 13,
-    color: '#333',
-    fontWeight: '500',
+    color: "#333",
+    fontWeight: "500",
   },
   rememberMeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     marginBottom: 18,
   },
   rememberMeText: {
     marginLeft: 8,
     fontSize: 14,
-    color: '#333',
-    fontWeight: '500',
+    color: "#333",
+    fontWeight: "500",
   },
   signInButton: {
-    backgroundColor: '#0066CC',
+    backgroundColor: "#0066CC",
     paddingVertical: 16,
     borderRadius: 25,
-    alignItems: 'center',
+    alignItems: "center",
     marginBottom: 25,
-    shadowColor: '#0066CC',
+    shadowColor: "#0066CC",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
     elevation: 5,
   },
   signInButtonDisabled: {
-    backgroundColor: '#999999',
+    backgroundColor: "#999999",
     shadowOpacity: 0,
     elevation: 0,
   },
   signInButtonText: {
     fontSize: 16,
-    fontWeight: '700',
-    color: '#FFFFFF',
+    fontWeight: "700",
+    color: "#FFFFFF",
     letterSpacing: 1,
   },
   dividerContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     marginBottom: 25,
   },
   dividerLine: {
     flex: 1,
     height: 1,
-    backgroundColor: '#DDD',
+    backgroundColor: "#DDD",
   },
   dividerText: {
     marginHorizontal: 15,
     fontSize: 14,
-    color: '#999',
-    fontWeight: '500',
+    color: "#999",
+    fontWeight: "500",
   },
   socialContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
+    flexDirection: "row",
+    justifyContent: "center",
     gap: 20,
     marginBottom: 30,
   },
@@ -729,27 +869,27 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 25,
     borderWidth: 2,
-    borderColor: '#DDD',
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    borderColor: "#DDD",
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
   },
   socialButtonDisabled: {
     opacity: 0.6,
   },
   signUpContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
     marginBottom: 30,
   },
   signUpText: {
     fontSize: 14,
-    color: '#666',
+    color: "#666",
   },
   signUpLink: {
     fontSize: 14,
-    color: '#00008B',
-    fontWeight: '700',
+    color: "#00008B",
+    fontWeight: "700",
   },
 });

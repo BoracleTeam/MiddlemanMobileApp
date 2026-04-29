@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useHealthkitAuthorization, AuthorizationStatus, getMostRecentQuantitySample, queryQuantitySamples, queryStatisticsForQuantity } from '@kingstinct/react-native-healthkit';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '../adapters/UniversalHealthKitAdapter';
@@ -49,7 +50,6 @@ async function fetchDailyCumulative(
     const total = stats.sumQuantity?.quantity;
     // mostRecentQuantityDateInterval is the date range of the most recent sample.
     const mostRecentDate = stats.mostRecentQuantityDateInterval ?? now;
-    // console.info(`[HealthKit] fetchDailyCumulative ${typeId}: sum=${total}, mostRecentDate=..., unit=${unit}`);
 
     if (total === undefined || !Number.isFinite(total)) {
       return null;
@@ -70,8 +70,23 @@ async function fetchDailyCumulative(
   }
 }
 
+// HealthKit availability flag
+let HealthKitHookAvailable = false;
+
+function initializeHealthKitHook() {
+  if (HealthKitHookAvailable) return;
+  
+  if (Platform.OS === 'ios') {
+    HealthKitHookAvailable = true;
+  }
+}
+
 export function useHealthKitEdgeStream() {
-  const [authorizationStatusMap, requestAuthorization] = useHealthkitAuthorization({ toRead: QUANTITY_TYPES as any[] });
+  initializeHealthKitHook();
+
+  const [authorizationStatusMap, requestAuthorization] = HealthKitHookAvailable 
+    ? useHealthkitAuthorization({ toRead: QUANTITY_TYPES as any[] })
+    : [{}, async () => {}];
   const [isAuthorized, setIsAuthorized] = useState<boolean>(false);
   const [status, setStatus] = useState<'idle' | 'fetching'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

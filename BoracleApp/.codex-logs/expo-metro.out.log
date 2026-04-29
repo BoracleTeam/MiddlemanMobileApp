@@ -1,0 +1,92 @@
+env: load .env
+env: export EXPO_PUBLIC_API_BASE_URL EXPO_PUBLIC_SYNC_ENDPOINT EXPO_PUBLIC_SYNC_INTERVAL_MS EXPO_PUBLIC_SYNC_DB_MAX_SIZE_MB EXPO_PUBLIC_SYNC_STORAGE_PRESSURE_POLICY EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET
+Starting project at E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp
+React Compiler enabled
+Metro is running in CI mode, reloads are disabled. Remove CI=true to enable watch mode.
+Starting Metro Bundler
+Waiting on http://localhost:8082
+Logs for your project will appear below.
+Web node_modules\expo-router\entry.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 10ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 23ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)
+Web Bundling failed 19ms node_modules\expo-router\_error.js (1 module)
+ ERROR  TypeError: Cannot read properties of undefined (reading 'transformFile')
+    at Bundler.transformFile (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\Bundler.js:55:30)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+    at Object.transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\lib\transformHelpers.js:137:12)
+    at transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:170:26)
+    at visit (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:80:29)
+    at async Promise.all (index 0)
+    at buildSubgraph (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:105:3)
+    at Graph._buildDelta (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:163:22)
+    at Graph.initialTraverseDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:146:19)
+    at DeltaCalculator._getChangedDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\DeltaCalculator.js:155:25)
+Web node_modules\expo-router\entry.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 3ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 5ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)
+Web node_modules\expo-router\_error.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 5ms node_modules\expo-router\_error.js (1 module)
+ ERROR  TypeError: Cannot read properties of undefined (reading 'transformFile')
+    at Bundler.transformFile (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\Bundler.js:55:30)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+    at Object.transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\lib\transformHelpers.js:137:12)
+    at transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:170:26)
+    at visit (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:80:29)
+    at async Promise.all (index 0)
+    at buildSubgraph (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:105:3)
+    at Graph._buildDelta (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:163:22)
+    at Graph.initialTraverseDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:146:19)
+    at DeltaCalculator._getChangedDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\DeltaCalculator.js:155:25)
+Web Bundling failed 3ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 8ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)
+Web node_modules\expo-router\entry.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 3ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 5ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)
+Web node_modules\expo-router\entry.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 3ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 7ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)
+Web node_modules\expo-router\_error.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundling failed 7ms node_modules\expo-router\_error.js (1 module)
+ ERROR  TypeError: Cannot read properties of undefined (reading 'transformFile')
+    at Bundler.transformFile (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\Bundler.js:55:30)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+    at Object.transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\lib\transformHelpers.js:137:12)
+    at transform (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:170:26)
+    at visit (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:80:29)
+    at async Promise.all (index 0)
+    at buildSubgraph (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\buildSubgraph.js:105:3)
+    at Graph._buildDelta (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:163:22)
+    at Graph.initialTraverseDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\Graph.js:146:19)
+    at DeltaCalculator._getChangedDependencies (E:\BKU\Bachelor\ĐACN-ĐATN\MiddlemanMobileApp\BoracleApp\node_modules\metro\src\DeltaBundler\DeltaCalculator.js:155:25)
+Web Bundling failed 71ms node_modules\expo-router\entry.js (1 module)
+λ Bundling failed 75ms node_modules\expo-router\node\render.js (1 module)
+
+Metro error: Cannot read properties of undefined (reading 'transformFile')
+
+Call Stack
+  processTicksAndRejections (node:internal\process\task_queues)

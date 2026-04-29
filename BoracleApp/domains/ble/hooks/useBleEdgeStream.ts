@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import type { Device } from 'react-native-ble-plx';
 
 import { type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
@@ -321,6 +322,8 @@ export function useBleEdgeStream() {
   }, [bleService, showErrorMessageDebounced, clearErrorMessageDebounced]);
 
   const stopScan = useCallback(() => {
+    if (!bleService) return;
+    
     bleService.stopScan();
     setScanMode(null);
     setStatus((s) => (s === 'scanning' ? 'idle' : s));
@@ -351,6 +354,7 @@ export function useBleEdgeStream() {
   }, []);
 
   const connectById = useCallback(
+<<<<<<< HEAD
     async (deviceId: string): Promise<boolean> => {
       if (abortedRef.current) return false;
       if (connectingDeviceIdsRef.current.has(deviceId)) return false;
@@ -660,6 +664,11 @@ export function useBleEdgeStream() {
   }, [adapter, bleService, resetAllDataBuffers]);
 
   useEffect(() => {
+    if (!store) {
+      setSqliteState('error');
+      return;
+    }
+    
     store
       .init()
       .then(() => setSqliteState('ready'))
@@ -678,6 +687,8 @@ export function useBleEdgeStream() {
   }, [blockDevice]);
 
   useEffect(() => {
+    if (!bleService) return;
+    
     const sub = bleService.onStateChange((state) => setBleRadioState(state), true);
     return () => sub.remove();
   }, [bleService]);

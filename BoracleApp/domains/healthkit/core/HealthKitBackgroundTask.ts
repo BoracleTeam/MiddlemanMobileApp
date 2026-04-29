@@ -1,4 +1,4 @@
-import { subscribeToChanges, getMostRecentQuantitySample } from '@kingstinct/react-native-healthkit';
+import { Platform } from 'react-native';
 import { UniversalHealthKitAdapter, type HealthKitQuantitySample, QUANTITY_TYPES } from '@/domains/healthkit/adapters/UniversalHealthKitAdapter';
 import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
@@ -29,6 +29,15 @@ const BACKGROUND_TASK_TYPES = QUANTITY_TYPES.filter(
 );
 
 export function initHealthKitBackgroundObservers() {
+  if (!HealthKitBackgroundAvailable) {
+    initializeHealthKitBackground();
+  }
+
+  if (!HealthKitBackgroundAvailable) {
+    console.warn('[HealthKitBackgroundTask] HealthKit not available on this platform');
+    return;
+  }
+
   console.log('[HealthKitBackgroundTask] Registering background observers for foreground and headless delivery...');
   
   BACKGROUND_TASK_TYPES.forEach((typeId) => {

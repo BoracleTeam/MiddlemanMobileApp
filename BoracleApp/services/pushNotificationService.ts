@@ -14,16 +14,6 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  getMessaging,
-  requestPermission,
-  getToken,
-  onTokenRefresh,
-  onMessage,
-  onNotificationOpenedApp,
-  getInitialNotification,
-  setBackgroundMessageHandler,
-} from '@react-native-firebase/messaging';
 import * as ExpoNotifications from 'expo-notifications';
 import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
@@ -227,6 +217,7 @@ async function showBackgroundNotification(
   });
 }
 
+<<<<<<< HEAD
 /**
  * Register or refresh the FCM token with backend
  */
@@ -390,8 +381,12 @@ export async function initPushNotifications(): Promise<void> {
       console.error('[FCM] ERROR getting token:', tokenError);
     }
 
+<<<<<<< HEAD
     // 6. Handle token refresh
     onTokenRefresh(messagingInstance, async (newToken) => {
+=======
+    onTokenRefresh(messagingInstance, async (newToken: string) => {
+>>>>>>> origin/feature/onboarding
       await AsyncStorage.setItem(FCM_TOKEN_KEY, newToken);
       console.log('[FCM] Token refreshed');
 
@@ -401,6 +396,7 @@ export async function initPushNotifications(): Promise<void> {
       }
     });
 
+<<<<<<< HEAD
     // 7. FOREGROUND handler - CRITICAL for custom banner
     foregroundUnsubscribe = onMessage(messagingInstance, async (remoteMessage) => {
       console.log('[FCM] Foreground message received:', remoteMessage.messageId);
