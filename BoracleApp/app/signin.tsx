@@ -74,6 +74,7 @@ export default function SignInScreen() {
 
   // Initialize Google Sign-In — reads androidClientId from google-services.json automatically
   GoogleSignin.configure({
+    iosClientId: iosGoogleClientId,
     webClientId: effectiveWebClientId,
     scopes: ['openid', 'profile', 'email'],
   });
@@ -343,19 +344,14 @@ export default function SignInScreen() {
     try {
       setIsGoogleSubmitting(true);
 
-      // Configure Google Sign-In before signing in
-      // iOS: pass both iosClientId AND webClientId so Google issues token with
-      //      aud=WEB_CLIENT_ID, then send platform=WEB so backend skips client-ID check.
-      //      This avoids needing GOOGLE_CLIENT_ID_IOS in the backend config.
-      // Android: pass webClientId so Google issues token with aud=ANDROID_CLIENT_ID,
-      //          send platform=ANDROID so backend verifies against Android client.
+      // Configure Google Sign-In for native mobile (Android/iOS)
       const configureOptions: Parameters<typeof GoogleSignin.configure>[0] = {
-        iosClientId: iosGoogleClientId,
+        iosClientId: Platform.OS === 'ios' ? iosGoogleClientId : undefined,
         webClientId: effectiveWebClientId,
         offlineAccess: false,
       };
       await GoogleSignin.configure(configureOptions);
-      console.log('[Google Auth] GoogleSignin.configure() called, platform:', Platform.OS, ', webClientId: present');
+      console.log('[Google Auth] GoogleSignin.configure() called, platform:', Platform.OS);
 
       // Sign out first to force account picker to show
       await GoogleSignin.signOut();
@@ -377,10 +373,9 @@ export default function SignInScreen() {
         return;
       }
 
-      // iOS: send WEB so backend skips client-ID check (webClientId in configure makes aud=WEB_CLIENT_ID → match)
-      // Android: send ANDROID so backend verifies Android client ID
+      // Send correct platform to backend for proper client ID verification
       const platform: GooglePlatform =
-        Platform.OS === 'ios' ? 'WEB' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
+        Platform.OS === 'ios' ? 'IOS' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
       const deviceId = await getDeviceId();
 
       const payload = {

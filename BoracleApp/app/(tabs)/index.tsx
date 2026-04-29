@@ -1,39 +1,34 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useFocusEffect } from '@react-navigation/native';
+import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import React, {
   Fragment,
   useCallback,
   useEffect,
   useMemo,
-  useRef,
-  useState,
+  useState
 } from 'react';
-import { useWindowDimensions } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
 import {
-  Modal,
-  Platform,
-  Pressable,
+  Modal, Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
-  View,
+  TextInput, useWindowDimensions, View
 } from 'react-native';
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { router } from 'expo-router';
-import { Image } from 'expo-image';
 
 import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
+import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
+import { useSyncHub } from '@/shared/context/SyncHubContext';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
   getSharedPayloadStore,
 } from '@/shared/storage/syncRuntime';
-import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
-import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
-import { useSyncHub } from '@/shared/context/SyncHubContext';
-import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
 
 /* ============================================================
    Types
@@ -1692,17 +1687,34 @@ export default function HomeScreen() {
             },
           ]}>
           <View style={styles.appBarLeft}>
-            <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
-              {greetingText}
-            </Text>
-            <SystemStatusDot
-              status={systemStatus}
-              t={t as (key: string) => string}
-            />
+            {avatarUri ? (
+              <Image
+                source={{ uri: avatarUri }}
+                style={styles.appBarAvatar}
+                contentFit="cover"
+              />
+            ) : (
+              <View
+                style={[
+                  styles.appBarAvatarFallback,
+                  { backgroundColor: ui.chipBg },
+                ]}>
+                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
+              </View>
+            )}
+            <View style={styles.appBarLeftText}>
+              <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
+                {greetingText}
+              </Text>
+              <SystemStatusDot
+                status={systemStatus}
+                t={t as (key: string) => string}
+              />
+            </View>
           </View>
           <View style={styles.appBarRight}>
             <Pressable
-              onPress={() => {}}
+              onPress={() => router.push('/notifications')}
               style={({ pressed }) => [
                 styles.notificationBellBtn,
                 { backgroundColor: ui.chipBg },
@@ -1719,21 +1731,6 @@ export default function HomeScreen() {
                 </View>
               )}
             </Pressable>
-            {avatarUri ? (
-              <Image
-                source={{ uri: avatarUri }}
-                style={styles.appBarAvatar}
-                contentFit="cover"
-              />
-            ) : (
-              <View
-                style={[
-                  styles.appBarAvatarFallback,
-                  { backgroundColor: ui.chipBg },
-                ]}>
-                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
-              </View>
-            )}
           </View>
         </View>
 
@@ -2421,10 +2418,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 4,
     paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
     marginBottom: 14,
   },
-  appBarLeft: { flex: 1, gap: 4 },
+  appBarLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  appBarLeftText: { flex: 1, gap: 4 },
   appBarRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   notificationBellBtn: {
     width: 38,

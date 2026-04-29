@@ -30,6 +30,8 @@ import {
 } from "@/shared/preferences/AppPreferencesContext";
 import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
 import { initSyncRuntime } from "@/shared/storage/syncRuntime";
+import { NotificationBannerOverlay } from "@/domains/notifications/components/NotificationBanner";
+import { getBleOfflineMonitor } from "@/domains/ble/core/BleOfflineMonitor";
 
 // Initialize background observers here so headless JS can trigger them
 const healthKitManager = new HealthKitManagerService();
@@ -118,7 +120,16 @@ function RootNavigator() {
   // user based on isLoggedIn and which route they're currently on.
   useEffect(() => {
     void initPushNotifications();
-    return () => cleanupPushNotifications();
+
+    // Initialize BLE offline monitor
+    const bleMonitor = getBleOfflineMonitor();
+    void bleMonitor.initialize();
+    bleMonitor.startMonitoring();
+
+    return () => {
+      cleanupPushNotifications();
+      bleMonitor.stopMonitoring();
+    };
   }, []);
 
   useEffect(() => {
@@ -235,7 +246,10 @@ function RootNavigator() {
           <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
           <Stack.Screen name="setup" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
+          <Stack.Screen name="notifications" options={{ headerShown: false }} />
         </Stack>
+        {/* Custom notification banner overlay - hiển thị notifications khi app đang foreground */}
+        <NotificationBannerOverlay />
         <StatusBar style="auto" />
       </ThemeProvider>
     </GestureHandlerRootView>

@@ -167,6 +167,7 @@ function SwipeableRow({ point, lang, onDelete }: any) {
 }
 
 export { SwipeableRow };
+export default SwipeableRow;
 
 const styles = StyleSheet.create({
   logRow: {

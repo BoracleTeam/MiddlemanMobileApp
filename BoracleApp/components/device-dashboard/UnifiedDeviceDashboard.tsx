@@ -392,6 +392,7 @@ export function UnifiedDeviceDashboard() {
         pairingDeviceId={manager.pairingDeviceId}
         onClose={manager.closeDiscovery}
         onPair={deviceId => void manager.pairDevice(deviceId)}
+        onScan={manager.startScan}
         connectedDeviceIds={manager.connectedBleDeviceIds}
         connectingDeviceIds={manager.connectingBleDeviceIds}
       />

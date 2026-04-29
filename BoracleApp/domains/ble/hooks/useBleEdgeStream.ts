@@ -248,7 +248,6 @@ export function useBleEdgeStream() {
 
   /** Reset all data buffers — call when disconnecting or tearing down. */
   const resetAllDataBuffers = useCallback((deviceId?: string) => {
-    console.log('[useBleEdgeStream] resetAllDataBuffers START', { deviceId });
     stopUiThrottle();
     uiQueueRef.current = [];
     dbBatchRef.current = [];
@@ -260,7 +259,6 @@ export function useBleEdgeStream() {
     if (deviceId) {
       void store.deleteByDeviceId(deviceId);
     }
-    console.log('[useBleEdgeStream] resetAllDataBuffers END', { deviceId });
   }, [stopUiThrottle, store]);
 
   const startDbBatchWorker = useCallback(() => {
@@ -367,7 +365,6 @@ export function useBleEdgeStream() {
       connectingDeviceIdsRef.current.add(deviceId);
 
       if (!scanMapRef.current.has(deviceId)) {
-        console.log(`[BLE] Device ${deviceId} not in scan list, starting scan...`);
         startScan();
         // Wait up to 10 seconds for device to appear in scan results
         const maxWaitMs = 10_000;
@@ -411,6 +408,12 @@ export function useBleEdgeStream() {
         };
         // FLOW 2: stop scan -> connect -> discover services/characteristics
         const d = await bleService.connectAndDiscover(deviceId, 20000);
+
+        // Log discovered services for debugging
+        const services = await d.services();
+        const serviceUUIDs = services.map(s => s.uuid).filter((u): u is string => !!u && u.length > 0);
+        console.log(`[BLE] Connected to ${deviceId} - Services found:`, serviceUUIDs);
+
         if (abortedRef.current) {
           connectingDeviceIdsRef.current.delete(deviceId);
           return false;
@@ -558,22 +561,14 @@ export function useBleEdgeStream() {
           ? [deviceId]
           : Array.from(connectedRef.current.keys());
 
-      console.log('[useBleEdgeStream] disconnect START', { deviceId, paused, targetCount: targets.length, targets });
       // Reset all data buffers for the disconnected device(s).
-      // This clears pending UI queue entries so stale payloads
-      // don't continue to appear in the live chat after disconnect.
       resetAllDataBuffers();
-      // Hard-delete all payload records from SQLite for each disconnected device
-      // so sparkline data from a device that is offline does not persist in the DB.
       for (const id of targets) {
-        console.log('[useBleEdgeStream] disconnect: deleting DB records for', { id });
         void store.deleteByDeviceId(id);
       }
 
       for (const id of targets) {
-        // Mark as paused BEFORE disconnect fires the onDeviceDisconnected callback
         if (paused) {
-          console.log('[useBleEdgeStream] disconnect: marking paused', { id });
           pausedDeviceIdsRef.current.add(id);
         }
 
@@ -584,21 +579,16 @@ export function useBleEdgeStream() {
         connectingDeviceIdsRef.current.delete(id);
 
         // Mark as DISCONNECTED in LiveMetricsContext so Hero immediately updates.
-        console.log('[useBleEdgeStream] Setting device status to DISCONNECTED:', id);
         liveDevicesRef.current[id] = {
           ...(liveDevicesRef.current[id] ?? { deviceId: id, metrics: {}, lastSeenAt: Date.now() }),
           deviceId: id,
           status: 'DISCONNECTED',
           source: 'ble',
         };
-        console.log('[useBleEdgeStream] Calling forceLiveMetricsSync');
-        // Force immediate UI sync so Hero card updates right away
         forceLiveMetricsSync();
-        console.log('[useBleEdgeStream] After forceLiveMetricsSync, ref status:', liveDevicesRef.current[id]?.status);
 
         try {
           await bleService.disconnect(id);
-          console.log('[useBleEdgeStream] disconnect: bleService.disconnect DONE', { id });
         } catch {
           // ignore disconnect errors
         }
@@ -607,11 +597,9 @@ export function useBleEdgeStream() {
       refreshConnectedSummary();
 
       if (connectedRef.current.size === 0 && connectingDeviceIdsRef.current.size === 0) {
-        console.log('[useBleEdgeStream] disconnect: no more connected devices, stopping workers');
         stopUiThrottle();
         stopDbBatchWorker();
       }
-      console.log('[useBleEdgeStream] disconnect END', { deviceId, paused });
     },
     [adapter, bleService, refreshConnectedSummary, stopDbBatchWorker, stopUiThrottle, store]
   );

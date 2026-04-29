@@ -3,6 +3,8 @@ import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Platform } from "react-native";
 
+import { UUID, decodeUtf8 } from "@/domains/ble/adapters/gatt/shared";
+import { GattDiscoveryServiceUUIDs } from "@/domains/ble/adapters/GattRegistry";
 import { useBackgroundMonitor } from "@/domains/ble/core/BackgroundMonitor";
 import {
   isBleForegroundServiceRunning,
@@ -10,10 +12,9 @@ import {
   stopBleForegroundService,
 } from "@/domains/ble/core/BleServiceBridge";
 import { useBleEdgeStream } from "@/domains/ble/hooks/useBleEdgeStream";
-import { UUID, decodeUtf8 } from "@/domains/ble/adapters/gatt/shared";
-import { devicePersistenceService, type RegisteredDevice } from "@/domains/device-dashboard/services/DevicePersistenceService";
+import { useNotifications } from "@/domains/notifications/hooks/useNotifications";
+import { devicePersistenceService, type HealthPlatform, type RegisteredDevice } from "@/domains/device-dashboard/services/DevicePersistenceService";
 import { deviceStateService } from "@/domains/device-dashboard/services/DeviceStateService";
-import { type HealthPlatform } from "@/domains/device-dashboard/services/DevicePersistenceService";
 import { useHealthConnectStream } from "@/domains/healthconnect/hooks/useHealthConnectStream";
 import { healthConnectService } from "@/domains/healthconnect/services/HealthConnectService";
 import {
@@ -27,8 +28,7 @@ import { HealthKitManagerService } from "@/domains/healthkit/core/HealthKitManag
 import type {
   DiscoveryDevice,
   PermissionGuide,
-  UnifiedDeviceSection,
-  UnifiedDeviceSource,
+  UnifiedDeviceSource
 } from "../models";
 import { createDeviceRepository } from "../repositories/DeviceRepository";
 import {
@@ -121,6 +121,11 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
   const autoReconnectInitiatedRef = useRef(false);
   // Ref for reconnect timeout
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Track previous connected device IDs for notification
+  const prevConnectedIdsRef = useRef<string[]>([]);
+
+  // Notifications hook for device connection events
+  const { addNotification } = useNotifications();
 
   const isScanning = ble.status === "scanning";
   const isBleConnected = ble.connectedDeviceIds.length > 0;
@@ -135,6 +140,50 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     startScan: ble.startScan,
     enabled: true,
   });
+
+  // Track device connection/disconnection and create notifications
+  useEffect(() => {
+    const currentIds = new Set(ble.connectedDeviceIds);
+    const prevIds = new Set(prevConnectedIdsRef.current);
+
+    // Check for newly connected devices
+    for (const id of currentIds) {
+      if (!prevIds.has(id)) {
+        const device = registeredDevices.find(d => d.id === id || d.lastKnownBleId === id);
+        const deviceName = device?.name || (language === 'vi' ? 'Thiết bị đeo tay' : 'Wearable device');
+        addNotification({
+          type: 'Device',
+          title: language === 'vi' ? 'Thiết bị BLE đã kết nối' : 'BLE Device Connected',
+          description: language === 'vi'
+            ? `Kết nối thành công với ${deviceName}.`
+            : `Successfully connected to ${deviceName}.`,
+          deviceId: id,
+        });
+      }
+    }
+
+    // Check for disconnected devices (only for known registered devices, not manual disconnect)
+    for (const id of prevIds) {
+      if (!currentIds.has(id) && !pairingDeviceId) {
+        // Skip if this device was being paired (handled elsewhere)
+        const device = registeredDevices.find(d => d.id === id || d.lastKnownBleId === id);
+        if (device) {
+          const deviceName = device.name || (language === 'vi' ? 'Thiết bị đeo tay' : 'Wearable device');
+          addNotification({
+            type: 'Device',
+            title: language === 'vi' ? 'Thiết bị BLE mất kết nối' : 'BLE Device Disconnected',
+            description: language === 'vi'
+              ? `Đã mất kết nối với ${deviceName}. Vui lòng kiểm tra pin và khoảng cách.`
+              : `Lost connection with ${deviceName}. Please check battery and distance.`,
+            deviceId: id,
+          });
+        }
+      }
+    }
+
+    // Update previous connected IDs ref
+    prevConnectedIdsRef.current = [...ble.connectedDeviceIds];
+  }, [ble.connectedDeviceIds, registeredDevices, pairingDeviceId, addNotification, language]);
 
   useEffect(() => {
     const timer = setTimeout(() => setBootSkeletonVisible(false), 900);
@@ -430,18 +479,21 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         });
 
         const grantedKinds = await healthConnectService.getGrantedMetricTypes();
-        // Reload from DB so we get the real enabled value (preserved from before)
+        // Reload from DB so we get the real enabled value (preserve user's toggle setting)
         const updatedPlatforms = await devicePersistenceService.getHealthPlatforms();
         const updated = updatedPlatforms.find(p => p.id === 'healthconnect:android');
         if (updated) {
           setHealthPlatforms(prev => {
             const idx = prev.findIndex(d => d.id === 'healthconnect:android');
-            const base = idx === -1 ? updated : { ...prev[idx], ...updated };
-            return idx === -1
-              ? [...prev, { ...base, grantedMetricKinds: grantedKinds }]
-              : prev.map(d => d.id === 'healthconnect:android'
+            // If platform already exists in state, preserve the existing enabled value
+            // Only update grantedMetricKinds. If not exists, use DB values.
+            if (idx !== -1) {
+              return prev.map(d => d.id === 'healthconnect:android'
                   ? { ...d, grantedMetricKinds: grantedKinds }
                   : d);
+            }
+            // New platform: use DB values
+            return [...prev, { ...updated, grantedMetricKinds: grantedKinds }];
           });
         }
       })();
@@ -625,6 +677,11 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         // Fetch granted metric kinds and update local state
         const grantedKinds = await healthConnectService.getGrantedMetricTypes();
 
+        // Get the current enabled value from DB (preserve user's toggle setting)
+        const platformsFromDb = await devicePersistenceService.getHealthPlatforms();
+        const hcFromDb = platformsFromDb.find(p => p.id === 'healthconnect:android');
+        const currentEnabled = hcFromDb?.enabled ?? true;
+
         setHealthPlatforms(prev => {
           const idx = prev.findIndex(d => d.id === 'healthconnect:android');
           if (idx === -1) {
@@ -632,14 +689,14 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
               id: 'healthconnect:android',
               name: 'Health Connect (Android)',
               sourceType: 'healthconnect' as const,
-              enabled: true,
+              enabled: currentEnabled,
               lastSyncAt: null,
               registeredAt: Date.now(),
               grantedMetricKinds: grantedKinds,
             }];
           }
           const updated = [...prev];
-          updated[idx] = { ...updated[idx], grantedMetricKinds: grantedKinds, enabled: true };
+          updated[idx] = { ...updated[idx], grantedMetricKinds: grantedKinds };
           return updated;
         });
       }
@@ -739,14 +796,56 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     setIsRefreshing(true);
     console.log('[useDeviceManager] handleRefreshAll START');
     try {
-      if (isBleConnected) {
-        console.log('[useDeviceManager] disconnecting BLE before refresh...');
-        await ble.disconnect();
-        console.log('[useDeviceManager] BLE disconnected');
-      }
+      // Smart refresh: keep existing connections, only find what's missing
+
+      // 1. Start BLE scan to find new devices AND re-discover out-of-range devices
       ble.clearPayloadLog();
       ble.clearSyncLog();
       ble.startScan();
+
+      // 2. Reconnect to registered BLE devices that are currently disconnected
+      const disconnectedDevices = registeredDevices.filter(d => {
+        if (d.sourceType !== 'ble') return false;
+        if (d.enabled === false) return false; // Skip disabled devices
+        const bleId = d.lastKnownBleId ?? d.id;
+        return !ble.connectedDeviceIds.includes(bleId);
+      });
+
+      // Connection Storm Protection: limit concurrent connections
+      const MAX_CONCURRENT_RECONNECTS = 2;
+      const RECONNECT_TIMEOUT_MS = 8000; // 8 seconds timeout per device
+
+      // Helper: connect with timeout
+      const connectWithTimeout = (bleId: string): Promise<boolean> => {
+        return new Promise((resolve) => {
+          const timeout = setTimeout(() => {
+            console.log(`[BLE] Reconnect timeout: ${bleId}`);
+            resolve(false);
+          }, RECONNECT_TIMEOUT_MS);
+
+          ble.connectById(bleId)
+            .then((success) => {
+              clearTimeout(timeout);
+              resolve(success);
+            })
+            .catch((err) => {
+              clearTimeout(timeout);
+              console.log(`[BLE] Reconnect failed: ${bleId}`, err);
+              resolve(false);
+            });
+        });
+      };
+
+      // Process devices in batches to avoid connection storm
+      for (let i = 0; i < disconnectedDevices.length; i += MAX_CONCURRENT_RECONNECTS) {
+        const batch = disconnectedDevices.slice(i, i + MAX_CONCURRENT_RECONNECTS);
+        const promises = batch.map(device => {
+          const bleId = device.lastKnownBleId ?? device.id;
+          return connectWithTimeout(bleId);
+        });
+        // Wait for batch to complete before starting next batch
+        await Promise.all(promises);
+      }
 
       if (Platform.OS === "ios" && healthKit.isAuthorized) {
         await triggerHealthKitSync(7);
@@ -762,7 +861,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     ble,
     connectHealthConnect,
     healthKit.isAuthorized,
-    isBleConnected,
+    registeredDevices,
     triggerHealthKitSync,
   ]);
 
@@ -778,8 +877,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
 
       console.log('[useDeviceManager] disconnectBle START', { serialId, bleId });
       await runExclusive("ble-disconnect", async () => {
-        console.log('[useDeviceManager] disconnectBle runExclusive', { bleId });
-
         // Update DeviceStateService FIRST - this is the source of truth for BackgroundMonitor
         await deviceStateService.setEnabled(bleId, false);
 
@@ -792,7 +889,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         );
 
         await ble.disconnect(bleId, true); // paused=true to prevent auto-reconnect
-        console.log('[useDeviceManager] disconnectBle ble.disconnect DONE', { bleId });
 
         // Stop Foreground Service when no devices remain connected
         const remaining = ble.connectedDeviceIds.filter(
@@ -810,15 +906,12 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
 
   const setDeviceEnabled = useCallback(
     async (deviceId: string, enabled: boolean) => {
-      console.log('[useDeviceManager] setDeviceEnabled START', { deviceId, enabled });
-
       // Check if this is a Health platform
       const targetHealthPlatform = healthPlatforms.find(d => d.id === deviceId);
       const isHealthPlatform = !!targetHealthPlatform;
 
       if (isHealthPlatform) {
         // Health platforms: only toggle sync on/off (no disconnect/reconnect)
-        console.log('[useDeviceManager] setDeviceEnabled: Health platform — toggling sync', { deviceId, enabled });
         await devicePersistenceService.setHealthPlatformEnabled(deviceId, enabled);
         setHealthPlatforms(prev =>
           prev.map(d => d.id === deviceId ? { ...d, enabled } : d)
@@ -835,7 +928,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       // BLE devices: look up BLE address
       const device = registeredDevices.find(d => d.id === deviceId);
       const bleId = device?.lastKnownBleId ?? deviceId;
-      console.log('[useDeviceManager] setDeviceEnabled: BLE device', { deviceId, bleId, enabled });
 
       // Update DeviceStateService FIRST - this is the source of truth for BackgroundMonitor
       // (keyed by Serial for stability)
@@ -848,7 +940,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       );
 
       if (enabled) {
-        console.log('[useDeviceManager] setDeviceEnabled: ENABLING BLE device', { deviceId, bleId });
         ble.unpauseDevice(bleId);
         setNotFoundDeviceIds(prev => {
           const next = new Set(prev);
@@ -857,7 +948,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         });
         void ble.connectById(bleId);
       } else {
-        console.log('[useDeviceManager] setDeviceEnabled: DISABLING BLE device', { deviceId, bleId });
         ble.pauseDevice(bleId);
         if (ble.connectedDeviceIds.includes(bleId)) {
           await ble.disconnect(bleId, true);
@@ -865,7 +955,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
         await stopBleForegroundService();
         // BackgroundMonitor will be notified via DeviceStateService.onStateChanged
       }
-      console.log('[useDeviceManager] setDeviceEnabled END (BLE)', { deviceId, bleId, enabled });
     },
     [ble, registeredDevices, setNotFoundDeviceIds, deviceStateService, devicePersistenceService],
   );
@@ -1152,7 +1241,14 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       ble.scanList
         .filter(device => {
           const name = device.name || device.localName;
-          return !isJunkDevice(name);
+          // Filter by name (remove junk/irrelevant names)
+          if (isJunkDevice(name)) return false;
+          // Filter by GATT service UUIDs - only show devices with health-related services
+          const hasHealthService = device.serviceUUIDs.some(svc =>
+            GattDiscoveryServiceUUIDs.includes(svc)
+          );
+          if (!hasHealthService) return false;
+          return true;
         })
         .map((device) => ({
           id: device.id,
@@ -1181,19 +1277,6 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
       healthConnect.isAuthorized,
       healthKit.isAuthorized,
     );
-    console.log('[useDeviceManager] myDevicesSources:', sources.map(d => ({
-      id: d.id,
-      deviceType: d.deviceType,
-      connectionState: d.connectionState,
-      status: d.status,
-      enabled: (d as any).enabled,
-      sourceType: d.kind,
-    })));
-    console.log('[useDeviceManager] healthPlatforms state:', healthPlatforms.map(p => ({
-      id: p.id,
-      enabled: p.enabled,
-      sourceType: p.sourceType,
-    })));
     return sources;
   }, [registeredDevices, ble.connectedDeviceIds, ble.connectingDeviceIds, ble.scanList, language, repository, healthConnect.isAuthorized, healthKit.isAuthorized, healthPlatforms]);
 
@@ -1367,6 +1450,7 @@ export function useDeviceManager({ language }: UseDeviceManagerArgs) {
     backgroundMonitor,
     openDiscovery: handleOpenDiscovery,
     closeDiscovery: handleCloseDiscovery,
+    startScan: ble.startScan,
     connectHealthKit,
     connectHealthConnect,
     disconnectBle,
