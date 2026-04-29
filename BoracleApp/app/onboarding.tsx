@@ -221,6 +221,211 @@ function FloatingMetric({
   );
 }
 
+function ContextMotion({
+  index,
+  slide,
+  responsiveStyles,
+}: {
+  index: number;
+  slide: Slide;
+  responsiveStyles: ReturnType<typeof getResponsiveStyles>;
+}) {
+  const progress = useSharedValue(0);
+  const secondary = useSharedValue(0);
+
+  React.useEffect(() => {
+    if (index === 0) {
+      progress.value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 580 }),
+          withTiming(0, { duration: 760 }),
+          withTiming(1, { duration: 360 }),
+          withTiming(0, { duration: 980 }),
+        ),
+        -1,
+        false,
+      );
+      secondary.value = withRepeat(withTiming(1, { duration: 2200 }), -1, false);
+      return;
+    }
+
+    if (index === 1) {
+      progress.value = withRepeat(withTiming(1, { duration: 3600 }), -1, false);
+      secondary.value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 1400 }),
+          withTiming(0, { duration: 1400 }),
+        ),
+        -1,
+        true,
+      );
+      return;
+    }
+
+    progress.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 1700 }),
+        withTiming(0, { duration: 900 }),
+      ),
+      -1,
+      false,
+    );
+    secondary.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 1200 }),
+        withTiming(0, { duration: 1200 }),
+      ),
+      -1,
+      true,
+    );
+  }, [index, progress, secondary]);
+
+  const heartbeatRingStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(secondary.value, [0, 1], [0.34, 0], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(secondary.value, [0, 1], [0.78, 1.42], Extrapolation.CLAMP) }],
+  }));
+
+  const heartbeatIconStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0, 0.45, 1], [0.72, 1, 0.72], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(progress.value, [0, 0.45, 1], [0.92, 1.2, 0.92], Extrapolation.CLAMP) }],
+  }));
+
+  const orbitStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        rotate: `${interpolate(progress.value, [0, 1], [0, 360])}deg`,
+      },
+    ],
+  }));
+
+  const syncRailStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        translateX: interpolate(
+          secondary.value,
+          [0, 1],
+          [-responsiveStyles.orbSize * 0.62, responsiveStyles.orbSize * 0.62],
+          Extrapolation.CLAMP,
+        ),
+      },
+    ],
+  }));
+
+  const scanLineStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0, 0.18, 0.82, 1], [0, 0.85, 0.85, 0], Extrapolation.CLAMP),
+    transform: [
+      {
+        translateX: interpolate(
+          progress.value,
+          [0, 1],
+          [-responsiveStyles.orbSize * 0.9, responsiveStyles.orbSize * 0.9],
+          Extrapolation.CLAMP,
+        ),
+      },
+    ],
+  }));
+
+  const verifiedStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(secondary.value, [0, 1], [0.58, 1], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(secondary.value, [0, 1], [0.92, 1.08], Extrapolation.CLAMP) }],
+  }));
+
+  if (index === 0) {
+    return (
+      <>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.heartbeatRing,
+            {
+              borderColor: slide.accentColor,
+              height: responsiveStyles.pulseRingSize * 0.72,
+              width: responsiveStyles.pulseRingSize * 0.72,
+              borderRadius: responsiveStyles.pulseRingRadius * 0.72,
+              left: "50%",
+              marginLeft: -(responsiveStyles.pulseRingSize * 0.72) / 2,
+              marginTop: -(responsiveStyles.pulseRingSize * 0.72) / 2,
+              top: "50%",
+            },
+            heartbeatRingStyle,
+          ]}
+        />
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.heartbeatChip,
+            {
+              backgroundColor: slide.accentColor,
+              shadowColor: slide.accentColor,
+            },
+            heartbeatIconStyle,
+          ]}
+        >
+          <MaterialIcons name="favorite" size={18} color="#FFFFFF" />
+        </Animated.View>
+      </>
+    );
+  }
+
+  if (index === 1) {
+    return (
+      <>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.syncOrbit,
+            {
+              height: responsiveStyles.pulseRingSize * 0.78,
+              width: responsiveStyles.pulseRingSize * 0.78,
+              borderRadius: responsiveStyles.pulseRingRadius * 0.78,
+              borderColor: slide.accentColor + "45",
+              left: "50%",
+              marginLeft: -(responsiveStyles.pulseRingSize * 0.78) / 2,
+              marginTop: -(responsiveStyles.pulseRingSize * 0.78) / 2,
+              top: "50%",
+            },
+            orbitStyle,
+          ]}
+        >
+          <View style={[styles.syncNode, styles.syncNodeTop, { backgroundColor: slide.accentColor }]} />
+          <View style={[styles.syncNode, styles.syncNodeBottom, { backgroundColor: slide.accentColorDark }]} />
+        </Animated.View>
+        <View pointerEvents="none" style={styles.syncRail}>
+          <Animated.View style={[styles.syncRailPulse, { backgroundColor: slide.accentColor }, syncRailStyle]} />
+        </View>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.privacyScanLine,
+          {
+            backgroundColor: slide.accentColor,
+            height: responsiveStyles.orbSize * 1.15,
+          },
+          scanLineStyle,
+        ]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.verifiedChip,
+          {
+            borderColor: slide.accentColor,
+          },
+          verifiedStyle,
+        ]}
+      >
+        <MaterialIcons name="verified-user" size={18} color={slide.accentColor} />
+      </Animated.View>
+    </>
+  );
+}
+
 // Enhanced hero visual with gradient background
 function HeroVisual({
   slide,
@@ -236,17 +441,25 @@ function HeroVisual({
   const float = useSharedValue(0);
 
   React.useEffect(() => {
-    pulse.value = withRepeat(withTiming(1, { duration: 3000 }), -1, false);
-    rotate.value = withRepeat(withTiming(1, { duration: 12000 }), -1, false);
+    pulse.value = withRepeat(
+      withTiming(1, { duration: index === 0 ? 1400 : index === 1 ? 2600 : 2200 }),
+      -1,
+      false,
+    );
+    rotate.value = withRepeat(
+      withTiming(1, { duration: index === 1 ? 5200 : 14000 }),
+      -1,
+      false,
+    );
     float.value = withRepeat(
       withSequence(
-        withTiming(1, { duration: 3000 }),
-        withTiming(0, { duration: 3000 }),
+        withTiming(1, { duration: index === 1 ? 2200 : 3200 }),
+        withTiming(0, { duration: index === 1 ? 2200 : 3200 }),
       ),
       -1,
       true,
     );
-  }, [pulse, rotate, float]);
+  }, [float, index, pulse, rotate]);
 
   const ringStyle = useAnimatedStyle(() => ({
     opacity: interpolate(pulse.value, [0, 1], [0.8, 0.2]),
@@ -254,7 +467,15 @@ function HeroVisual({
   }));
 
   const centerStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: interpolate(pulse.value, [0, 0.5, 1], [1, 1.12, 1]) }],
+    transform: [
+      {
+        scale: interpolate(
+          pulse.value,
+          [0, 0.5, 1],
+          index === 0 ? [1, 1.12, 1] : index === 1 ? [1, 1.04, 1] : [1, 1.02, 1],
+        ),
+      },
+    ],
   }));
 
   const bgStyle = useAnimatedStyle(() => ({
@@ -266,11 +487,7 @@ function HeroVisual({
   }));
 
   const floatingStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateY: interpolate(float.value, [0, 1], [0, -16]),
-      },
-    ],
+    transform: [{ translateY: 0 }],
   }));
 
   return (
@@ -335,10 +552,16 @@ function HeroVisual({
             height: responsiveStyles.pulseRingSize,
             borderRadius: responsiveStyles.pulseRingRadius,
             borderColor: slide.accentColor + "40",
+            left: "50%",
+            marginLeft: -responsiveStyles.pulseRingSize / 2,
+            marginTop: -responsiveStyles.pulseRingSize / 2,
+            top: "50%",
           },
           ringStyle,
         ]}
       />
+
+      <ContextMotion index={index} slide={slide} responsiveStyles={responsiveStyles} />
 
       {/* Floating icon/logo container */}
       <Animated.View style={[floatingStyle]}>
@@ -422,8 +645,8 @@ function HeroVisual({
             color={slide.accentColor}
             responsiveStyles={responsiveStyles}
             style={{
-              bottom: responsiveStyles.metricBottomLeft,
-              left: responsiveStyles.metricHorizontal,
+              bottom: Math.max(18, responsiveStyles.metricBottomLeft - 12),
+              left: Math.max(8, responsiveStyles.metricHorizontal - 12),
             }}
           />
         </>
@@ -448,8 +671,8 @@ function HeroVisual({
             color={slide.accentColor}
             responsiveStyles={responsiveStyles}
             style={{
-              bottom: responsiveStyles.metricBottomLeft,
-              left: responsiveStyles.metricHorizontal,
+              bottom: Math.max(14, responsiveStyles.metricBottomLeft - 12),
+              left: Math.max(10, responsiveStyles.metricHorizontal - 8),
             }}
           />
         </>
@@ -900,6 +1123,88 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     zIndex: 2,
   },
+  heartbeatRing: {
+    borderWidth: 2,
+    position: "absolute",
+    zIndex: 2,
+  },
+  heartbeatChip: {
+    alignItems: "center",
+    borderRadius: 18,
+    bottom: 28,
+    elevation: 7,
+    height: 36,
+    justifyContent: "center",
+    position: "absolute",
+    right: 78,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    width: 36,
+    zIndex: 3,
+  },
+  syncOrbit: {
+    borderStyle: "dashed",
+    borderWidth: 2,
+    position: "absolute",
+    zIndex: 2,
+  },
+  syncNode: {
+    borderColor: "#FFFFFF",
+    borderRadius: 8,
+    borderWidth: 2,
+    height: 16,
+    position: "absolute",
+    width: 16,
+  },
+  syncNodeTop: {
+    alignSelf: "center",
+    top: -8,
+  },
+  syncNodeBottom: {
+    alignSelf: "center",
+    bottom: -8,
+  },
+  syncRail: {
+    backgroundColor: "rgba(255, 255, 255, 0.66)",
+    borderRadius: 999,
+    bottom: 58,
+    height: 8,
+    overflow: "hidden",
+    position: "absolute",
+    width: 118,
+    zIndex: 4,
+  },
+  syncRailPulse: {
+    borderRadius: 999,
+    height: 8,
+    width: 42,
+  },
+  privacyScanLine: {
+    borderRadius: 999,
+    opacity: 0.72,
+    position: "absolute",
+    width: 5,
+    zIndex: 6,
+  },
+  verifiedChip: {
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    borderWidth: 2,
+    bottom: 70,
+    elevation: 7,
+    height: 36,
+    justifyContent: "center",
+    position: "absolute",
+    right: 50,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    width: 36,
+    zIndex: 7,
+  },
   centerOrb: {
     alignItems: "center",
     justifyContent: "center",
@@ -926,6 +1231,7 @@ const styles = StyleSheet.create({
   },
   floatingMetric: {
     position: "absolute",
+    zIndex: 8,
   },
   metricBadge: {
     borderRadius: 16,
