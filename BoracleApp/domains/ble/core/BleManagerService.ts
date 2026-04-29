@@ -144,7 +144,7 @@ export class BleManagerService {
       const runScan = (filters: string[] | null, mode: 'filtered' | 'broad') => {
         if (this.isDestroyed()) return;
         onScanModeChange?.(mode);
-        this.manager.startDeviceScan(filters, null, (error, device) => {
+        this.manager.startDeviceScan(filters, null, (error: any, device: Device | null) => {
           if (this.isDestroyed()) return;
           if (error) {
             this.stopScan();
@@ -231,7 +231,7 @@ export class BleManagerService {
   ): Promise<string | null> {
     try {
       const chars = await device.characteristicsForService(serviceUUID);
-      const char = chars.find((c) => c.uuid.toLowerCase() === characteristicUUID.toLowerCase());
+      const char = chars.find((c: any) => c.uuid.toLowerCase() === characteristicUUID.toLowerCase());
       if (!char) return null;
       const result = await char.read();
       return result.value ?? null;
@@ -298,7 +298,7 @@ export class BleManagerService {
         return;
       }
 
-      m.startDeviceScan(serviceUUIDFilters.length ? serviceUUIDFilters : null, null, async (error, device) => {
+      m.startDeviceScan(serviceUUIDFilters.length ? serviceUUIDFilters : null, null, async (error: any, device: Device | null) => {
         if (done || this.isDestroyed()) return;
         if (error) {
           done = true;

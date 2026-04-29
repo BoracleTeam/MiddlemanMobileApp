@@ -79,6 +79,7 @@ export interface UseNotificationsReturn {
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
   clearError: () => void;
+  addNotification: (notification: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'>) => void;
 }
 
 export function useNotifications(options: UseNotificationsOptions = {}): UseNotificationsReturn {
@@ -280,6 +281,18 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     setError(null);
   }, []);
 
+  // Add a new notification (for device connection events)
+  const addNotification = useCallback((notification: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'>) => {
+    const newNotification: NotificationItem = {
+      ...notification,
+      id: Date.now(), // Temporary ID
+      timestamp: new Date().toISOString(),
+      isRead: false,
+    };
+    setNotifications((prev) => [newNotification, ...prev]);
+    setUnreadCount((prev) => prev + 1);
+  }, []);
+
   return {
     notifications,
     allNotifications: notifications,
@@ -301,5 +314,6 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     refresh,
     loadMore,
     clearError,
+    addNotification,
   };
 }

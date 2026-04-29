@@ -73,7 +73,7 @@ const SLIDES: Slide[] = [
     eyebrow: "🔒 Privacy First",
     title: "Your Data, Your Control",
     body: "Every setting is in your hands. Manage permissions, control sync preferences, and keep your health information secure and completely private.",
-    icon: "shield-lock",
+    icon: "fingerprint",
     accentColor: "#10B981",
     accentColorDark: "#047857",
     gradientStart: "#ECFDF5",

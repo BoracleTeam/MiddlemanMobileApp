@@ -100,9 +100,8 @@ export class BleOfflineMonitor {
         name: BLE_ALERT_CHANNEL_NAME,
         importance: ExpoNotifications.AndroidImportance.HIGH,
         vibrationPattern: [0, 500, 200, 500],
-        sound: 'default',
-        enableVibration: true,
-        lockscreenVisibility: ExpoNotifications.AndroidVisibility.PUBLIC,
+        enableVibrate: true,
+        lockscreenVisibility: ExpoNotifications.AndroidNotificationVisibility.PUBLIC,
         bypassDnd: true, // Bypass Do Not Disturb for critical alerts
       });
       console.log('[BleOfflineMonitor] Android notification channel created');

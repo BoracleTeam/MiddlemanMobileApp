@@ -12,6 +12,7 @@
 
 import { router } from 'expo-router';
 import { Platform } from 'react-native';
+import type { RelativePathString } from 'expo-router';
 import {
   FCMNotificationData,
   NotificationAction,
@@ -87,11 +88,11 @@ export function navigateFromNotification(action: NotificationAction): void {
   if (route.includes('[') && params) {
     // For dynamic routes, use push with params
     router.push({
-      pathname: route,
+      pathname: route as RelativePathString,
       params: params as Record<string, string>,
     });
   } else {
-    router.push(route);
+    router.push(route as RelativePathString);
   }
   
   console.log('[NotificationHandler] router.push completed');

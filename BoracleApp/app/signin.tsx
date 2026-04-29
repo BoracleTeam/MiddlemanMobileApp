@@ -16,8 +16,8 @@ import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import * as Application from "expo-application";
 import * as WebBrowser from "expo-web-browser";
-import * as Google from "expo-auth-session/providers/google";
-import { signIn, signInWithGoogle } from "../services/authService";
+// import * as Google from "expo-auth-session/providers/google";
+import { signIn, signInWithGoogle, GooglePlatform } from "../services/authService";
 import {
   clearRememberedEmail,
   getRememberedEmail,
@@ -32,13 +32,6 @@ import {
   saveBiometricLoginCredentials,
 } from "../services/securityService";
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
-import {
-  authenticateWithBiometric,
-  getBiometricHardwareSupport,
-  getBiometricLoginCredentials,
-  isBiometricLoginEnabled,
-  saveBiometricLoginCredentials,
-} from "../services/securityService";
 import { useAuth } from "../contexts/AuthContext";
 import {
   deriveNameFromEmail,
@@ -174,9 +167,6 @@ export default function SignInScreen() {
     hydrateBiometricQuickLoginState().catch(() => {
       setBiometricEnabledForLogin(false);
     });
-  }, []);
-
-<<<<<<< HEAD
   }, []);
 
   const validateEmail = (value: string) => {
@@ -385,7 +375,6 @@ export default function SignInScreen() {
 
     try {
       setIsGoogleSubmitting(true);
-<<<<<<< HEAD
 
       // Configure Google Sign-In for native mobile (Android/iOS)
       const configureOptions: Parameters<typeof GoogleSignin.configure>[0] = {

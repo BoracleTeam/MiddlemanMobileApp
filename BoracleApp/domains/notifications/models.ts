@@ -47,6 +47,9 @@ export interface FCMNotificationData {
   notificationId?: string;
   deviceId?: string;
   priority?: 'high' | 'normal';
+  // Notification content (may come from notification payload)
+  title?: string;
+  body?: string;
 }
 
 // Parsed navigation action from FCM notification

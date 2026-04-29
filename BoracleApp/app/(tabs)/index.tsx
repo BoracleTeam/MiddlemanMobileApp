@@ -2345,7 +2345,7 @@ export default function HomeScreen() {
                 { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
                 pressed && styles.cardPressed,
               ]}
-              onPress={() => router.push('/(tabs)/vital')}>
+              onPress={() => router.push('/(tabs)/vitals')}>
               <MaterialIcons name="insights" size={17} color={ui.accent} />
               <Text style={[styles.quickActionText, { color: ui.accent }]}>
                 {t('home.quick.detailReport')}

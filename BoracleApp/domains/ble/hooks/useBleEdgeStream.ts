@@ -295,7 +295,7 @@ export function useBleEdgeStream() {
           localName: d.localName,
           rssi: d.rssi,
           serviceUUIDs: Array.isArray(d.serviceUUIDs)
-            ? d.serviceUUIDs.filter((it): it is string => typeof it === 'string' && it.length > 0)
+            ? d.serviceUUIDs.filter((it: any): it is string => typeof it === 'string' && it.length > 0)
             : [],
           lastSeenMs: Date.now(),
         });
@@ -354,7 +354,6 @@ export function useBleEdgeStream() {
   }, []);
 
   const connectById = useCallback(
-<<<<<<< HEAD
     async (deviceId: string): Promise<boolean> => {
       if (abortedRef.current) return false;
       if (connectingDeviceIdsRef.current.has(deviceId)) return false;
@@ -415,7 +414,7 @@ export function useBleEdgeStream() {
 
         // Log discovered services for debugging
         const services = await d.services();
-        const serviceUUIDs = services.map(s => s.uuid).filter((u): u is string => !!u && u.length > 0);
+        const serviceUUIDs = services.map((s: any) => s.uuid).filter((u: any): u is string => !!u && u.length > 0);
         console.log(`[BLE] Connected to ${deviceId} - Services found:`, serviceUUIDs);
 
         if (abortedRef.current) {

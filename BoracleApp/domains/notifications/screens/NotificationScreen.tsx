@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
+import type { RelativePathString } from 'expo-router';
 
 import { NotificationItemComponent, FilterTabs } from '../components';
 import { useNotifications } from '../hooks/useNotifications';
@@ -114,9 +115,9 @@ export function NotificationScreen() {
       const route = routeMap[screen];
       if (route) {
         if (route.includes('[') && parsedParams) {
-          router.push({ pathname: route, params: parsedParams });
+          router.push({ pathname: route as RelativePathString, params: parsedParams });
         } else {
-          router.push(route);
+          router.push(route as RelativePathString);
         }
       }
     },
