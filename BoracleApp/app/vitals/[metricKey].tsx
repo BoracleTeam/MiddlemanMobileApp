@@ -13,9 +13,11 @@ import React, {
   useState,
 } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Dimensions,
   KeyboardAvoidingView,
+  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
@@ -29,7 +31,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, G, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 import type { BoraclePayload, BoracleMetricType } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -39,10 +41,15 @@ import { SwipeableRow } from './SwipeableRow';
 import {
   fetchChartSeries,
   fetchBatchChartSeries,
+  fetchChartSeriesPerSource,
+  fromBackendMetricKey,
   granularityForRange,
   resolveChartSourceColor,
   type ChartDataPoint,
   type ChartSeriesResponse,
+  type PerSourceBucketPoint,
+  type PerSourceDataPoint,
+  type ChartSeriesPerSourceResponse,
 } from '@/services/chartService';
 import {
   SOURCE_CONFIG,
@@ -50,6 +57,8 @@ import {
 } from '@/shared/constants/sourceColors';
 import {
   processRawSeriesForChart,
+  fillChartGaps,
+  bucketForRange,
   mergeChartSeries,
   downsampleLTTB,
   type RawSeriesPoint,
@@ -76,6 +85,12 @@ type SeriesPoint = {
   secondary?: string;
   note?: string;
   dbId?: number;
+  // Range bar data (for bucket aggregations: 1w / 1m / 3m / 6m / 1y)
+  min?: number;
+  max?: number;
+  count?: number;
+  topSource?: string;
+  isRangeBar?: boolean;
 };
 
 // ─── Source Color Palette ──────────────────────────────────────────────────────
@@ -137,6 +152,109 @@ const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '3m', '6m', '1y'];
 const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '3m': '3 tháng', '6m': '6 tháng', '1y': '1 năm' };
 const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'Week', '1m': 'Month', '3m': '3 mo', '6m': '6 mo', '1y': '1 year' };
 
+// ─── Chart Type Helpers ───────────────────────────────────────────────────────
+
+/** Cumulative / activity metrics → always bar chart */
+const CUMULATIVE_METRICS = new Set([
+  'STEP_COUNT', 'ACTIVE_ENERGY_BURNED', 'DISTANCE_WALKING_RUNNING',
+  'DISTANCE_CYCLING', 'FLIGHTS_CLIMBED', 'EXERCISE_TIME',
+  'BASAL_ENERGY_BURNED', 'CYCLING_POWER',
+] as const);
+
+/** Body composition metrics → disable Today, prefer area + latest */
+const BODY_METRICS = new Set([
+  'WEIGHT', 'HEIGHT', 'BODY_MASS_INDEX',
+  'LEAN_BODY_MASS', 'BODY_FAT_PERCENTAGE',
+] as const);
+
+/** Continuous vitals → line + scatter + safe zone */
+const CONTINUOUS_METRICS = new Set([
+  'HEART_RATE', 'RESTING_HEART_RATE', 'WALKING_HEART_RATE_AVERAGE',
+  'SPO2', 'TEMPERATURE', 'RESPIRATION_RATE',
+  'HEART_RATE_VARIABILITY_SDNN', 'BLOOD_GLUCOSE',
+] as const);
+
+/** Range vitals → blood pressure dual-line */
+const RANGE_METRICS = new Set([
+  'BLOOD_PRESSURE', 'BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC',
+] as const);
+
+type ChartStyle = 'line' | 'bar' | 'area' | 'range' | 'range-bar';
+
+/**
+ * Determines chart style based on metric type and time range.
+ *
+ * Continuous vitals (HR, SpO2, etc.):
+ *   1d   → line + scatter (show rhythm throughout the day)
+ *   1w+  → range bar (MIN/MAX per bucket — catch spikes & anomalies)
+ *
+ * Cumulative metrics (steps, calories) → always bar
+ * Body metrics (weight, BMI) → area
+ * Blood pressure → dual-line range
+ */
+function chartStyleFor(key: MetricKey, range: MetricRange): ChartStyle {
+  if ((CUMULATIVE_METRICS as ReadonlySet<string>).has(key)) return 'bar';
+  if ((BODY_METRICS as ReadonlySet<string>).has(key)) return 'area';
+  if ((RANGE_METRICS as ReadonlySet<string>).has(key)) return 'range';
+  if ((CONTINUOUS_METRICS as ReadonlySet<string>).has(key) && range !== '1d') return 'range-bar';
+  return 'line';
+}
+
+/** Returns the range options available for a given metric. Body metrics hide Today. */
+function rangeOptionsForMetric(key: MetricKey): MetricRange[] {
+  const all: MetricRange[] = ['1d', '1w', '1m', '3m', '6m', '1y'];
+  if ((BODY_METRICS as ReadonlySet<string>).has(key)) return all.filter((r) => r !== '1d');
+  return all;
+}
+
+// ─── Safe Zone definitions (healthy ranges per metric) ───────────────────────
+
+type SafeZone = { label: string; lo: number; hi: number; color: string };
+
+const SAFE_ZONES: Partial<Record<MetricKey, SafeZone[]>> = {
+  HEART_RATE: [
+    { label: 'Bình thường', lo: 60, hi: 100, color: 'rgba(16,185,129,0.12)' },
+    { label: 'Cao', lo: 100, hi: 150, color: 'rgba(251,191,36,0.10)' },
+  ],
+  RESTING_HEART_RATE: [
+    { label: 'Bình thường', lo: 40, hi: 80, color: 'rgba(16,185,129,0.12)' },
+  ],
+  SPO2: [
+    { label: 'Bình thường', lo: 95, hi: 100, color: 'rgba(16,185,129,0.12)' },
+    { label: 'Thấp', lo: 90, hi: 95, color: 'rgba(251,191,36,0.10)' },
+  ],
+  TEMPERATURE: [
+    { label: 'Bình thường', lo: 36.1, hi: 37.2, color: 'rgba(16,185,129,0.12)' },
+    { label: 'Sốt nhẹ', lo: 37.2, hi: 38.0, color: 'rgba(251,191,36,0.10)' },
+    { label: 'Sốt cao', lo: 38.0, hi: 42, color: 'rgba(239,68,68,0.10)' },
+  ],
+  RESPIRATION_RATE: [
+    { label: 'Bình thường', lo: 12, hi: 20, color: 'rgba(16,185,129,0.12)' },
+  ],
+  BLOOD_GLUCOSE: [
+    { label: 'Bình thường', lo: 70, hi: 100, color: 'rgba(16,185,129,0.12)' },
+    { label: 'Cao', lo: 100, hi: 126, color: 'rgba(251,191,36,0.10)' },
+  ],
+  STEP_COUNT: [
+    { label: 'Mục tiêu', lo: 8000, hi: 12000, color: 'rgba(16,185,129,0.12)' },
+  ],
+  BLOOD_PRESSURE: [
+    { label: 'Bình thường', lo: 90, hi: 120, color: 'rgba(16,185,129,0.12)' },
+    { label: 'Cao', lo: 120, hi: 140, color: 'rgba(251,191,36,0.10)' },
+    { label: 'Nguy hiểm', lo: 140, hi: 220, color: 'rgba(239,68,68,0.10)' },
+  ],
+};
+
+// ─── Goal Lines per metric ────────────────────────────────────────────────────
+
+const GOAL_LINES: Partial<Record<MetricKey, number>> = {
+  STEP_COUNT: 10000,
+  ACTIVE_ENERGY_BURNED: 500,
+  FLIGHTS_CLIMBED: 10,
+  EXERCISE_TIME: 30,
+  SPO2: 95,
+};
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function startForRange(range: MetricRange): number | undefined {
@@ -154,24 +272,38 @@ function startForRange(range: MetricRange): number | undefined {
 
 function windowForRange(range: MetricRange, offset: number): { since: number; until: number } {
   const now = new Date();
+  const d = 86400000;
   if (range === '1d') {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
-    return { since: day.getTime(), until: day.getTime() + 86400000 };
+    return { since: day.getTime(), until: day.getTime() + d };
   }
   if (range === '1w') {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const weekStart = new Date(day.getFullYear(), day.getMonth(), day.getDate() - day.getDay() + offset * 7);
-    return { since: weekStart.getTime(), until: weekStart.getTime() + 7 * 86400000 };
+    return { since: weekStart.getTime(), until: weekStart.getTime() + 7 * d };
   }
   if (range === '1m') {
-    const monthStart = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
-    return { since: monthStart.getTime(), until: monthEnd.getTime() };
+    // offset=0 → previous month; offset=-1 → 2 months ago; offset=1 → current month
+    const start = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
+    return { since: start.getTime(), until: end.getTime() };
+  }
+  if (range === '3m') {
+    // offset=0: 3 months ending at current month (e.g. Feb–Apr when current=May)
+    const start = new Date(now.getFullYear(), now.getMonth() + offset * 3 - 2, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + offset * 3 + 1, 1);
+    return { since: start.getTime(), until: end.getTime() };
+  }
+  if (range === '6m') {
+    // offset=0: 6 months ending at current month (e.g. Dec–May when current=May)
+    const start = new Date(now.getFullYear(), now.getMonth() + offset * 6 - 5, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + offset * 6 + 1, 1);
+    return { since: start.getTime(), until: end.getTime() };
   }
   if (range === '1y') {
-    const yearStart = new Date(now.getFullYear() + offset, 0, 1);
-    const yearEnd = new Date(now.getFullYear() + offset + 1, 0, 1);
-    return { since: yearStart.getTime(), until: yearEnd.getTime() };
+    const start = new Date(now.getFullYear() + offset, 0, 1);
+    const end = new Date(now.getFullYear() + offset + 1, 0, 1);
+    return { since: start.getTime(), until: end.getTime() };
   }
   const since = startForRange(range) ?? 0;
   return { since, until: Date.now() };
@@ -332,41 +464,86 @@ function buildSmoothPath(points: SeriesPoint[], w: number, h: number, pad = 16) 
   return { line, area, dots };
 }
 
-/** Build smooth bezier path from ChartDataPoint[] (backend API data). */
-function buildSmoothPathFromChart(points: ChartDataPoint[], w: number, h: number, pad = 16) {
-  if (points.length === 0) return { line: '', area: '', dots: [] as { x: number; y: number; i: number }[] };
-  const vals = points.map((p) => p.avg ?? 0);
+/** Build segmented paths from ChartDataPoint[] without connecting across gaps. */
+function buildSegmentedPathFromChart(points: ChartDataPoint[], w: number, h: number, pad = 16) {
+  const valid = points.filter((p) => !p.gap && p.avg != null);
+  if (points.length === 0 || valid.length === 0) {
+    return { lines: [] as string[], areas: [] as string[], dots: [] as { x: number; y: number; i: number; pointIndex: number }[] };
+  }
+  const vals = valid.map((p) => p.avg!);
   const lo = Math.min(...vals), hi = Math.max(...vals);
   const span = Math.max(1, hi - lo);
   const uw = Math.max(1, w - pad * 2);
   const uh = Math.max(1, h - pad * 2);
 
-  const dots = points.map((_, i) => ({
+  const allDots = points.map((_, i) => ({
     x: pad + i * (uw / Math.max(1, points.length - 1)),
-    y: pad + (1 - ((points[i].avg ?? 0) - lo) / span) * uh,
+    y: points[i].avg == null ? null : pad + (1 - (points[i].avg! - lo) / span) * uh,
     i,
   }));
 
-  if (dots.length === 1) {
-    return { line: '', area: '', dots };
+  const dots = allDots
+    .filter((dot) => dot.y != null && !points[dot.i].gap)
+    .map((dot, pointIndex) => ({ x: dot.x, y: dot.y!, i: dot.i, pointIndex }));
+
+  const makePath = (segment: typeof dots): string => {
+    if (segment.length === 0) return '';
+    if (segment.length === 1) return `M${segment[0].x.toFixed(1)},${segment[0].y.toFixed(1)}`;
+
+    let path = `M${segment[0].x.toFixed(1)},${segment[0].y.toFixed(1)}`;
+    for (let i = 0; i < segment.length - 1; i++) {
+      const p0 = i > 0 ? segment[i - 1] : segment[0];
+      const p1 = segment[i];
+      const p2 = segment[i + 1];
+      const p3 = i < segment.length - 2 ? segment[i + 2] : p2;
+      const tension = 0.35;
+      const cp1x = p1.x + (p2.x - p0.x) * tension;
+      const cp1y = p1.y + (p2.y - p0.y) * tension;
+      const cp2x = p2.x - (p3.x - p1.x) * tension;
+      const cp2y = p2.y - (p3.y - p1.y) * tension;
+      path += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+    }
+    return path;
+  };
+
+  const lines: string[] = [];
+  const areas: string[] = [];
+  let segment: typeof dots = [];
+
+  points.forEach((point, i) => {
+    const dot = dots.find((d) => d.i === i);
+    if (!dot || point.gap || point.avg == null) {
+      if (segment.length > 0) {
+        const line = makePath(segment);
+        lines.push(line);
+        areas.push(`${line} L${segment[segment.length - 1].x.toFixed(1)},${(pad + uh).toFixed(1)} L${segment[0].x.toFixed(1)},${(pad + uh).toFixed(1)} Z`);
+        segment = [];
+      }
+      return;
+    }
+    segment.push(dot);
+  });
+  if (segment.length > 0) {
+    const line = makePath(segment);
+    lines.push(line);
+    areas.push(`${line} L${segment[segment.length - 1].x.toFixed(1)},${(pad + uh).toFixed(1)} L${segment[0].x.toFixed(1)},${(pad + uh).toFixed(1)} Z`);
   }
 
-  let line = `M${dots[0].x.toFixed(1)},${dots[0].y.toFixed(1)}`;
-  for (let i = 0; i < dots.length - 1; i++) {
-    const p0 = i > 0 ? dots[i - 1] : dots[0];
-    const p1 = dots[i];
-    const p2 = dots[i + 1];
-    const p3 = i < dots.length - 2 ? dots[i + 2] : p2;
-    const tension = 0.35;
-    const cp1x = p1.x + (p2.x - p0.x) * tension;
-    const cp1y = p1.y + (p2.y - p0.y) * tension;
-    const cp2x = p2.x - (p3.x - p1.x) * tension;
-    const cp2y = p2.y - (p3.y - p1.y) * tension;
-    line += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
-  }
+  return { lines, areas, dots };
+}
 
-  const area = `${line} L${(pad + uw).toFixed(1)},${(pad + uh).toFixed(1)} L${pad},${(pad + uh).toFixed(1)} Z`;
-  return { line, area, dots };
+// ─── Source Key Normalizer ─────────────────────────────────────────────────────
+
+function toSourceKey(src: string | null | undefined): string {
+  if (!src) return 'DEFAULT';
+  const upper = src.toUpperCase();
+  if (upper.includes('APPLE') || upper.includes('HEALTHKIT')) return 'HEALTH_KIT';
+  if (upper.includes('HEALTH_CONNECT')) return 'HEALTH_CONNECT';
+  if (upper.includes('POLAR') || upper.includes('HR10')) return 'POLAR_H10';
+  if (upper.includes('BLE') && !upper.includes('POLAR')) return 'BLE';
+  if (upper.includes('MANUAL')) return 'MANUAL_ENTRY';
+  if (upper.includes('DERIVED')) return 'DERIVED';
+  return 'DEFAULT';
 }
 
 // ─── Notebook Metric Row
@@ -380,6 +557,15 @@ function VitalChart({
   height,
   lang,
   range,
+  periodOffset,
+  onSwipeLeft,
+  onSwipeRight,
+  comparisonMode,
+  perSourceForKey,
+  allAggregate,
+  focusedSource,
+  setFocusedSource,
+  sourceFilter,
 }: {
   points: ChartDataPoint[];
   config: MetricConfig;
@@ -389,45 +575,128 @@ function VitalChart({
   height: number;
   lang: 'vi' | 'en';
   range: MetricRange;
+  periodOffset: number;
+  onSwipeLeft?: () => void;
+  onSwipeRight?: () => void;
+  comparisonMode?: boolean;
+  perSourceForKey?: ChartSeriesPerSourceResponse | null;
+  /** In comparison mode: the unfiltered ALL/combined aggregate (from regular API, same as Tổng quát tab).
+   *  Used to render the ALL bar in gray at full opacity when focusedSource='ALL_COMBINED'. */
+  allAggregate?: ChartDataPoint[] | null;
+  focusedSource?: string | null;
+  setFocusedSource?: (src: string | null) => void;
+  sourceFilter?: string;
 }) {
   const isDark = useColorScheme() === 'dark';
-  const isBarChart = ['6m', '1y'].includes(range);
+  const chartStyle = chartStyleFor(config.key, range);
+  const isBarChart = chartStyle === 'bar';
+  const isRangeBarChart = chartStyle === 'range-bar';
+  const isAreaChart = chartStyle === 'area';
+  const isRangeChart = chartStyle === 'range';
+  const swipeThreshold = width * 0.15;
+  const swipeFiredRef = useRef(false);
 
-  // For Line chart: smooth path from non-gap points
-  const validPoints = points.filter((p) => !p.gap && p.avg != null);
-  const { line, area, dots } = useMemo(
-    () => buildSmoothPathFromChart(validPoints, width, height),
-    [validPoints, width, height]
+  const panResponder = useMemo(
+    () => PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 8,
+      onPanResponderGrant: () => { swipeFiredRef.current = false; },
+      onPanResponderMove: (_, g) => {
+        if (!swipeFiredRef.current && g.dx < -swipeThreshold) {
+          swipeFiredRef.current = true;
+          onSwipeLeft?.();
+        } else if (!swipeFiredRef.current && g.dx > swipeThreshold) {
+          swipeFiredRef.current = true;
+          onSwipeRight?.();
+        }
+      },
+    }),
+    [onSwipeLeft, onSwipeRight, swipeThreshold],
   );
 
-  const vals = validPoints.map((p) => p.avg!);
+  const validPoints = points.filter((p) => !p.gap && p.avg != null);
+  const { lines, areas, dots } = useMemo(
+    () => buildSegmentedPathFromChart(points, width, height),
+    [points, width, height]
+  );
+
+  const vals = validPoints.flatMap((p) =>
+    isRangeChart && p.secondary_avg != null ? [p.avg!, p.secondary_avg] : [p.avg!]
+  );
   const lo = vals.length > 0 ? Math.min(...vals) : 0;
   const hi = vals.length > 0 ? Math.max(...vals) : 100;
-  const span = Math.max(1, hi - lo);
+  const rawSpan = Math.max(1, hi - lo);
+  const span = rawSpan;
 
   const pad = 16;
   const uw = width - pad * 2;
-  const midY = pad + (1 - ((lo + hi) / 2 - lo) / span) * (height - pad * 2);
+
+  // Fixed Y-axis bounds for range-bar charts (consistent, not data-driven)
+  const FIXED_Y: Record<string, { lo: number; hi: number }> = {
+    HEART_RATE: { lo: 0, hi: 200 },
+    RESTING_HEART_RATE: { lo: 0, hi: 200 },
+    WALKING_HEART_RATE_AVERAGE: { lo: 0, hi: 200 },
+    SPO2: { lo: 80, hi: 100 },
+    BLOOD_PRESSURE: { lo: 40, hi: 200 },
+    SYSTOLIC_BP: { lo: 40, hi: 200 },
+    DIASTOLIC_BP: { lo: 40, hi: 200 },
+    TEMPERATURE: { lo: 35, hi: 42 },
+    RESPIRATORY_RATE: { lo: 0, hi: 60 },
+    HEART_RATE_VARIABILITY_SDNN: { lo: 0, hi: 200 },
+  };
+  const fixed = FIXED_Y[config.key] ?? { lo, hi };
+  const yLo = fixed.lo;
+  const yHi = fixed.hi;
+  const ySpan = Math.max(1, yHi - yLo);
+  const yMid = (yLo + yHi) / 2;
+
+  const calcY = (val: number) => pad + (1 - (val - yLo) / ySpan) * (height - pad * 2);
+  const midY = calcY(yMid);
   const topY = pad;
   const botY = height - pad;
 
-  const labelTop = hi.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
-  const labelMid = Math.round((lo + hi) / 2).toLocaleString('vi-VN');
-  const labelBot = lo.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
+  const labelTop = yHi.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
+  const labelMid = Math.round(yMid).toLocaleString('vi-VN');
+  const labelBot = yLo.toLocaleString('vi-VN', { maximumFractionDigits: 0 });
 
-  const xLabels = useMemo(() => {
-    if (points.length < 2) return [];
-    const step = Math.max(1, Math.floor(points.length / 5));
-    return points
-      .filter((_, i) => i % step === 0 || i === points.length - 1)
-      .map((p, i) => {
-        const x = pad + i * (uw / Math.max(1, points.length - 1));
-        const text = range === '1d'
-          ? new Date(p.bucket).toLocaleTimeString(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' })
-          : new Date(p.bucket).toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
-        return { x, text, isFirst: i === 0, isLast: i === points.length - 1 };
+  const xLabels = useMemo((): { x: number; text: string; isFirst: boolean; isLast: boolean }[] => {
+    if (points.length === 0) return [];
+    const { since, until } = windowForRange(range, periodOffset);
+    const sinceMs = since;
+    const untilMs = until;
+    const periodMs = untilMs - sinceMs;
+    if (periodMs <= 0) return [];
+
+    const makeLabel = (ms: number): string => {
+      const d = new Date(ms);
+      if (range === '1d') {
+        return d.toLocaleTimeString(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+      } else if (range === '1w') {
+        return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
+      } else if (range === '1m') {
+        return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
+      } else if (range === '3m' || range === '6m') {
+        return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' });
+      } else {
+        return lang === 'vi' ? `Thg ${d.getMonth() + 1}` : d.toLocaleDateString('en-US', { month: 'short' });
+      }
+    };
+
+    // Generate ~5 evenly-spaced labels across the full period window
+    const count = Math.max(2, Math.min(6, Math.floor(periodMs / (periodMs / 5))));
+    const labels: { x: number; text: string; isFirst: boolean; isLast: boolean }[] = [];
+    for (let i = 0; i <= count; i++) {
+      const t = i / count;
+      const ms = sinceMs + t * periodMs;
+      labels.push({
+        x: pad + t * uw,
+        text: makeLabel(ms),
+        isFirst: i === 0,
+        isLast: i === count,
       });
-  }, [points, lang, range, uw, pad]);
+    }
+    return labels;
+  }, [points, lang, range, periodOffset, uw, pad]);
 
   const gridColor = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
   const gridColorMid = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)';
@@ -435,7 +704,7 @@ function VitalChart({
   const selectedIdx = selectedPoint ? points.findIndex((p) => !p.gap && new Date(p.bucket).getTime() === selectedPoint.ts) : -1;
 
   return (
-    <View>
+    <View {...panResponder.panHandlers}>
       <Pressable onPress={() => onSelectPoint(null)}>
         <Svg width="100%" height={height + 20} viewBox={`0 0 ${width} ${height + 20}`}>
           <Defs>
@@ -449,6 +718,9 @@ function VitalChart({
               <Stop offset="60%" stopColor={config.accent} stopOpacity={0.08} />
               <Stop offset="100%" stopColor={config.accent} stopOpacity={0.02} />
             </LinearGradient>
+            <ClipPath id="chartYClip">
+              <Rect x={pad} y={pad} width={uw} height={height - pad * 2} />
+            </ClipPath>
           </Defs>
 
           {/* Background */}
@@ -464,52 +736,375 @@ function VitalChart({
           <SvgText x={pad - 6} y={midY + 4} fontSize={9} fill={labelColor} textAnchor="end" fontWeight="600">{labelMid}</SvgText>
           <SvgText x={pad - 6} y={botY + 4} fontSize={9} fill={labelColor} textAnchor="end" fontWeight="600">{labelBot}</SvgText>
 
+          {/* ─── Safe Zone bands (continuous vitals) ─────────────────────────── */}
+          {!isBarChart && SAFE_ZONES[config.key]?.map((zone, zi) => {
+            const zoneTop = calcY(zone.hi);
+            const zoneBot = calcY(zone.lo);
+            const zoneH = Math.max(0, zoneTop - zoneBot);
+            if (zoneBot < pad || zoneTop > height - pad) return null;
+            return (
+              <Rect
+                key={zi}
+                x={pad}
+                y={Math.max(pad, zoneBot)}
+                width={uw}
+                height={Math.min(zoneH, height - pad * 2 - (Math.max(pad, zoneBot) - pad))}
+                fill={zone.color}
+              />
+            );
+          })}
+
+          {/* ─── Goal line (cumulative metrics) ──────────────────────────────── */}
+          {isBarChart && GOAL_LINES[config.key] != null && (() => {
+            const goal = GOAL_LINES[config.key]!;
+            if (goal < yLo || goal > yHi) return null;
+            const goalY = calcY(goal);
+            return (
+              <>
+                <Line
+                  x1={pad} y1={goalY} x2={pad + uw} y2={goalY}
+                  stroke={config.accent} strokeWidth={1.5} strokeDasharray="6 3" opacity={0.6}
+                />
+                <SvgText
+                  x={pad + uw - 2} y={goalY - 3}
+                  fontSize={8} fill={config.accent} textAnchor="end" fontWeight="600" opacity={0.8}
+                >
+                  {goal.toLocaleString()}
+                </SvgText>
+              </>
+            );
+          })()}
+
           {/* ─── Line / Area Chart ─────────────────────────────────────────── */}
-          {!isBarChart && ( <>
+          {!isBarChart && !isRangeBarChart && ( <>
           {/* Area fill */}
-          {area && <Path d={area} fill={isDark ? 'url(#areaGradDark)' : 'url(#areaGradLight)'} />}
+          {areas.map((areaPath, i) => (
+            <Path key={`area-${i}`} d={areaPath} fill={isDark ? 'url(#areaGradDark)' : 'url(#areaGradLight)'} clip-path="url(#chartYClip)" />
+          ))}
 
           {/* Line with glow */}
-          {line && (
-            <>
-              <Path d={line} fill="none" stroke={config.accent} strokeWidth={8} strokeLinecap="round" strokeLinejoin="round" opacity={0.12} />
-              <Path d={line} fill="none" stroke={config.accent} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-            </>
-          )}
+          {lines.map((linePath, i) => (
+            <React.Fragment key={`line-${i}`}>
+              <Path d={linePath} fill="none" stroke={config.accent} strokeWidth={8} strokeLinecap="round" strokeLinejoin="round" opacity={0.12} clip-path="url(#chartYClip)" />
+              <Path d={linePath} fill="none" stroke={config.accent} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" clip-path="url(#chartYClip)" />
+            </React.Fragment>
+          ))}
           </> )}
 
-          {/* ─── Bar Chart (6m / 1y) ──────────────────────────────────────── */}
-          {isBarChart && validPoints.map((pt, i) => {
-            const x = pad + i * (uw / Math.max(1, validPoints.length - 1)) - (uw / Math.max(1, validPoints.length * 2));
-            const barW = Math.max(2, uw / Math.max(1, validPoints.length) - 2);
-            const barH = pt.avg != null ? Math.max(1, ((pt.avg! - lo) / span) * (height - pad * 2)) : 0;
+          {/* ─── Range Bar Chart (1w / 1m / 3m / 6m / 1y — continuous vitals) ────────── */}
+          {/* Spec: vitals_heart_rate.md §2.2 — MIN→MAX vertical bar with AVG marker */}
+          {isRangeBarChart && ((): React.ReactNode => {
+            // Non-comparison mode: points = regular aggregate, simple render.
+            // Comparison mode:
+            //   - points = regular API aggregate (same as Tổng quát tab) — used for the ALL bar in gray
+            //   - allAggregate = same as points, unfiltered — ALL bar data source
+            //   - perSourceForKey.points[].sources[] = per-source overlay bars (colored)
+            const nonComparison = !comparisonMode;
+            // In comparison mode, use per-source data for the overlay bars.
+            const perSrcBuckets = comparisonMode ? (perSourceForKey?.points ?? [] as PerSourceBucketPoint[]) : [];
+            const hasPerSource = !!(comparisonMode && perSourceForKey?.points?.some((pt) => pt.sources && pt.sources.length > 0));
+
+            // ALL bar data: in comparison mode, use allAggregate (regular API data = Tổng quát).
+            // In non-comparison, use points.
+            const allData: ChartDataPoint[] = nonComparison
+              ? (points as ChartDataPoint[])
+              : (allAggregate ?? points as ChartDataPoint[]);
+            const validAll = allData.filter((pt) => !pt.gap);
+            if (validAll.length === 0) return null;
+
+            return validAll.map((pt, i) => {
+              const totalLen = allData.length;
+              const slotW = Math.max(3, uw / Math.max(1, totalLen) - 2);
+              const x = pad + i * (uw / Math.max(1, totalLen - 1)) - slotW / 2;
+
+              // ALL bar data from the aggregate (Tổng quát)
+              const allMin: number | null = pt.min ?? pt.avg ?? null;
+              const allMax: number | null = pt.max ?? pt.avg ?? null;
+              if (allMin == null || allMax == null) return null;
+
+              const minY = calcY(allMin);
+              const maxY = calcY(allMax);
+              const barH = Math.max(2, minY - maxY);
+              const barW = slotW * 0.85;
+              const barX = x + (slotW - barW) / 2;
+              const isRange = allMin !== allMax;
+              const isSelected = selectedPoint != null &&
+                Math.abs(new Date(pt.bucket).getTime() - selectedPoint.ts) < 3600000;
+
+              // In comparison mode, dim the ALL bar (shown in gray, semi-transparent)
+              // unless the user has focused it (focusedSource='ALL_COMBINED').
+              const allFocused = focusedSource === 'ALL_COMBINED';
+              const allOpacity = nonComparison
+                ? (isSelected ? 0.95 : 0.88)
+                : (isSelected ? 0.95 : (allFocused ? 0.88 : 0.18));
+
+              // Build ALL bar SeriesPoint
+              const allSeriesPt: SeriesPoint = {
+                ts: new Date(pt.bucket).getTime(),
+                value: pt.avg ?? ((allMin + allMax) / 2),
+                label: '',
+                source: pt.topSource ?? 'ALL',
+                sourceKey: toSourceKey(pt.topSource ?? 'DEFAULT'),
+                unit: lang === 'vi' ? config.unitVi : config.unitEn,
+                min: allMin,
+                max: allMax,
+                count: pt.count,
+                topSource: pt.topSource ?? undefined,
+                isRangeBar: true,
+              };
+
+              // Per-source overlay bar data (from perSourceForKey, aligned by bucket)
+              const rawPt: PerSourceBucketPoint | null = comparisonMode ? (perSrcBuckets.find((b) => b.bucket === pt.bucket) ?? null) : null;
+
+              return (
+                <React.Fragment key={`rb-${i}`}>
+                  {/* Vertical selection line */}
+                  {isSelected && (
+                    <Line
+                      x1={x + slotW / 2} y1={pad}
+                      x2={x + slotW / 2} y2={height - pad}
+                      stroke={isDark ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.12)'}
+                      strokeWidth={1}
+                      strokeDasharray="4 3"
+                    />
+                  )}
+
+                  {/* ALL bar — always rendered.
+                      In comparison mode: gray when focusedSource='ALL_COMBINED', ghost (0.18) otherwise.
+                      In non-comparison mode: normal colored bar. */}
+                  {isRange ? (
+                    <Rect
+                      x={barX} y={maxY} width={barW} height={Math.max(2, barH)}
+                      fill={nonComparison ? (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent) : '#94a3b8'}
+                      opacity={allOpacity}
+                      rx={3}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        if (isSelected) {
+                          onSelectPoint(null);
+                        } else {
+                          onSelectPoint(allSeriesPt);
+                          if (nonComparison) return;
+                          setFocusedSource?.('ALL_COMBINED');
+                        }
+                      }}
+                    />
+                  ) : (
+                    <G>
+                      <Circle
+                        cx={x + slotW / 2} cy={calcY(allMax)} r={slotW * 0.5}
+                        fill="transparent"
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          if (isSelected) {
+                            onSelectPoint(null);
+                          } else {
+                            onSelectPoint(allSeriesPt);
+                            if (nonComparison) return;
+                            setFocusedSource?.('ALL_COMBINED');
+                          }
+                        }}
+                      />
+                      <Circle
+                        cx={x + slotW / 2}
+                        cy={calcY(allMax)}
+                        r={Math.max(2, Math.min(slotW * 0.22, 4))}
+                        fill={nonComparison ? (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent) : '#94a3b8'}
+                        opacity={allOpacity}
+                      />
+                    </G>
+                  )}
+
+                  {/* Per-source overlay bars — comparison mode only.
+                      Sort so focused source is rendered LAST (on top = click priority).
+                      When focusedSource=null, render in natural order. */}
+                  {hasPerSource && rawPt?.sources
+                    ? ((): React.ReactNode => {
+                        const srcs = [...rawPt.sources];
+                        // Put the focused source last so it renders on top (tap priority)
+                        srcs.sort((a, b) => {
+                          const normA = (a.source === 'APPLE_HEALTH' || a.source === 'HEALTH_KIT') ? 'APPLE_HEALTH' : a.source;
+                          const normB = (b.source === 'APPLE_HEALTH' || b.source === 'HEALTH_KIT') ? 'APPLE_HEALTH' : b.source;
+                          if (focusedSource === normA && focusedSource !== normB) return 1;
+                          if (focusedSource === normB && focusedSource !== normA) return -1;
+                          return 0;
+                        });
+                        return srcs.map((src: PerSourceDataPoint, si: number) => {
+                          const sMin = src.min ?? src.avg;
+                          const sMax = src.max ?? src.avg;
+                          if (sMin == null || sMax == null) return null;
+                          const sMinY = calcY(sMin);
+                          const sMaxY = calcY(sMax);
+                          const sBarH = Math.max(2, sMinY - sMaxY);
+                          const sBarW = slotW * 0.62;
+                          const sBarX = x + (slotW - sBarW) / 2;
+                          const normalizedSrc = (src.source === 'APPLE_HEALTH' || src.source === 'HEALTH_KIT') ? 'APPLE_HEALTH' : src.source;
+                          const sColor = resolveChartSourceColor(normalizedSrc);
+                          let opacity = 0.88;
+                          if (focusedSource === 'ALL_COMBINED') {
+                            opacity = 0.30;
+                          } else if (focusedSource !== null && focusedSource !== normalizedSrc) {
+                            opacity = 0.30;
+                          }
+                          const isSrcSelected = selectedPoint != null &&
+                            selectedPoint.source === normalizedSrc &&
+                            Math.abs(new Date(pt.bucket).getTime() - selectedPoint.ts) < 3600000;
+                          const srcPt: SeriesPoint = {
+                            ts: new Date(pt.bucket).getTime(),
+                            value: src.avg ?? sMin,
+                            label: '',
+                            source: normalizedSrc,
+                            sourceKey: normalizedSrc === 'APPLE_HEALTH' ? 'HEALTH_KIT' : normalizedSrc,
+                            unit: lang === 'vi' ? config.unitVi : config.unitEn,
+                            min: sMin,
+                            max: sMax,
+                            count: src.count ?? 0,
+                            topSource: normalizedSrc,
+                            isRangeBar: true,
+                          };
+
+                          return (
+                            <React.Fragment key={`src-${src.source}-${si}`}>
+                              {sMin !== sMax ? (
+                                <Rect
+                                  x={sBarX} y={sMaxY} width={sBarW} height={sBarH}
+                                  fill={sColor} opacity={opacity} rx={2}
+                                  onPress={() => {
+                                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                    if (isSrcSelected) {
+                                      onSelectPoint(null);
+                                    } else {
+                                      onSelectPoint(srcPt);
+                                      setFocusedSource?.(normalizedSrc);
+                                    }
+                                  }}
+                                />
+                              ) : (
+                                <G>
+                                  <Circle
+                                    cx={x + slotW / 2} cy={sMinY} r={slotW * 0.5}
+                                    fill="transparent"
+                                    onPress={() => {
+                                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                      if (isSrcSelected) {
+                                        onSelectPoint(null);
+                                      } else {
+                                        onSelectPoint(srcPt);
+                                        setFocusedSource?.(normalizedSrc);
+                                      }
+                                    }}
+                                  />
+                                  <Circle
+                                    cx={x + slotW / 2}
+                                    cy={sMinY}
+                                    r={4}
+                                    fill={sColor}
+                                    opacity={opacity}
+                                  />
+                                </G>
+                              )}
+                            </React.Fragment>
+                          );
+                        });
+                      })()
+                    : null}
+
+                </React.Fragment>
+              );
+            });
+          })()}
+
+          {/* ─── Cumulative Bar Chart (steps, calories — always avg bar) ───────────────── */}
+          {isBarChart && points.map((pt, i) => {
+            if (pt.gap || pt.avg == null) return null;
+            const totalLen = points.length;
+            const slotW = Math.max(2, uw / Math.max(1, totalLen) - 2);
+            const x = pad + i * (uw / Math.max(1, totalLen - 1)) - slotW / 2;
+            const barH = Math.max(1, ((pt.avg - yLo) / ySpan) * (height - pad * 2));
             const barY = pad + (height - pad * 2) - barH;
             const barColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
             return (
               <React.Fragment key={i}>
-                <Rect
-                  x={x} y={barY} width={barW} height={barH}
-                  fill={barColor}
-                  opacity={0.8}
-                  rx={3}
-                />
+                <Rect x={x} y={barY} width={slotW} height={barH} fill={barColor} opacity={0.8} rx={3} />
               </React.Fragment>
             );
           })}
 
           {/* Dots */}
-          {dots.map((dot, i) => {
-            const pt = validPoints[i];
-            if (!pt) return null;
+          {/* ─── Blood Pressure Range Chart ───────────────────────────────── */}
+          {isRangeChart && points.map((pt, i) => {
+            if (pt.avg == null && pt.secondary_avg == null) return null;
+            const x = pad + i * (uw / Math.max(1, points.length - 1));
+            const sysY = pt.avg != null ? calcY(pt.avg) : null;
+            const diaY = pt.secondary_avg != null ? calcY(pt.secondary_avg) : null;
             const srcColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
             const isSelected = selectedPoint && new Date(pt.bucket).getTime() === selectedPoint.ts;
-            const isNearby = Math.abs(i - selectedIdx) <= 2;
-            const showDot = isSelected || (validPoints.length <= 20) || isNearby;
+            return (
+              <React.Fragment key={i}>
+                {/* Vertical connector */}
+                {sysY != null && diaY != null && (
+                  <Line
+                    x1={x} y1={sysY} x2={x} y2={diaY}
+                    stroke={srcColor} strokeWidth={2} opacity={0.6}
+                  />
+                )}
+                {/* Systolic dot */}
+                {sysY != null && (
+                  <Circle
+                    cx={x} cy={sysY} r={isSelected ? 7 : 4}
+                    fill={srcColor} stroke="#fff" strokeWidth={1.5}
+                    onPress={() => {
+                      onSelectPoint({
+                        ts: new Date(pt.bucket).getTime(),
+                        value: pt.avg!,
+                        label: '',
+                        source: pt.topSource ?? '?',
+                        sourceKey: pt.topSource ?? 'DEFAULT',
+                        unit: config.unitVi,
+                        secondary: pt.secondary_avg != null ? `${Math.round(pt.avg!)}/${Math.round(pt.secondary_avg)}` : undefined,
+                      });
+                    }}
+                  />
+                )}
+                {/* Diastolic dot */}
+                {diaY != null && (
+                  <Circle
+                    cx={x} cy={diaY} r={isSelected ? 7 : 4}
+                    fill={srcColor} stroke="#fff" strokeWidth={1.5}
+                    opacity={0.7}
+                    onPress={() => {
+                      onSelectPoint({
+                        ts: new Date(pt.bucket).getTime(),
+                        value: pt.secondary_avg!,
+                        label: '',
+                        source: pt.topSource ?? '?',
+                        sourceKey: pt.topSource ?? 'DEFAULT',
+                        unit: config.unitVi,
+                        secondary: pt.avg != null ? `${Math.round(pt.avg)}/${Math.round(pt.secondary_avg!)}` : undefined,
+                      });
+                    }}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
+
+          {/* ─── Line Chart Dots ─────────────────────────────────────────── */}
+          {!isBarChart && !isRangeChart && !isRangeBarChart && dots.map((dot) => {
+            const pt = points[dot.i];
+            if (!pt) return null;
+            const ptSrc = pt.topSource ?? 'DEFAULT';
+            const ptSrcKey = toSourceKey(ptSrc);
+            const isSrcMatch = sourceFilter === 'ALL' || ptSrcKey === sourceFilter;
+            const srcColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
+            const isSelected = selectedPoint && new Date(pt.bucket).getTime() === selectedPoint.ts;
+            const isNearby = Math.abs(dot.i - selectedIdx) <= 2;
+            const showDot = (isSelected || validPoints.length <= 50 || isNearby) && isSrcMatch;
             if (!showDot) return null;
             const r = isSelected ? 7 : 4;
             const opacity = isSelected ? 1 : (isNearby ? 0.7 : 0);
             return (
-              <React.Fragment key={i}>
+              <React.Fragment key={dot.i}>
                 {isSelected && <Circle cx={dot.x} cy={dot.y} r={14} fill={srcColor} opacity={0.15} />}
                 <Circle
                   cx={dot.x} cy={dot.y} r={r}
@@ -523,7 +1118,7 @@ function VitalChart({
                         value: pt.avg,
                         label: '',
                         source: pt.topSource ?? '?',
-                        sourceKey: pt.topSource ?? 'DEFAULT',
+                        sourceKey: ptSrcKey,
                         unit: config.unitVi,
                         secondary: undefined,
                       });
@@ -545,17 +1140,89 @@ function VitalChart({
               {lbl.text}
             </SvgText>
           ))}
+
+          {/* Gap / break markers */}
+          {points.filter((p) => p.gap).map((gp, gi) => {
+            const idx = points.indexOf(gp);
+            const x = pad + idx * (uw / Math.max(1, points.length - 1));
+            return (
+              <React.Fragment key={`gap-${gi}`}>
+                <Line x1={x} y1={pad} x2={x} y2={height - pad} stroke={labelColor} strokeWidth={1} strokeDasharray="4 4" opacity={0.5} />
+                <SvgText x={x} y={height + 14} fontSize={7} fill={labelColor} textAnchor="middle" opacity={0.5}>–</SvgText>
+              </React.Fragment>
+            );
+          })}
         </Svg>
 
         {/* Tooltip */}
         {selectedPoint && (() => {
-          const idx = validPoints.findIndex((p) => new Date(p.bucket).getTime() === selectedPoint.ts);
-          const dot = dots[idx];
-          if (!dot) return null;
+          const isRange = selectedPoint.isRangeBar;
           const srcColor = selectedPoint.sourceKey !== 'DEFAULT'
             ? resolveChartSourceColor(selectedPoint.sourceKey)
             : config.accent;
           const srcInfo = SOURCE_CONFIG[selectedPoint.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
+
+          if (isRange) {
+            // Range bar: find the bucket index and compute bar x position
+            const bucketIdx = points.findIndex((p) =>
+              p.gap === false && new Date(p.bucket).getTime() === selectedPoint.ts
+            );
+            if (bucketIdx < 0) return null;
+            const totalLen = Math.max(1, points.filter((p) => !p.gap).length);
+            const validPts = points.filter((p) => !p.gap && p.avg != null);
+            const validIdx = validPts.findIndex((p) => new Date(p.bucket).getTime() === selectedPoint.ts);
+            const barX = validIdx >= 0
+              ? pad + validIdx * (uw / Math.max(1, validPts.length - 1))
+              : pad + bucketIdx * (uw / Math.max(1, totalLen - 1));
+            const tooltipX = Math.max(8, Math.min(barX - 80, width - 170));
+
+            const dateStr = new Date(selectedPoint.ts).toLocaleDateString('vi-VN', {
+              weekday: 'short', day: '2-digit', month: 'short',
+            });
+            const hasRange = selectedPoint.min != null && selectedPoint.max != null &&
+              selectedPoint.min !== selectedPoint.max;
+
+            return (
+              <View style={[styles.tooltip, { left: tooltipX, top: 4, minWidth: 160 }]}>
+                {/* Date header */}
+                <Text style={[styles.tooltipTime, { marginBottom: 4 }]}>{dateStr}</Text>
+                {/* Main value */}
+                <Text style={[styles.tooltipValue, { color: srcColor, fontSize: 16 }]}>
+                  {selectedPoint.value.toFixed(1)} {selectedPoint.unit}
+                </Text>
+                {/* Range */}
+                {hasRange ? (
+                  <Text style={[styles.tooltipRange, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                    {lang === 'vi'
+                      ? `Min: ${selectedPoint.min!.toFixed(0)} · Max: ${selectedPoint.max!.toFixed(0)}`
+                      : `Min: ${selectedPoint.min!.toFixed(0)} · Max: ${selectedPoint.max!.toFixed(0)}`}
+                  </Text>
+                ) : (
+                  <Text style={[styles.tooltipRange, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                    {lang === 'vi' ? 'Chỉ 1 lần đo' : '1 reading only'}
+                  </Text>
+                )}
+                {/* Count */}
+                {selectedPoint.count != null && selectedPoint.count > 0 && (
+                  <Text style={[styles.tooltipCount, { color: isDark ? '#475569' : '#b0b7c3' }]}>
+                    {selectedPoint.count} {lang === 'vi' ? 'lần đo' : 'readings'}
+                  </Text>
+                )}
+                {/* Source */}
+                <View style={[styles.tooltipSrc, { marginTop: 4 }]}>
+                  <View style={[styles.srcDotSm, { backgroundColor: srcColor }]} />
+                  <Text style={[styles.tooltipSrcText, { color: srcColor }]}>
+                    {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
+                  </Text>
+                </View>
+              </View>
+            );
+          }
+
+          // Line/area chart tooltip (existing behavior)
+          const idx = validPoints.findIndex((p) => new Date(p.bucket).getTime() === selectedPoint.ts);
+          const dot = dots[idx];
+          if (!dot) return null;
           const tooltipX = Math.max(8, Math.min(dot.x - 72, width - 160));
           return (
             <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
@@ -893,9 +1560,10 @@ function ManualEntrySheet({
 
 // ─── Stats Row ────────────────────────────────────────────────────────────────
 
-function StatsRow({ points, config, lang }: { points: SeriesPoint[]; config: MetricConfig; lang: 'vi' | 'en' }) {
+function StatsRow({ chartPoints, config, lang }: { chartPoints: ChartDataPoint[] | null; config: MetricConfig; lang: 'vi' | 'en' }) {
   const isDark = useColorScheme() === 'dark';
-  const vals = points.map((p) => p.value);
+  if (!chartPoints || chartPoints.length === 0) return null;
+  const vals = chartPoints.filter((p) => !p.gap && p.avg != null).map((p) => p.avg!);
   if (vals.length === 0) return null;
 
   const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -979,12 +1647,18 @@ function PeriodNav({
       return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'long', year: 'numeric' });
     }
     if (range === '3m') {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset * 3, 1);
-      return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
+      const start = new Date(now.getFullYear(), now.getMonth() + offset * 3 - 2, 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + offset * 3 + 1, 1);
+      const startStr = start.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' });
+      const endStr = end.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
+      return `${startStr} – ${endStr}`;
     }
     if (range === '6m') {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset * 6, 1);
-      return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
+      const start = new Date(now.getFullYear(), now.getMonth() + offset * 6 - 5, 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + offset * 6 + 1, 1);
+      const startStr = start.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' });
+      const endStr = end.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
+      return `${startStr} – ${endStr}`;
     }
     if (range === '1y') {
       const d = new Date(now.getFullYear() + offset, 0, 1);
@@ -1054,9 +1728,22 @@ export default function VitalsScreen() {
   const [localAggByKey, setLocalAggByKey] = useState<Partial<Record<MetricKey, ChartDataPoint[]>>>({});
   const [apiLoading, setApiLoading] = useState(false);
   const [localAggLoading, setLocalAggLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  // Tracks whether loadApiChart() has resolved for the current range/offset.
+  // false = haven't tried yet OR range changed, so we show shimmer instead of chart.
+  const [apiResolved, setApiResolved] = useState(false);
+
+  // ─── Per-Source / Comparison Mode State ─────────────────────────────────────
+  // Comparison Mode: X-Ray / So sánh thiết bị — overlay multiple sources
+  // on the same chart using the /by-source endpoint from the backend.
+  const [comparisonMode, setComparisonMode] = useState(false);
+  const [perSourceCache, setPerSourceCache] = useState<Partial<Record<MetricKey, ChartSeriesPerSourceResponse | null>>>({});
+  const [perSourceLoading, setPerSourceLoading] = useState(false);
+  // focusedSource: when user taps a source legend, highlight only that source
+  const [focusedSource, setFocusedSource] = useState<string | null>(null);
 
   const chartW = Math.min(SCREEN_W - 64, 480);
-  const chartH = 200;
+  const chartH = 280;
 
   const config = METRICS.find((m) => m.key === selectedKey) ?? METRICS[0];
   const series = useMemo(() => seriesByKey[selectedKey] ?? [], [selectedKey, seriesByKey]);
@@ -1157,6 +1844,7 @@ export default function VitalsScreen() {
       try {
         const { since, until } = windowForRange(range, periodOffset);
         const granularity = granularityForRange(range);
+        console.log(`[loadApiChart] ${range} window: ${new Date(since).toISOString()} -> ${new Date(until).toISOString()}, granularity=${granularity}`);
 
         // Batch fetch all metric keys for efficiency
         const seriesResp = await fetchBatchChartSeries(
@@ -1168,19 +1856,55 @@ export default function VitalsScreen() {
 
         const newApiSeries: Partial<Record<MetricKey, ChartSeriesResponse | null>> = {};
         for (const resp of seriesResp) {
-          // Map backend key back to app key
-          const appKey = METRICS.find((m) =>
-            m.key.toLowerCase() === resp.metricKey ||
-            m.key.toLowerCase().replace(/_/g, '') === resp.metricKey
-          )?.key;
+          const appKey = fromBackendMetricKey(resp.metricKey);
           if (appKey) {
             newApiSeries[appKey] = resp;
           }
         }
+        const systolic = newApiSeries.BLOOD_PRESSURE_SYSTOLIC;
+        const diastolic = newApiSeries.BLOOD_PRESSURE_DIASTOLIC;
+        if (systolic?.points || diastolic?.points) {
+          const diaByBucket = new Map(
+            (diastolic?.points ?? []).map((point) => [point.bucket, point]),
+          );
+          const buckets = new Set([
+            ...(systolic?.points ?? []).map((point) => point.bucket),
+            ...(diastolic?.points ?? []).map((point) => point.bucket),
+          ]);
+          const points = Array.from(buckets)
+            .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())
+            .map((bucket) => {
+              const sys = systolic?.points.find((point) => point.bucket === bucket);
+              const dia = diaByBucket.get(bucket);
+              return {
+                bucket,
+                avg: sys?.avg ?? null,
+                min: sys?.min ?? null,
+                max: sys?.max ?? null,
+                count: (sys?.count ?? 0) + (dia?.count ?? 0),
+                topSource: sys?.topSource ?? dia?.topSource ?? null,
+                topQuality: sys?.topQuality ?? dia?.topQuality ?? null,
+                gap: (sys?.avg == null) && (dia?.avg == null),
+                secondary_avg: dia?.avg ?? null,
+              };
+            });
+          newApiSeries.BLOOD_PRESSURE = {
+            ...(systolic ?? diastolic!),
+            metricKey: 'blood_pressure',
+            totalRawPoints: (systolic?.totalRawPoints ?? 0) + (diastolic?.totalRawPoints ?? 0),
+            points,
+          };
+        }
         setApiSeriesByKey(newApiSeries);
+        setApiError(null);
+        setApiResolved(true);
+        const nonEmpty = Object.entries(newApiSeries).filter(([, v]) => v?.points && v.points.length > 0).length;
+        console.log(`[loadApiChart] ${range} loaded: ${nonEmpty}/${Object.keys(newApiSeries).length} metrics have data, first key=${Object.keys(newApiSeries)[0] ?? 'none'}`);
       } catch (e) {
-        // Non-fatal: fall back to local SQLite data
-        console.warn('[loadApiChart] Failed to fetch from backend, using local data:', e);
+        const msg = e instanceof Error ? e.message : lang === 'vi' ? 'Không tải được dữ liệu từ server' : 'Failed to load chart data from server';
+        setApiError(msg);
+        setApiResolved(true);
+        console.warn('[loadApiChart] Failed to fetch from backend:', msg, e);
       } finally {
         if (!silent) setApiLoading(false);
       }
@@ -1208,7 +1932,7 @@ export default function VitalsScreen() {
         const newLocalAgg: Partial<Record<MetricKey, ChartDataPoint[]>> = {};
         keys.forEach((k, i) => {
           const rows = results[i];
-          newLocalAgg[k] = rows.map((r) => ({
+          const mappedRows = rows.map((r) => ({
             bucket: new Date(r.bucket).toISOString(),
             avg: r.avg,
             min: r.min,
@@ -1217,8 +1941,37 @@ export default function VitalsScreen() {
             topSource: r.topSource,
             topQuality: null,
             gap: false,
+            secondary_avg: r.secondary_avg ?? null,
           }));
+          newLocalAgg[k] = fillChartGaps(mappedRows, bucketForRange(range), since, until);
         });
+        const systolic = newLocalAgg.BLOOD_PRESSURE_SYSTOLIC;
+        const diastolic = newLocalAgg.BLOOD_PRESSURE_DIASTOLIC;
+        const combinedHasRealData = newLocalAgg.BLOOD_PRESSURE?.some((point) => !point.gap && point.avg != null);
+        if (!combinedHasRealData && (systolic || diastolic)) {
+          const diaByBucket = new Map((diastolic ?? []).map((point) => [point.bucket, point]));
+          const buckets = new Set([
+            ...(systolic ?? []).map((point) => point.bucket),
+            ...(diastolic ?? []).map((point) => point.bucket),
+          ]);
+          newLocalAgg.BLOOD_PRESSURE = Array.from(buckets)
+            .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())
+            .map((bucket) => {
+              const sys = systolic?.find((point) => point.bucket === bucket);
+              const dia = diaByBucket.get(bucket);
+              return {
+                bucket,
+                avg: sys?.avg ?? null,
+                min: sys?.min ?? null,
+                max: sys?.max ?? null,
+                count: (sys?.count ?? 0) + (dia?.count ?? 0),
+                topSource: sys?.topSource ?? dia?.topSource ?? null,
+                topQuality: null,
+                gap: (sys?.avg == null) && (dia?.avg == null),
+                secondary_avg: dia?.avg ?? null,
+              };
+            });
+        }
         setLocalAggByKey(newLocalAgg);
       } catch (e) {
         console.warn('[loadLocalAggregatedChart] SQLite aggregation failed:', e);
@@ -1229,27 +1982,73 @@ export default function VitalsScreen() {
     [range, periodOffset, store]
   );
 
+  // ─── Load Per-Source Chart Data (for Comparison / X-Ray Mode) ─────────────────
+  // Calls GET /storage/users/me/chart/{metricKey}/by-source
+  // Returns per-source breakdown per bucket for Range Bar overlay rendering.
+  const loadPerSourceChart = useCallback(
+    async (silent = false) => {
+      // Available for 1w and above when comparison mode is on
+      if (!['1w', '1m', '3m', '6m', '1y'].includes(range)) return;
+      if (!comparisonMode) return; // only load when comparison mode is on
+
+      if (!silent) setPerSourceLoading(true);
+      try {
+        const { since, until } = windowForRange(range, periodOffset);
+        const granularity = granularityForRange(range);
+
+        const resp = await fetchChartSeriesPerSource(
+          selectedKey,
+          since,
+          until,
+          granularity,
+        );
+
+        setPerSourceCache((prev) => ({
+          ...prev,
+          [selectedKey]: resp,
+        }));
+        console.log(`[loadPerSourceChart] ${range} loaded: ${resp.points?.length ?? 0} buckets, has per-source: ${resp.points?.some((p) => p.sources && p.sources.length > 0) ?? false}`);
+      } catch (e) {
+        console.warn('[loadPerSourceChart] Failed to fetch per-source data:', e);
+      } finally {
+        if (!silent) setPerSourceLoading(false);
+      }
+    },
+    [range, periodOffset, selectedKey, comparisonMode]
+  );
+
   useFocusEffect(
     useCallback(() => {
       void load(false);
       void loadApiChart(false);
       void loadLocalAggregatedChart(false);
+      void loadPerSourceChart(false);
       const iv = setInterval(() => {
         void load(true);
         void loadApiChart(true);
         void loadLocalAggregatedChart(true);
+        void loadPerSourceChart(true);
       }, 15000);
       return () => clearInterval(iv);
-    }, [load, loadApiChart, loadLocalAggregatedChart])
+    }, [load, loadApiChart, loadLocalAggregatedChart, loadPerSourceChart])
   );
 
   useEffect(() => { void load(false); }, [load]);
+  // Reload per-source data when comparison mode or range changes
+  useEffect(() => {
+    void loadPerSourceChart(false);
+  }, [loadPerSourceChart]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([load(false), loadApiChart(false), loadLocalAggregatedChart(false)]);
+    await Promise.all([
+      load(false),
+      loadApiChart(false),
+      loadLocalAggregatedChart(false),
+      loadPerSourceChart(false),
+    ]);
     setRefreshing(false);
-  }, [load, loadApiChart, loadLocalAggregatedChart]);
+  }, [load, loadApiChart, loadLocalAggregatedChart, loadPerSourceChart]);
 
   // Manual save
   const handleSave = useCallback(
@@ -1267,7 +2066,7 @@ export default function VitalsScreen() {
         device_name: 'MANUAL_ENTRY',
         metric_type: selectedKey as BoracleMetricType,
         payload: {
-          value: config.hasSecondary ? (secondary ?? value) : value,
+          value,
           secondary_values: secVals,
         },
         unit: (lang === 'vi' ? config.unitVi : config.unitEn) as BoraclePayload['unit'],
@@ -1306,51 +2105,92 @@ export default function VitalsScreen() {
   const useLocalAgg = ['1d', '1w'].includes(range);
   const apiSeriesForKey = apiSeriesByKey[selectedKey];
   const localAggForKey = localAggByKey[selectedKey];
+  const perSourceForKey = perSourceCache[selectedKey];
 
-  // Normalize a source string to SourceKey for consistent comparison
-  const toSourceKey = (src: string | null | undefined): string => {
-    if (!src) return 'DEFAULT';
-    const upper = src.toUpperCase();
-    if (upper.includes('APPLE') || upper.includes('HEALTHKIT')) return 'HEALTH_KIT';
-    if (upper.includes('HEALTH_CONNECT')) return 'HEALTH_CONNECT';
-    if (upper.includes('POLAR') || upper.includes('HR10')) return 'POLAR_H10';
-    if (upper.includes('BLE') && !upper.includes('POLAR')) return 'BLE';
-    if (upper.includes('MANUAL')) return 'MANUAL_ENTRY';
-    if (upper.includes('DERIVED')) return 'DERIVED';
-    return 'DEFAULT';
-  };
+  // Collect all unique sources across all buckets for the comparison legend.
+  // Normalize backend source keys (e.g. APPLE_HEALTH = HEALTH_KIT = Apple Health).
+  const allSourcesInWindow = useMemo((): string[] => {
+    if (!perSourceForKey?.points) return [];
+    const srcs = new Set<string>();
+    for (const pt of perSourceForKey.points) {
+      if (pt.sources) {
+        for (const s of pt.sources) {
+          // Merge APPLE_HEALTH and HEALTH_KIT into a single key for the legend
+          if (s.source === 'APPLE_HEALTH' || s.source === 'HEALTH_KIT') {
+            srcs.add('APPLE_HEALTH');
+          } else {
+            srcs.add(s.source);
+          }
+        }
+      }
+    }
+    return Array.from(srcs);
+  }, [perSourceForKey]);
 
   const chartDisplayPoints = useMemo((): ChartDataPoint[] | null => {
     const { since, until } = windowForRange(range, periodOffset);
 
+    // Comparison mode: use the REGULAR API aggregate (same as Tổng quát tab) as the chart display data.
+    // The ALL/combined bar (shown in gray) comes from apiSeriesForKey — this is the "tổng quát" data.
+    // Per-source overlay bars (colored) come from perSourceForKey.points[].sources[].
+    // If the per-source endpoint fails, fall back to the regular API data (chart still renders).
+    if (comparisonMode) {
+      // Use regular API aggregate as the main chart data (same as Tổng quát)
+      if (useApiData && apiSeriesForKey?.points) {
+        const hasRealData = apiSeriesForKey.points.some((p) => !p.gap && p.avg != null);
+        if (hasRealData) return apiSeriesForKey.points;
+      }
+      if (useLocalAgg && localAggForKey) {
+        const hasRealData = localAggForKey.some((p) => p.avg != null);
+        if (hasRealData) return localAggForKey;
+      }
+      // per-source endpoint fallback
+      if (perSourceForKey) {
+        const hasRealData = perSourceForKey.points.some((pt) => !pt.gap && pt.avg != null);
+        if (hasRealData) return perSourceForKey.points;
+      }
+      return null;
+    }
+
     if (useApiData && apiSeriesForKey?.points) {
-      const filtered = sourceFilter === 'ALL'
+      const sourceFiltered = sourceFilter === 'ALL'
         ? apiSeriesForKey.points
-        : apiSeriesForKey.points.filter((p) => toSourceKey(p.topSource) === sourceFilter);
-      return filtered.length > 0 ? filtered : null;
+        : apiSeriesForKey.points.filter((p) => p.gap || toSourceKey(p.topSource) === sourceFilter);
+      const hasRealData = sourceFiltered.some((p) => !p.gap && p.avg != null);
+      return hasRealData ? sourceFiltered : null;
     }
     if (useLocalAgg && localAggForKey) {
-      const filtered = sourceFilter === 'ALL'
+      const sourceFiltered = sourceFilter === 'ALL'
         ? localAggForKey
-        : localAggForKey.filter((p) => toSourceKey(p.topSource) === sourceFilter);
-      return filtered.length > 0 ? filtered : null;
+        : localAggForKey.filter((p) => p.gap || toSourceKey(p.topSource) === sourceFilter);
+      const hasRealData = sourceFiltered.some((p) => p.avg != null);
+      return hasRealData ? sourceFiltered : null;
     }
     // Fallback: raw client-side process (chỉ khi SQLite aggregation thất bại)
     const raw: RawSeriesPoint[] = filteredSeries.map((p) => ({
       ts: p.ts,
       value: p.value,
       sourceKey: p.sourceKey,
+      metricKey: selectedKey,
       unit: p.unit,
       secondary: p.secondary,
       note: p.note,
       dbId: p.dbId,
     }));
     return processRawSeriesForChart(raw, range, since, until);
-  }, [useApiData, apiSeriesForKey, useLocalAgg, localAggForKey, filteredSeries, range, periodOffset, sourceFilter]);
+  }, [useApiData, apiSeriesForKey, useLocalAgg, localAggForKey, filteredSeries, range, periodOffset, sourceFilter, comparisonMode, perSourceForKey]);
 
-  const chartLoading = loading || (useApiData && apiLoading) || (useLocalAgg && localAggLoading);
+  // chartLoading must reflect ALL data sources currently being fetched.
+  // In comparison mode, per-source loading is the primary concern.
+  const chartLoading = loading
+    || (useApiData && apiLoading)
+    || (useLocalAgg && localAggLoading)
+    || (comparisonMode && perSourceLoading);
 
+  // Sources for the legend/filter. In comparison mode, derive from per-source backend data.
+  // Otherwise, use the local SQLite source data.
   const filteredSources = useMemo(() => {
+    if (comparisonMode) return allSourcesInWindow;
     const s = new Set<string>();
     filteredSeries.forEach((p) => s.add(p.sourceKey));
     return Array.from(s);
@@ -1407,6 +2247,11 @@ export default function VitalsScreen() {
       setSourceFilter('ALL');
     }
   }, [activeSources, sourceFilter]);
+
+  // Reset apiResolved when range changes so shimmer always shows
+  useEffect(() => {
+    setApiResolved(false);
+  }, [range, periodOffset]);
 
   useEffect(() => {
     setSelectedPoint(null);
@@ -1487,9 +2332,9 @@ export default function VitalsScreen() {
               <MaterialIcons name="open-in-full" size={18} color={config.accent} style={{ marginLeft: 6 }} />
             </Pressable>
 
-            {/* Range chips */}
+            {/* Range chips — body metrics (weight, BMI, etc.) hide Today */}
             <View style={styles.rangeRow}>
-              {RANGE_OPTIONS.map((r) => (
+              {rangeOptionsForMetric(selectedKey).map((r) => (
                 <Pressable
                   key={r}
                   onPress={() => { setRange(r); setPeriodOffset(0); }}
@@ -1525,40 +2370,131 @@ export default function VitalsScreen() {
               lang={lang}
               accent={config.accent}
               onPrev={() => setPeriodOffset((p) => p - 1)}
-              onNext={() => setPeriodOffset((p) => Math.max(0, p - 1))}
+              onNext={() => setPeriodOffset((p) => Math.max(0, p + 1))}
             />
 
-            {activeSources.length >= 1 && (
+            {/* Mode Toggle: Tổng quát vs Theo nguồn — single row */}
+            {['1w', '1m', '3m', '6m', '1y'].includes(range) && (
               <View style={styles.sourceFilterWrap}>
-                <Text style={[styles.sourceFilterLabel, { color: textSecondary }]}>
-                  {lang === 'vi' ? 'Xem theo nguồn' : 'Filter by source'}
-                </Text>
+                <Pressable
+                  style={[
+                    styles.sourceFilterChip,
+                    {
+                      backgroundColor: !comparisonMode
+                        ? (isDark ? '#10b98122' : '#d1fae5')
+                        : (isDark ? '#1e293b' : '#f1f5f9'),
+                      borderColor: !comparisonMode ? '#10b981' : (isDark ? '#334155' : '#e2e8f0'),
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setComparisonMode(false);
+                    setFocusedSource(null);
+                    setSourceFilter('ALL');
+                  }}
+                >
+                  <MaterialIcons
+                    name="layers"
+                    size={16}
+                    color={!comparisonMode ? '#10b981' : textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.sourceFilterText,
+                      { color: !comparisonMode ? '#10b981' : textSecondary, marginLeft: 6 },
+                    ]}
+                  >
+                    {lang === 'vi' ? 'Tổng quát' : 'Overview'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  style={[
+                    styles.sourceFilterChip,
+                    {
+                      backgroundColor: comparisonMode
+                        ? (isDark ? '#10b98122' : '#d1fae5')
+                        : (isDark ? '#1e293b' : '#f1f5f9'),
+                      borderColor: comparisonMode ? '#10b981' : (isDark ? '#334155' : '#e2e8f0'),
+                      marginLeft: 8,
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setComparisonMode(true);
+                    setFocusedSource(null);
+                    setSourceFilter('ALL');
+                  }}
+                >
+                  <MaterialIcons
+                    name="account-tree"
+                    size={16}
+                    color={comparisonMode ? '#10b981' : textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.sourceFilterText,
+                      { color: comparisonMode ? '#10b981' : textSecondary, marginLeft: 6 },
+                    ]}
+                  >
+                    {lang === 'vi' ? 'Theo nguồn' : 'By Source'}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            {/* Source Legend — comparison mode: ALL chip + per-source chips */}
+            {comparisonMode && allSourcesInWindow.length >= 1 && (
+              <View style={styles.sourceFilterWrap}>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.sourceFilterRow}
                 >
-                  {['ALL', ...activeSources].map((key) => {
-                    const src = key === 'ALL'
-                      ? { color: config.accent, bgColor: `${config.accent}18`, labelVi: 'Tất cả', labelEn: 'All' }
-                      : (SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT);
-                    const active = sourceFilter === key;
+                  {/* ALL chip — when selected, shows combined Tất cả bar in gray, hides per-source bars */}
+                  <Pressable
+                    style={[
+                      styles.sourceFilterChip,
+                      {
+                        backgroundColor: isDark ? '#172033' : '#ffffff',
+                        borderColor: focusedSource === 'ALL_COMBINED' ? '#94a3b8' : borderColor,
+                        opacity: focusedSource !== null && focusedSource !== 'ALL_COMBINED' ? 0.38 : 1.0,
+                      },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setFocusedSource(focusedSource === 'ALL_COMBINED' ? null : 'ALL_COMBINED');
+                      setSelectedPoint(null);
+                    }}
+                  >
+                    <MaterialIcons name="layers" size={12} color={focusedSource === 'ALL_COMBINED' ? '#94a3b8' : textSecondary} />
+                    <Text style={[styles.sourceFilterText, { color: focusedSource === 'ALL_COMBINED' ? '#94a3b8' : textSecondary, marginLeft: 4 }]}>
+                      {lang === 'vi' ? 'Tất cả' : 'All'}
+                    </Text>
+                  </Pressable>
+
+                  {allSourcesInWindow.map((key) => {
+                    const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
+                    const isFocused = focusedSource === key;
+                    const isDimmed = focusedSource !== null && !isFocused;
                     return (
                       <Pressable
                         key={key}
                         style={[
                           styles.sourceFilterChip,
                           {
-                            backgroundColor: active
-                              ? (isDark ? `${src.color}22` : '#ffffff')
-                              : (isDark ? '#172033' : '#ffffff'),
-                            borderColor: active ? src.color : borderColor,
+                            backgroundColor: isDark ? '#172033' : '#ffffff',
+                            borderColor: isFocused ? src.color : borderColor,
+                            opacity: isDimmed ? 0.38 : 1.0,
                           },
                         ]}
-                        onPress={() => setSourceFilter(key)}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setFocusedSource((prev) => prev === key ? null : key);
+                        }}
                       >
                         <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
-                        <Text style={[styles.sourceFilterText, { color: active ? src.color : textSecondary }]}>
+                        <Text style={[styles.sourceFilterText, { color: isFocused ? src.color : textSecondary }]}>
                           {lang === 'vi' ? src.labelVi : src.labelEn}
                         </Text>
                       </Pressable>
@@ -1582,11 +2518,17 @@ export default function VitalsScreen() {
 
             {/* Chart */}
             <View style={[styles.chartWrap, { backgroundColor: isDark ? '#0c1724' : '#ffffff', borderColor }]}>
-              {chartLoading || loading ? (
+              {/* Show loading when any data source is fetching.
+                  In comparison mode, perSourceLoading is the primary signal — it's not gated by
+                  apiResolved so the shimmer shows immediately when user toggles "Theo nguồn". */}
+              {(chartLoading || loading) && (!useApiData || !apiResolved || comparisonMode) ? (
                 <View style={styles.chartLoading}>
-                  <View style={[styles.chartShimmer, { backgroundColor: isDark ? '#1e293b' : '#e2e8f0' }]} />
+                  <ActivityIndicator size="large" color={isDark ? '#60a5fa' : '#2563eb'} />
+                  <Text style={[styles.chartLoadingText, { color: textSecondary }]}>
+                    {lang === 'vi' ? 'Đang tải dữ liệu...' : 'Loading data...'}
+                  </Text>
                 </View>
-              ) : filteredSeries.length === 0 ? (
+              ) : filteredSeries.length === 0 && !useApiData ? (
                 <View style={styles.chartEmpty}>
                   <MaterialIcons name="show-chart" size={36} color={isDark ? '#1e293b' : '#e2e8f0'} />
                   <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
@@ -1594,35 +2536,180 @@ export default function VitalsScreen() {
                       ? (lang === 'vi' ? 'Chưa có dữ liệu' : 'No data yet')
                       : (lang === 'vi' ? 'Nguồn này chưa có dữ liệu trong khoảng đang xem' : 'No data from this source in this range')}
                   </Text>
+                  {useApiData && apiError && (
+                    <Text style={[styles.chartErrorText, { color: '#ef4444' }]}>
+                      {apiError}
+                    </Text>
+                  )}
                 </View>
               ) : (
                 <>
-                  <SourceLegend sources={filteredSources} lang={lang} />
                   {chartDisplayPoints != null && chartDisplayPoints.length > 0 ? (
-                  <VitalChart
-                    points={chartDisplayPoints}
-                    config={config}
-                    selectedPoint={selectedPoint}
-                    onSelectPoint={setSelectedPoint}
-                    width={chartW}
-                    height={chartH}
-                    lang={lang}
-                    range={range}
-                  />
+                    <>
+                      <VitalChart
+                        points={chartDisplayPoints}
+                        config={config}
+                        selectedPoint={selectedPoint}
+                        onSelectPoint={setSelectedPoint}
+                        width={chartW}
+                        height={chartH}
+                        lang={lang}
+                        range={range}
+                        periodOffset={periodOffset}
+                        onSwipeLeft={() => setPeriodOffset((p) => p - 1)}
+                        onSwipeRight={() => setPeriodOffset((p) => Math.max(0, p + 1))}
+                        comparisonMode={comparisonMode}
+                        perSourceForKey={perSourceForKey}
+                        allAggregate={comparisonMode ? (apiSeriesForKey?.points ?? null) : null}
+                        focusedSource={focusedSource}
+                        setFocusedSource={setFocusedSource}
+                        sourceFilter={sourceFilter}
+                      />
+                    </>
                   ) : (
                     <View style={styles.chartEmpty}>
                       <MaterialIcons name="show-chart" size={36} color={isDark ? '#1e293b' : '#e2e8f0'} />
-                      <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
-                        {lang === 'vi' ? 'Chưa có dữ liệu' : 'No data available'}
-                      </Text>
+                      {apiError ? (
+                        <>
+                          <Text style={[styles.chartErrorText, { color: '#ef4444' }]}>
+                            {apiError}
+                          </Text>
+                          <Pressable
+                            onPress={() => { void loadApiChart(false); void load(false); }}
+                            style={[styles.retryButton, { borderColor: '#ef4444' }]}
+                          >
+                            <Text style={[styles.retryButtonText, { color: '#ef4444' }]}>
+                              {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                            </Text>
+                          </Pressable>
+                        </>
+                      ) : (
+                        <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
+                          {lang === 'vi' ? 'Chưa có dữ liệu trong khoảng này' : 'No data available in this range'}
+                        </Text>
+                      )}
                     </View>
                   )}
                 </>
               )}
             </View>
 
+            {/* ── Debug Panel ─────────────────────────────────────── */}
+            <View style={[styles.debugPanel, { backgroundColor: isDark ? '#0f172a' : '#f8fafc', borderColor: isDark ? '#334155' : '#e2e8f0' }]}>
+              <View style={styles.debugPanelHeader}>
+                <MaterialIcons name="bug-report" size={14} color={isDark ? '#60a5fa' : '#3b82f6'} />
+                <Text style={[styles.debugPanelTitle, { color: isDark ? '#60a5fa' : '#3b82f6' }]}>
+                  Debug · {range} · offset={periodOffset}
+                </Text>
+              </View>
+
+              {/* Window info */}
+              {(() => {
+                const win = windowForRange(range, periodOffset);
+                const since = new Date(win.since);
+                const until = new Date(win.until);
+                return (
+                  <View style={styles.debugSection}>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      Window: {since.toLocaleDateString('vi-VN')} → {until.toLocaleDateString('vi-VN')}
+                    </Text>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      Source: {useApiData ? 'Backend API' : useLocalAgg ? 'SQLite Agg' : 'Raw SQLite'} · Granularity: {granularityForRange(range)}
+                    </Text>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      Chart pts: {chartDisplayPoints?.length ?? 0} · Raw series: {filteredSeries.length}
+                    </Text>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      Comparison: {comparisonMode ? 'ON' : 'OFF'} · Per-source cache: {perSourceForKey ? `${perSourceForKey.points.length} buckets` : 'null'}
+                    </Text>
+                  </View>
+                );
+              })()}
+
+              {/* Bucket data table */}
+              {(chartDisplayPoints ?? []).map((pt, i) => {
+                const d = new Date(pt.bucket);
+                const dateStr = `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}`;
+                const srcColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
+                const isRange = pt.min != null && pt.max != null && (pt.min !== pt.max);
+
+                return (
+                  <View key={`dbg-${i}`} style={[styles.debugRow, { borderBottomColor: isDark ? '#1e293b' : '#f1f5f9' }]}>
+                    {/* Date */}
+                    <Text style={[styles.debugDate, { color: isDark ? '#94a3b8' : '#64748b' }]}>{dateStr}</Text>
+
+                    {/* Bar visual (tiny range bar) */}
+                    <View style={styles.debugBarVisual}>
+                      {isRange ? (
+                        <View style={styles.debugBarContainer}>
+                          <View style={[styles.debugBarFill, {
+                            backgroundColor: srcColor,
+                            height: 6,
+                            width: `${Math.min(100, Math.max(4, ((pt.max! - pt.min!) / 200) * 100))}%`,
+                            marginLeft: `${Math.min(90, Math.max(0, (pt.min! / 200) * 100))}%`,
+                          }]} />
+                          <View style={[styles.debugBarMinDot, { backgroundColor: srcColor }]} />
+                        </View>
+                      ) : (
+                        <View style={[styles.debugDot, { backgroundColor: srcColor }]} />
+                      )}
+                    </View>
+
+                    {/* Values */}
+                    <View style={styles.debugValues}>
+                      <Text style={[styles.debugAvg, { color: isDark ? '#e2e8f0' : '#1e293b' }]}>
+                        {pt.avg != null ? pt.avg.toFixed(1) : '—'}
+                      </Text>
+                      {isRange && (
+                        <Text style={[styles.debugMinMax, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                          [{pt.min!.toFixed(0)} – {pt.max!.toFixed(0)}]
+                        </Text>
+                      )}
+                    </View>
+
+                    {/* Source badge */}
+                    <View style={[styles.debugSrcBadge, { backgroundColor: `${srcColor}22` }]}>
+                      <Text style={[styles.debugSrcText, { color: srcColor }]}>
+                        {pt.topSource?.replace(/_/g, ' ').slice(0, 8) ?? '?'}
+                      </Text>
+                    </View>
+
+                    {/* Count */}
+                    <Text style={[styles.debugCount, { color: isDark ? '#475569' : '#9ca3af' }]}>
+                      ×{pt.count}
+                    </Text>
+                  </View>
+                );
+              })}
+
+              {/* Per-source breakdown for comparison mode */}
+              {comparisonMode && perSourceForKey?.points && perSourceForKey.points.some((pt) => pt.sources && pt.sources.length > 0) && (
+                <View style={styles.debugSection}>
+                  <Text style={[styles.debugLabel, { color: isDark ? '#10b981' : '#059669' }]}>
+                    Per-Source Breakdown:
+                  </Text>
+                  {perSourceForKey.points.slice(0, 10).map((pt, i) => {
+                    const d = new Date(pt.bucket);
+                    const dateStr = `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}`;
+                    return (
+                      <View key={`ps-${i}`}>
+                        <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                          {dateStr} · ALL avg={pt.avg?.toFixed(1)} [{pt.min}–{pt.max}]
+                        </Text>
+                        {pt.sources?.map((s, si) => (
+                          <Text key={si} style={[styles.debugSubLabel, { color: resolveChartSourceColor(s.source) }]}>
+                            {'  '}↳ {s.source.replace(/_/g, ' ').slice(0, 12)}: avg={s.avg?.toFixed(1)} [{s.min?.toFixed(0)}–{s.max?.toFixed(0)}] ×{s.count}
+                          </Text>
+                        ))}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+
             {/* Stats */}
-            <StatsRow points={filteredSeries} config={config} lang={lang} />
+            <StatsRow chartPoints={chartDisplayPoints} config={config} lang={lang} />
           </View>
 
           {/* ── History Log ─────────────────────────────────────── */}
@@ -1919,10 +3006,14 @@ const styles = StyleSheet.create({
     margin: 12, borderRadius: 16, padding: 10, minHeight: 220, borderWidth: 1,
     shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 12, elevation: 2,
   },
-  chartLoading: { height: 200, justifyContent: 'center' },
+  chartLoading: { height: 200, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  chartLoadingText: { fontSize: 14, fontWeight: '500' },
   chartShimmer: { height: 160, borderRadius: 12, marginHorizontal: 8, opacity: 0.5 },
   chartEmpty: { height: 200, alignItems: 'center', justifyContent: 'center', gap: 8 },
   chartEmptyText: { fontSize: 13, fontWeight: '600' },
+  chartErrorText: { fontSize: 12, fontWeight: '500', textAlign: 'center', paddingHorizontal: 16 },
+  retryButton: { marginTop: 8, paddingHorizontal: 16, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
+  retryButtonText: { fontSize: 13, fontWeight: '600' },
 
   // Legend
   legendRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 4, paddingHorizontal: 4 },
@@ -1942,6 +3033,8 @@ const styles = StyleSheet.create({
   tooltipSrc: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
   tooltipSrcText: { fontSize: 10, fontWeight: '800' },
   tooltipNote: { marginTop: 5, color: 'rgba(255,255,255,0.72)', fontSize: 10, fontWeight: '600', lineHeight: 14 },
+  tooltipRange: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  tooltipCount: { fontSize: 10, fontWeight: '500', marginTop: 2 },
 
   // Source filter / insight
   sourceFilterWrap: { paddingHorizontal: 14, paddingTop: 10, gap: 7 },
@@ -2111,4 +3204,33 @@ const styles = StyleSheet.create({
     paddingVertical: 14, alignItems: 'center', justifyContent: 'center', gap: 6,
   },
   btnSaveText: { fontSize: 15, fontWeight: '800', color: '#fff' },
+
+  // Debug panel
+  debugPanel: {
+    marginHorizontal: 16, marginTop: 12, marginBottom: 24,
+    borderRadius: 16, padding: 12,
+    borderWidth: 1,
+  },
+  debugPanelHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
+  debugPanelTitle: { fontSize: 12, fontWeight: '700' },
+  debugSection: { marginBottom: 8, gap: 2 },
+  debugLabel: { fontSize: 10, fontWeight: '500', fontFamily: 'monospace' },
+  debugSubLabel: { fontSize: 10, fontWeight: '500', fontFamily: 'monospace', marginLeft: 8 },
+  debugRow: {
+    flexDirection: 'row', alignItems: 'center',
+    paddingVertical: 4, borderBottomWidth: 1,
+    gap: 6,
+  },
+  debugDate: { width: 36, fontSize: 10, fontWeight: '600', fontFamily: 'monospace' },
+  debugBarVisual: { width: 80, height: 12, justifyContent: 'center' },
+  debugBarContainer: { height: 6, backgroundColor: 'transparent', position: 'relative', justifyContent: 'center' },
+  debugBarFill: { position: 'absolute', borderRadius: 3 },
+  debugBarMinDot: { position: 'absolute', width: 5, height: 5, borderRadius: 2.5 },
+  debugDot: { width: 8, height: 8, borderRadius: 4 },
+  debugValues: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  debugAvg: { fontSize: 11, fontWeight: '700', fontFamily: 'monospace', width: 40 },
+  debugMinMax: { fontSize: 10, fontWeight: '500', fontFamily: 'monospace' },
+  debugSrcBadge: { borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  debugSrcText: { fontSize: 8, fontWeight: '600', fontFamily: 'monospace' },
+  debugCount: { fontSize: 9, fontWeight: '500', fontFamily: 'monospace', width: 28, textAlign: 'right' },
 });

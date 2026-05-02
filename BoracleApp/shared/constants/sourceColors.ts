@@ -33,6 +33,13 @@ export const SOURCE_CONFIG: Record<string, SourceInfo> = {
     labelVi: 'Apple Health',
     labelEn: 'Apple Health',
   },
+  // 'APPLE_HEALTH' is returned by the backend per-source endpoint instead of 'HEALTH_KIT'
+  APPLE_HEALTH: {
+    color: '#3b82f6',
+    bgColor: '#dbeafe',
+    labelVi: 'Apple Health',
+    labelEn: 'Apple Health',
+  },
   HEALTH_CONNECT: {
     color: '#06b6d4', // Cyan
     bgColor: '#cffafe',
@@ -45,6 +52,13 @@ export const SOURCE_CONFIG: Record<string, SourceInfo> = {
     labelVi: 'Thiết bị đeo',
     labelEn: 'Wearable',
   },
+  // 'CONSUMER_WEARABLE' is returned by the backend per-source endpoint for BLE/wearable devices
+  CONSUMER_WEARABLE: {
+    color: '#ef4444',
+    bgColor: '#fee2e2',
+    labelVi: 'Thiết bị đeo',
+    labelEn: 'Wearable',
+  },
   POLAR_H10: {
     color: '#dc2626', // Dark Red
     bgColor: '#fee2e2',
@@ -52,6 +66,13 @@ export const SOURCE_CONFIG: Record<string, SourceInfo> = {
     labelEn: 'Polar H10',
   },
   MANUAL_ENTRY: {
+    color: '#f59e0b', // Yellow/Amber
+    bgColor: '#fef3c7',
+    labelVi: 'Nhập tay',
+    labelEn: 'Manual',
+  },
+  // 'MANUAL' is used by some backend/mock data instead of 'MANUAL_ENTRY'
+  MANUAL: {
     color: '#f59e0b', // Yellow/Amber
     bgColor: '#fef3c7',
     labelVi: 'Nhập tay',
@@ -94,10 +115,10 @@ export function resolveSourceKey(payload: {
 export function resolveChartSourceColor(source: string | null): string {
   if (!source) return SOURCE_CONFIG.DEFAULT.color;
   const upper = source.toUpperCase();
-  if (upper.includes('APPLE') || upper.includes('HEALTHKIT')) return SOURCE_CONFIG.HEALTH_KIT.color;
+  if (upper.includes('APPLE') || upper.includes('HEALTHKIT') || upper === 'APPLE_HEALTH') return SOURCE_CONFIG.HEALTH_KIT.color;
   if (upper.includes('HEALTHCONNECT')) return SOURCE_CONFIG.HEALTH_CONNECT.color;
   if (upper.includes('POLAR') || upper.includes('HR10')) return SOURCE_CONFIG.POLAR_H10.color;
-  if (upper.includes('BLE') && !upper.includes('POLAR')) return SOURCE_CONFIG.BLE.color;
+  if ((upper.includes('BLE') || upper.includes('WEARABLE') || upper === 'CONSUMER_WEARABLE') && !upper.includes('POLAR')) return SOURCE_CONFIG.BLE.color;
   if (upper.includes('MANUAL')) return SOURCE_CONFIG.MANUAL_ENTRY.color;
   if (upper.includes('DERIVED')) return SOURCE_CONFIG.DERIVED.color;
   return SOURCE_CONFIG.DEFAULT.color;

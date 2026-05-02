@@ -150,6 +150,21 @@ function windowForRange(range: MetricRange, offset: number): { since: number; un
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
     return { since: monthStart.getTime(), until: monthEnd.getTime() };
   }
+  if (range === '3m') {
+    const monthStart = new Date(now.getFullYear(), now.getMonth() + offset * 3, 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset * 3 + 3, 1);
+    return { since: monthStart.getTime(), until: monthEnd.getTime() };
+  }
+  if (range === '6m') {
+    const monthStart = new Date(now.getFullYear(), now.getMonth() + offset * 6, 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset * 6 + 6, 1);
+    return { since: monthStart.getTime(), until: monthEnd.getTime() };
+  }
+  if (range === '1y') {
+    const yearStart = new Date(now.getFullYear() + offset, 0, 1);
+    const yearEnd = new Date(now.getFullYear() + offset + 1, 0, 1);
+    return { since: yearStart.getTime(), until: yearEnd.getTime() };
+  }
   const since = startForRange(range) ?? 0;
   return { since, until: Date.now() };
 }

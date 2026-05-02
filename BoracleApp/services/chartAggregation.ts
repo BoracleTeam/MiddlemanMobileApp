@@ -11,6 +11,7 @@
  * Bucket sizes:
  *  - HOURLY  (15-min averages → grouped into hourly buckets for 1d display)
  *  - DAILY   (daily averages for 1w/1m display)
+ *  - WEEKLY  (weekly averages for 3m display)
  *  - MONTHLY (monthly averages for 6m/1y display)
  */
 
@@ -20,11 +21,22 @@ type MetricKey =
   | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
   | 'SPO2' | 'TEMPERATURE'
   | 'STEP_COUNT' | 'ACTIVE_ENERGY_BURNED' | 'WEIGHT' | 'HEIGHT'
-  | 'RESPIRATION_RATE' | 'HEART_RATE_VARIABILITY_SDNN' | 'BLOUCOSE' | 'BODY_FAT_PERCENTAGE'
+  | 'RESPIRATION_RATE' | 'HEART_RATE_VARIABILITY_SDNN' | 'BLOOD_GLUCOSE' | 'BODY_FAT_PERCENTAGE'
   | 'BODY_MASS_INDEX' | 'LEAN_BODY_MASS'
   | 'DISTANCE_WALKING_RUNNING' | 'DISTANCE_CYCLING' | 'FLIGHTS_CLIMBED'
   | 'BASAL_ENERGY_BURNED' | 'EXERCISE_TIME' | 'CYCLING_POWER';
 import type { ChartDataPoint, ChartSeriesResponse } from './chartService';
+
+const CUMULATIVE_METRICS = new Set<string>([
+  'STEP_COUNT',
+  'ACTIVE_ENERGY_BURNED',
+  'DISTANCE_WALKING_RUNNING',
+  'DISTANCE_CYCLING',
+  'FLIGHTS_CLIMBED',
+  'BASAL_ENERGY_BURNED',
+  'EXERCISE_TIME',
+  'CYCLING_POWER',
+]);
 
 // ─── Raw Point ─────────────────────────────────────────────────────────────────
 
@@ -32,6 +44,7 @@ export interface RawSeriesPoint {
   ts: number;         // Unix ms timestamp
   value: number;
   sourceKey: string;  // e.g. 'HEALTH_KIT', 'BLE', 'MANUAL'
+  metricKey?: string;
   unit?: string;
   secondary?: string;
   note?: string;
@@ -40,7 +53,7 @@ export interface RawSeriesPoint {
 
 // ─── Aggregation Config ─────────────────────────────────────────────────────────
 
-export type BucketSize = '15min' | '1hour' | '1day' | '1month';
+export type BucketSize = '15min' | '1hour' | '1day' | '1week' | '1month';
 
 export interface AggregationConfig {
   bucket: BucketSize;
@@ -68,6 +81,8 @@ export function aggregateRawPoints(
   if (points.length === 0) return [];
 
   const sorted = [...points].sort((a, b) => a.ts - b.ts);
+  const metricKey = sorted.find((p) => p.metricKey)?.metricKey;
+  const useSum = metricKey ? CUMULATIVE_METRICS.has(metricKey) : false;
 
   // Build buckets
   const buckets = new Map<string, {
@@ -118,9 +133,10 @@ export function aggregateRawPoints(
         topSource: null,
         topQuality: null,
         gap: true,
+        secondary_avg: null,
       });
     } else {
-      result.push(bucketToChartPoint(b));
+      result.push(bucketToChartPoint(b, useSum));
     }
 
     cursor = nextBucketStart(cursor, bucketSize);
@@ -136,10 +152,10 @@ function bucketToChartPoint(b: {
   qualities: Record<string, number>;
   rawCount: number;
   ts: number;
-}): ChartDataPoint {
+}, useSum: boolean): ChartDataPoint {
   const vals = b.values;
   const sum  = vals.reduce((a, v) => a + v, 0);
-  const avg  = sum / vals.length;
+  const avg  = useSum ? sum : sum / vals.length;
   const min  = Math.min(...vals);
   const max  = Math.max(...vals);
 
@@ -158,6 +174,50 @@ function bucketToChartPoint(b: {
   };
 }
 
+export function fillChartGaps(
+  rows: ChartDataPoint[],
+  bucketSize: BucketSize,
+  windowStart: number,
+  windowEnd: number,
+): ChartDataPoint[] {
+  const byBucket = new Map(
+    rows.map((row) => [
+      String(timestampToBucketStart(new Date(row.bucket).getTime(), bucketSize)),
+      row,
+    ]),
+  );
+  const result: ChartDataPoint[] = [];
+  let cursor = timestampToBucketStart(windowStart, bucketSize);
+  const endBucket = timestampToBucketStart(windowEnd - 1, bucketSize);
+
+  while (cursor <= endBucket) {
+    const existing = byBucket.get(String(cursor));
+    result.push(existing ?? {
+      bucket: new Date(cursor).toISOString(),
+      avg: null,
+      min: null,
+      max: null,
+      count: 0,
+      topSource: null,
+      topQuality: null,
+      gap: true,
+      secondary_avg: null,
+    });
+    cursor = nextBucketStart(cursor, bucketSize);
+  }
+
+  return result;
+}
+
+export function bucketForRange(range: string): BucketSize {
+  return range === '1d' ? '1hour' :
+    range === '1w' ? '1day' :
+    range === '1m' ? '1day' :
+    range === '3m' ? '1week' :
+    range === '6m' ? '1week' :
+    '1month';
+}
+
 // ─── Timestamp Helpers ─────────────────────────────────────────────────────────
 
 export function timestampToBucketStart(ts: number, bucket: BucketSize): number {
@@ -174,6 +234,11 @@ export function timestampToBucketStart(ts: number, bucket: BucketSize): number {
     case '1day': {
       return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     }
+    case '1week': {
+      const dow = d.getDay();
+      const mondayOffset = dow === 0 ? 6 : dow - 1;
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - mondayOffset, 0, 0, 0, 0).getTime();
+    }
     case '1month': {
       return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
     }
@@ -185,8 +250,12 @@ export function nextBucketStart(ts: number, bucket: BucketSize): number {
   switch (bucket) {
     case '15min': return ts + 15 * 60 * 1000;
     case '1hour': return ts + 60 * 60 * 1000;
-    case '1day':  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-    case '1month': return new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime();
+    case '1day':  return ts + 86400000;
+    case '1week':  return ts + 7 * 86400000;
+    case '1month': {
+      const y = d.getFullYear(), m = d.getMonth();
+      return new Date(m === 11 ? y + 1 : y, m === 11 ? 0 : m + 1, 1).getTime();
+    }
   }
 }
 
@@ -202,12 +271,7 @@ export function processRawSeriesForChart(
   windowStart: number,
   windowEnd: number,
 ): ChartDataPoint[] {
-  const bucket: BucketSize =
-    range === '1d' ? '1hour' :
-    range === '1w' ? '1hour' :
-    range === '1m' ? '1day' :
-    range === '3m' ? '1day' :
-    '1month';
+  const bucket = bucketForRange(range);
 
   return aggregateRawPoints(rawPoints, bucket, windowStart, windowEnd);
 }
@@ -232,7 +296,9 @@ export function mergeChartSeries(
     const localAggregated = aggregateRawPoints(
       localPoints,
       apiResponse.granularity === 'HOURLY' ? '1hour' :
-      apiResponse.granularity === 'DAILY'   ? '1day' : '1month',
+      apiResponse.granularity === 'DAILY'   ? '1day'  :
+      apiResponse.granularity === 'WEEKLY'  ? '1week' :
+      '1month',
       new Date(apiResponse.windowStart).getTime(),
       new Date(apiResponse.windowEnd).getTime(),
     );

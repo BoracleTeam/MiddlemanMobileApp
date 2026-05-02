@@ -9,6 +9,7 @@ export interface SqliteAggregationRow {
   max: number | null;
   count: number;
   topSource: string;
+  secondary_avg?: number | null; // diastolic blood pressure
 }
 
 const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
@@ -681,10 +682,16 @@ export class SqlitePayloadStore {
       const stmt = db.prepareSync(`
         SELECT
           (timestamp / 3600000) * 3600000   AS bucket,
-          AVG(CAST(json_extract(payload_json, '$.value') AS REAL)) AS avg_value,
+          CASE
+            WHEN metric_type IN ('STEP_COUNT','ACTIVE_ENERGY_BURNED','DISTANCE_WALKING_RUNNING','DISTANCE_CYCLING','FLIGHTS_CLIMBED','BASAL_ENERGY_BURNED','EXERCISE_TIME','CYCLING_POWER')
+              THEN SUM(CAST(json_extract(payload_json, '$.value') AS REAL))
+            ELSE AVG(CAST(json_extract(payload_json, '$.value') AS REAL))
+          END AS avg_value,
           MIN(CAST(json_extract(payload_json, '$.value') AS REAL)) AS min_value,
           MAX(CAST(json_extract(payload_json, '$.value') AS REAL)) AS max_value,
           COUNT(*)                            AS point_count,
+          AVG(CAST(json_extract(payload_json, '$.secondary_values.diastolic_mmHg') AS REAL))
+                                               AS secondary_avg,
           (
             SELECT device_name
             FROM payloads p2
@@ -711,6 +718,7 @@ export class SqlitePayloadStore {
         min_value: number | null;
         max_value: number | null;
         point_count: number;
+        secondary_avg: number | null;
         top_source: string | null;
       }>([metricType, sinceMs, untilMs, metricType, sinceMs, untilMs]);
 
@@ -722,6 +730,7 @@ export class SqlitePayloadStore {
         max: row.max_value ?? null,
         count: row.point_count,
         topSource: row.top_source ?? 'UNKNOWN',
+        secondary_avg: row.secondary_avg,
       }));
     } catch {
       return [];
@@ -742,10 +751,16 @@ export class SqlitePayloadStore {
       const stmt = db.prepareSync(`
         SELECT
           (timestamp / 86400000) * 86400000  AS bucket,
-          AVG(CAST(json_extract(payload_json, '$.value') AS REAL)) AS avg_value,
+          CASE
+            WHEN metric_type IN ('STEP_COUNT','ACTIVE_ENERGY_BURNED','DISTANCE_WALKING_RUNNING','DISTANCE_CYCLING','FLIGHTS_CLIMBED','BASAL_ENERGY_BURNED','EXERCISE_TIME','CYCLING_POWER')
+              THEN SUM(CAST(json_extract(payload_json, '$.value') AS REAL))
+            ELSE AVG(CAST(json_extract(payload_json, '$.value') AS REAL))
+          END AS avg_value,
           MIN(CAST(json_extract(payload_json, '$.value') AS REAL)) AS min_value,
           MAX(CAST(json_extract(payload_json, '$.value') AS REAL)) AS max_value,
           COUNT(*)                            AS point_count,
+          AVG(CAST(json_extract(payload_json, '$.secondary_values.diastolic_mmHg') AS REAL))
+                                               AS secondary_avg,
           (
             SELECT device_name
             FROM payloads p2
@@ -772,6 +787,7 @@ export class SqlitePayloadStore {
         min_value: number | null;
         max_value: number | null;
         point_count: number;
+        secondary_avg: number | null;
         top_source: string | null;
       }>([metricType, sinceMs, untilMs, metricType, sinceMs, untilMs]);
 
@@ -783,6 +799,7 @@ export class SqlitePayloadStore {
         max: row.max_value ?? null,
         count: row.point_count,
         topSource: row.top_source ?? 'UNKNOWN',
+        secondary_avg: row.secondary_avg,
       }));
     } catch {
       return [];

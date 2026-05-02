@@ -500,28 +500,41 @@ function NotificationBanner({
    ============================================================ */
 
 /** System-level status dot with label. */
-function SystemStatusDot({
+/**
+ * Compact pill showing system health status with color + label.
+ * E.g. a green dot with "All good" text inside a small rounded chip.
+ */
+function SystemStatusPill({
   status,
-  t,
+  isDark,
 }: {
   status: SystemHealthStatus;
-  t: (key: string) => string;
+  isDark: boolean;
 }) {
   const colorMap: Record<SystemHealthStatus, string> = {
     ok: '#22c55e',
     degraded: '#f59e0b',
     offline: '#ef4444',
   };
-  const keyMap: Record<SystemHealthStatus, string> = {
-    ok: 'home.status.systemOk',
-    degraded: 'home.status.systemDegraded',
-    offline: 'home.status.systemOffline',
+  const labelMap: Record<SystemHealthStatus, { vi: string; en: string }> = {
+    ok: { vi: 'Hệ thống tốt', en: 'All good' },
+    degraded: { vi: 'Không ổn định', en: 'Unstable' },
+    offline: { vi: 'Mất kết nối', en: 'Offline' },
+  };
+  const bgMap: Record<SystemHealthStatus, string> = {
+    ok: 'rgba(34,197,94,0.12)',
+    degraded: 'rgba(245,158,11,0.12)',
+    offline: 'rgba(239,68,68,0.12)',
   };
 
+  const label = isDark ? labelMap[status].en : labelMap[status].vi;
+  const color = colorMap[status];
+  const bg = bgMap[status];
+
   return (
-    <View style={styles.statusDotWrap}>
-      <View style={[styles.statusDot, { backgroundColor: colorMap[status] }]} />
-      <Text style={styles.statusDotLabel}>{t(keyMap[status])}</Text>
+    <View style={[styles.statusPill, { backgroundColor: bg }]}>
+      <View style={[styles.statusPillDot, { backgroundColor: color }]} />
+      <Text style={[styles.statusPillLabel, { color }]}>{label}</Text>
     </View>
   );
 }
@@ -1683,28 +1696,76 @@ export default function HomeScreen() {
           />
         }>
         {/* ---- APP BAR ---- */}
-        <View
-          style={[
-            styles.appBar,
-            {
-              backgroundColor: ui.appBarBg,
-              borderBottomColor: ui.appBarBorder,
-            },
-          ]}>
-          <View style={styles.appBarLeft}>
-            <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
-              {greetingText}
-            </Text>
-            <SystemStatusDot
-              status={systemStatus}
-              t={t as (key: string) => string}
-            />
-          </View>
-          <View style={styles.appBarRight}>
+        <View style={[styles.appBarWrap, { backgroundColor: ui.appBarBg }]}>
+          <View
+            style={[
+              styles.appBar,
+              {
+                backgroundColor: ui.appBarBg,
+              },
+            ]}>
+            {/* LEFT — User avatar with gradient ring */}
+            <View style={styles.appBarAvatarRing}>
+              <Pressable
+                onPress={() => router.push('/profile')}
+                style={({ pressed }) => [
+                  pressed && styles.cardPressed,
+                ]}
+                accessibilityLabel="Profile"
+                accessibilityRole="button">
+                {avatarUri ? (
+                  <Image
+                    source={{ uri: avatarUri }}
+                    style={styles.appBarAvatar}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.appBarAvatarFallback, { backgroundColor: ui.chipBg }]}>
+                    <MaterialIcons name="person" size={18} color={ui.textSecondary} />
+                  </View>
+                )}
+                <View style={[styles.appBarAvatarOnlineDot, { borderColor: ui.appBarBg }]} />
+              </Pressable>
+            </View>
+
+            {/* CENTER — Greeting + user name + system status */}
+            <View style={styles.appBarCenter}>
+              {/* Time-of-day icon + greeting + name */}
+              <View style={styles.greetingRow}>
+                <View style={styles.greetingRowInner}>
+                  <MaterialIcons
+                    name={greetingKey === 'home.greeting.morning' ? 'wb-sunny' : greetingKey === 'home.greeting.afternoon' ? 'wb-twilight' : 'nightlight'}
+                    size={13}
+                    color="#f59e0b"
+                    style={{ marginTop: 1 }}
+                  />
+                  <Text
+                    style={[styles.greetingText, { color: ui.textPrimary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.65}>
+                    {t(greetingKey)}
+                  </Text>
+                  {userName && (
+                    <Text
+                      style={[styles.greetingName, { color: ui.accent }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.65}>
+                      , {userName}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              {/* System status pill */}
+              <SystemStatusPill status={systemStatus} isDark={isDark} />
+            </View>
+
+            {/* RIGHT — Notification bell */}
             <Pressable
               onPress={() => {}}
               style={({ pressed }) => [
-                styles.notificationBellBtn,
+                styles.appBarNotifBtn,
                 { backgroundColor: ui.chipBg },
                 pressed && styles.cardPressed,
               ]}
@@ -1712,28 +1773,13 @@ export default function HomeScreen() {
               accessibilityRole="button">
               <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
               {alerts.length > 0 && (
-                <View style={styles.notificationBadge}>
-                  <Text style={styles.notificationBadgeText}>
+                <View style={styles.appBarNotifBadge}>
+                  <Text style={styles.appBarNotifBadgeText}>
                     {alerts.length > 9 ? '9+' : alerts.length}
                   </Text>
                 </View>
               )}
             </Pressable>
-            {avatarUri ? (
-              <Image
-                source={{ uri: avatarUri }}
-                style={styles.appBarAvatar}
-                contentFit="cover"
-              />
-            ) : (
-              <View
-                style={[
-                  styles.appBarAvatarFallback,
-                  { backgroundColor: ui.chipBg },
-                ]}>
-                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
-              </View>
-            )}
           </View>
         </View>
 
@@ -2415,17 +2461,148 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: 24,
   },
+  appBarWrap: {
+    borderRadius: 18,
+    overflow: 'hidden',
+    marginHorizontal: 4,
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
   appBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    marginBottom: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   appBarLeft: { flex: 1, gap: 4 },
   appBarRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+
+  /* ---- App Bar: New Premium Layout ---- */
+  appBarAvatarRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.15)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+  },
+  appBarAvatarOnlineDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    backgroundColor: '#22c55e',
+    borderWidth: 2,
+  },
+  appBarCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    gap: 3,
+    overflow: 'hidden',
+  },
+  greetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  greetingRowInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  greetingText: {
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  greetingName: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  appBarNotifBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  appBarNotifBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: '#ef4444',
+    borderRadius: 999,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+    borderWidth: 2,
+    borderColor: '#fff',
+  },
+  appBarNotifBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 12,
+  },
+
+  /* ---- System Status Pill ---- */
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    gap: 5,
+  },
+  statusPillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  statusPillLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.1,
+  },
+
+  /* ---- Deprecated (kept for ref) ---- */
+  statusDotWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusDotLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+  },
   notificationBellBtn: {
     width: 38,
     height: 38,
@@ -2453,26 +2630,6 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     lineHeight: 12,
-  },
-  greetingText: {
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  statusDotWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  statusDotLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#94a3b8',
   },
   appBarAvatar: {
     width: 38,

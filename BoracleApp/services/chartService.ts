@@ -6,7 +6,7 @@
  *
  * - 1d / 1w  → SQLite (offline-first, no loading spinner)
  * - 1d / 1w  → SQLite (offline-first, no loading spinner)
- * - 1m / 3m / 6m / 1y → Backend API (DAILY/MONTHLY buckets)
+ * - 1m / 3m / 6m / 1y → Backend API (DAILY/WEEKLY/MONTHLY buckets)
  */
 
 import { apiCall } from './apiClient';
@@ -25,7 +25,7 @@ type MetricKey =
 
 // ─── Backend Types ─────────────────────────────────────────────────────────────
 
-export type AggregationGranularity = 'HOURLY' | 'DAILY' | 'MONTHLY';
+export type AggregationGranularity = 'HOURLY' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 
 export interface ChartDataPoint {
   bucket: string;   // ISO-8601 timestamp
@@ -36,6 +36,7 @@ export interface ChartDataPoint {
   topSource: string | null;
   topQuality: string | null;
   gap: boolean;
+  secondary_avg?: number | null; // for blood pressure diastolic
 }
 
 export interface ChartSeriesResponse {
@@ -48,6 +49,54 @@ export interface ChartSeriesResponse {
   points: ChartDataPoint[];
 }
 
+// ─── Per-Source Response Types ─────────────────────────────────────────────────
+
+/**
+ * Per-source data within a single bucket (from /by-source endpoint).
+ * Each bucket may contain 1-N sources (Polar H10, HealthKit, Manual...).
+ */
+export interface PerSourceDataPoint {
+  source: string;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+  count: number;
+  quality: string | null;
+  confidenceScore: number | null;
+}
+
+/**
+ * A single aggregated bucket from the per-source endpoint.
+ * Contains both the "ALL" aggregate (avg/min/max across all sources)
+ * and a per-source breakdown array.
+ */
+export interface PerSourceBucketPoint {
+  bucket: string;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+  count: number;
+  topSource: string | null;
+  topQuality: string | null;
+  gap: boolean;
+  secondary_avg?: number | null; // for blood pressure diastolic (BLOOD_PRESSURE uses range chart, not range-bar)
+  sources: PerSourceDataPoint[] | null; // null when gap = true
+}
+
+/**
+ * Full response from GET /storage/users/me/chart/{metricKey}/by-source.
+ * Used for X-Ray / Comparison Mode rendering.
+ */
+export interface ChartSeriesPerSourceResponse {
+  userId: number;
+  metricKey: string;
+  granularity: AggregationGranularity;
+  windowStart: string;
+  windowEnd: string;
+  totalRawPoints: number;
+  points: PerSourceBucketPoint[];
+}
+
 // Re-export for consumers that import from chartService
 export { resolveChartSourceColor };
 
@@ -57,8 +106,7 @@ export { resolveChartSourceColor };
  * Maps app metric keys (HEART_RATE, SPO2, etc.) to backend metric keys.
  * Backend uses snake_case: heart_rate, spo2, etc.
  */
-export function toBackendMetricKey(key: MetricKey): string {
-  const MAP: Partial<Record<MetricKey, string>> = {
+const METRIC_KEY_TO_BACKEND: Partial<Record<MetricKey, string>> = {
     HEART_RATE:                    'heart_rate',
     RESTING_HEART_RATE:             'resting_heart_rate',
     WALKING_HEART_RATE_AVERAGE:     'walking_heart_rate_average',
@@ -83,8 +131,24 @@ export function toBackendMetricKey(key: MetricKey): string {
     BASAL_ENERGY_BURNED:            'basal_energy_burned',
     EXERCISE_TIME:                  'exercise_time',
     CYCLING_POWER:                  'cycling_power',
-  };
-  return MAP[key] ?? key.toLowerCase();
+};
+
+/**
+ * Maps app metric keys (HEART_RATE, SPO2, etc.) to backend metric keys.
+ * Backend uses snake_case: heart_rate, spo2, etc.
+ */
+export function toBackendMetricKey(key: MetricKey): string {
+  return METRIC_KEY_TO_BACKEND[key] ?? key.toLowerCase();
+}
+
+export function fromBackendMetricKey(key: string): MetricKey | null {
+  const normalized = key.trim().toLowerCase();
+  const found = (Object.entries(METRIC_KEY_TO_BACKEND) as [MetricKey, string][])
+    .find(([, backendKey]) => backendKey === normalized);
+  if (found) return found[0];
+
+  const fallback = normalized.toUpperCase() as MetricKey;
+  return Object.prototype.hasOwnProperty.call(METRIC_KEY_TO_BACKEND, fallback) ? fallback : null;
 }
 
 // ─── Granularity Resolution ────────────────────────────────────────────────────
@@ -92,12 +156,14 @@ export function toBackendMetricKey(key: MetricKey): string {
 export function granularityForRange(range: string): AggregationGranularity {
   switch (range) {
     case '1d':
-    case '1w':
       return 'HOURLY';
+    case '1w':
+      return 'DAILY';
     case '1m':
+      return 'DAILY';
     case '3m':
     case '6m':
-      return 'DAILY';
+      return 'WEEKLY';
     case '1y':
     default:
       return 'MONTHLY';
@@ -121,8 +187,11 @@ export async function fetchChartSeries(
   granularity: AggregationGranularity,
 ): Promise<ChartSeriesResponse> {
   const backendKey = toBackendMetricKey(metricKey);
-  const start = new Date(since).toISOString();
-  const end   = new Date(until).toISOString();
+  // Use local time strings to avoid timezone shifting.
+  // Frontend times are already in local TZ — converting to ISO would shift by local offset.
+  // Backend uses @DateTimeFormat(iso = ISO.DATE_TIME) which accepts both Z and offset formats.
+  const start = formatLocalISO(new Date(since));
+  const end   = formatLocalISO(new Date(until));
 
   return apiCall<ChartSeriesResponse>(
     `/storage/users/me/chart/${encodeURIComponent(backendKey)}` +
@@ -150,8 +219,8 @@ export async function fetchBatchChartSeries(
   if (metricKeys.length === 0) return [];
 
   const backendKeys = metricKeys.map(toBackendMetricKey);
-  const start = new Date(since).toISOString();
-  const end   = new Date(until).toISOString();
+  const start = formatLocalISO(new Date(since));
+  const end   = formatLocalISO(new Date(until));
 
   const metricsParam = backendKeys.map(encodeURIComponent).join(',');
 
@@ -166,6 +235,35 @@ export async function fetchBatchChartSeries(
 }
 
 // ─── Time Window Helpers ───────────────────────────────────────────────────────
+
+/**
+ * Formats a Date to an ISO-8601 string in the LOCAL timezone with offset.
+ * This avoids the UTC shift caused by JavaScript's Date.toISOString().
+ * Spring's @DateTimeFormat(iso = ISO.DATE_TIME) accepts both Z-suffix (UTC)
+ * and offset formats (e.g. +07:00), so this works with the backend.
+ *
+ * Example (UTC+7, local time 2026-04-01 00:00):
+ *   toISOString()  → "2026-03-31T17:00:00.000Z"     (WRONG — shifts to 2026-03-31 UTC)
+ *   formatLocalISO  → "2026-04-01T00:00:00.000+07:00" (CORRECT — preserves local date)
+ */
+function formatLocalISO(date: Date): string {
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  const yyyy = date.getFullYear();
+  const MM = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const mm = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+  const ms = String(date.getMilliseconds()).padStart(3, '0');
+
+  const tzOffset = -date.getTimezoneOffset();
+  const tzSign = tzOffset >= 0 ? '+' : '-';
+  const tzHH = pad(Math.floor(Math.abs(tzOffset) / 60));
+  const tzMM = pad(Math.abs(tzOffset) % 60);
+  const tz = `${tzSign}${tzHH}:${tzMM}`;
+
+  return `${yyyy}-${MM}-${dd}T${hh}:${mm}:${ss}.${ms}${tz}`;
+}
 
 /**
  * Build a { since, until } window from a range key and optional period offset.
@@ -211,4 +309,32 @@ export function buildWindow(
     default:
       return { since: now - 30 * d, until: now };
   }
+}
+
+/**
+ * Fetch aggregated chart series with per-source breakdown.
+ * Used for X-Ray / Comparison Mode (Range Bar overlay of multiple sources).
+ *
+ * @param metricKey   App metric key (e.g. 'HEART_RATE')
+ * @param since       Start of window (Unix ms)
+ * @param until       End of window   (Unix ms)
+ * @param granularity HOURLY | DAILY | WEEKLY | MONTHLY
+ */
+export async function fetchChartSeriesPerSource(
+  metricKey: MetricKey,
+  since: number,
+  until: number,
+  granularity: AggregationGranularity,
+): Promise<ChartSeriesPerSourceResponse> {
+  const backendKey = toBackendMetricKey(metricKey);
+  const start = formatLocalISO(new Date(since));
+  const end   = formatLocalISO(new Date(until));
+
+  return apiCall<ChartSeriesPerSourceResponse>(
+    `/storage/users/me/chart/${encodeURIComponent(backendKey)}/by-source` +
+    `?start=${encodeURIComponent(start)}` +
+    `&end=${encodeURIComponent(end)}` +
+    `&granularity=${granularity}`,
+    { method: 'GET' },
+  );
 }
