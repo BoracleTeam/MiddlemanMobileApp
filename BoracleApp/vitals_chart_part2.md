@@ -1,90 +1,176 @@
-# 📊 ĐẶC TẢ KỸ THUẬT: HIỂN THỊ BIỂU ĐỒ SỨC KHỎE (CHART RENDERING SPECS) - V2
+# ĐẶC TẢ KỸ THUẬT: PHÂN LOẠI CHART THEO NHÓM CHỈ SỐ (METRIC-SPECIFIC RULES)
 
-**Dự án:** Boracle (Middleman App)  
-**Nền tảng:** React Native (Mobile) & Spring Boot (Backend)  
-**Mô-đun:** Tab Chỉ số Sức khỏe (Vitals Tab)  
-**Trọng tâm:** Xử lý render đa hình (Polymorphism) cho 23 loại chỉ số sức khỏe qua 6 bộ lọc thời gian. Nâng cấp trải nghiệm chuẩn Y khoa với Range Bar Chart.
-
----
-
-## PHẦN 1: NGUYÊN TẮC LÕI VÀ GOM NHÓM DỮ LIỆU (GLOBAL CHART LOGIC)
-
-Quy định cách Component biểu đồ fetch dữ liệu dựa trên các mốc thời gian. Khung thời gian càng rộng, hạt dữ liệu càng phải được nén (Downsampling).
-
-### 1.1. Ma trận Điều hướng Nguồn (Data Routing Matrix)
-
-> **⚠️ LƯU Ý QUAN TRỌNG CHO BACKEND:** Trừ bộ lọc `Today` ra, tất cả các bộ lọc khác Backend bắt buộc phải trả về đầy đủ bộ 3 giá trị `[AVG, MIN, MAX]` trong Object JSON để Mobile có thể vẽ được Range Bar.
-
-| Bộ lọc Thời Gian | Nguồn Fetch Data | Lệnh Xử lý (Aggregation) | Kết quả Render dự kiến |
-| :--- | :--- | :--- | :--- |
-| **Today** (Hôm nay) | **SQLite** (Local DB) | Trung bình/Tổng mỗi **1 Giờ hoặc 15 phút** | Tối đa 24 - 96 điểm |
-| **Week** (Tuần này) | **SQLite** (Local DB) | Nhóm theo **1 Ngày** (Lấy `MIN`, `MAX`, `AVG`) | 7 cột/điểm |
-| **Month** (1 Tháng) | **API Spring Boot** | Nhóm theo **1 Ngày** (Lấy `MIN`, `MAX`, `AVG`) | Tối đa 31 cột/điểm |
-| **3 Months** (3 Tháng)| **API Spring Boot** | Nhóm theo **1 Tuần** (Lấy `MIN`, `MAX`, `AVG`) | ~12 cột/điểm |
-| **6 Months** (6 Tháng)| **API Spring Boot** | Nhóm theo **1 Tuần** (Lấy `MIN`, `MAX`, `AVG`) | ~24 cột/điểm |
-| **1 Year** (1 Năm) | **API Spring Boot** | Nhóm theo **1 Tháng** (Lấy `MIN`, `MAX`, `AVG`) | 12 cột/điểm |
-
-### 1.2. Cấu trúc Giao diện Cốt lõi (Chart Anatomy)
-
-1.  **Header:** Luôn hiển thị con số Tổng/Trung bình của khoảng thời gian đang chọn (Kèm Min/Max nếu có).
-2.  **Break Line (Đứt quãng):** Nếu dữ liệu bị `null` (khuyết), biểu đồ phải ngắt quãng/bỏ trống cột ngày đó, **KHÔNG** tự động nối điểm để tránh nội suy sai y tế.
-3.  **Tooltip (Tương tác chạm):** Chạm vào biểu đồ phải hiển thị chi tiết: `[Giá trị/Biên độ] | [Thời gian] | [Nguồn ưu thế]`.
+**Dự án:** Boracle (Middleman App)
+**Nền tảng:** React Native (Mobile)
+**Mô-đun:** Tab Chỉ số Sức khỏe (Vitals Tab)
+**Trọng tâm:** Quy tắc render riêng cho từng nhóm metric qua 6 bộ lọc thời gian.
 
 ---
 
-## PHẦN 2: ĐẶC TẢ RIÊNG THEO NHÓM CHỈ SỐ (METRIC-SPECIFIC RULES)
+## TỔNG QUAN CÁC NHÓM CHART
 
-Dựa vào `metric_type`, UI sẽ render Component tương ứng.
+| Nhóm | Metrics | Chart Style |
+|---|---|---|
+| **Continuous Vitals** | HEART_RATE, RESTING_HEART_RATE, WALKING_HEART_RATE_AVERAGE, SPO2, TEMPERATURE, RESPIRATION_RATE, HEART_RATE_VARIABILITY_SDNN, BLOOD_GLUCOSE | `1d` → Line+Dots; `1w+` → Range Bar |
+| **Cumulative / Activity** | STEP_COUNT, ACTIVE_ENERGY_BURNED, DISTANCE_WALKING_RUNNING, DISTANCE_CYCLING, FLIGHTS_CLIMBED, EXERCISE_TIME, BASAL_ENERGY_BURNED, CYCLING_POWER | Luôn → Bar Chart |
+| **Range Vitals** | BLOOD_PRESSURE, BLOOD_PRESSURE_SYSTOLIC, BLOOD_PRESSURE_DIASTOLIC | Range Chart (Dot + Connector) |
+| **Body Composition** | WEIGHT, HEIGHT, BODY_MASS_INDEX, LEAN_BODY_MASS, BODY_FAT_PERCENTAGE | Area Chart; **Ẩn** `1d` |
 
-### 🔴 NHÓM 1: CHỈ SỐ DAO ĐỘNG LIÊN TỤC (Continuous Vitals)
+---
 
-*   **Bao gồm:** Heart rate, Resting heart rate, Blood oxygen (SpO2), Temperature, Breathing rate, Blood sugar.
-*   **Đặc tính:** Thay đổi liên tục 24/7, biên độ dao động trong ngày lớn. Cần bắt được khoảnh khắc bất thường (Outliers).
-*   **Trục Y:** Bắt đầu từ dải gần nhất (VD: Nhiệt độ bắt đầu từ 35°C), có vẽ **Safe Zone** (Vùng an toàn mờ phía sau).
-*   **Quy tắc Filter (Kiến trúc Lai - Hybrid Rendering):**
-    *   **`Today`:** Vẽ `Line Chart` (Đường xu hướng) + `Scatter Dots` (Chấm tròn). Thể hiện chi tiết sự nhấp nhô theo từng giờ.
-    *   **`Week` -> `1 Year`:** Chuyển sang vẽ **`Range Bar Chart` (Biểu đồ Cột Biên độ)**.
-        *   Đáy cột = Giá trị Thấp nhất (`MIN`).
-        *   Đỉnh cột = Giá trị Cao nhất (`MAX`).
-        *   Chiều dài cột thể hiện độ biến động trong ngày/tuần đó.
-        *   *Ngoại lệ:* Nếu ngày đó đo đúng 1 lần (`MIN` = `MAX`) -> Vẽ 1 chấm tròn duy nhất.
-*   **Minh bạch Nguồn (Source Legend):** Tâm của `Scatter Dot` (hoặc màu của cột) phải đổi màu theo Nguồn gốc.
-    *   🔵 Xanh dương = Apple Health
-    *   🔴 Đỏ = BLE (Thiết bị trực tiếp)
-    *   🟡 Vàng = Nhập tay (Manual)
-    *   🟣 Tím = Health Connect
+## NHÓM 1: CHỈ SỐ DAO ĐỘNG LIÊN TỤC (Continuous Vitals)
 
-### 🟢 NHÓM 2: CHỈ SỐ TÍCH LŨY (Cumulative / Activity)
+### Metrics
+`HEART_RATE` · `RESTING_HEART_RATE` · `WALKING_HEART_RATE_AVERAGE` · `SPO2` · `TEMPERATURE` · `RESPIRATION_RATE` · `HEART_RATE_VARIABILITY_SDNN` · `BLOOD_GLUCOSE`
 
-*   **Bao gồm:** Steps, Walking/running distance, Cycling distance, Cycling power, Flights climbed, Calories, Resting calories, Exercise time.
-*   **Đặc tính:** Bắt đầu từ 0 vào mỗi sáng và chỉ có cộng dồn (SUM) tiến lên.
-*   **UI Component:** `Bar Chart` (Biểu đồ cột thẳng đứng bình thường, mọc từ trục X = 0).
-*   **Quy tắc Filter:**
-    *   `Today`: Cột chia theo giờ, mỗi cột là **TỔNG (`SUM`)** của giờ đó.
-    *   `Week` / `Month`: Mỗi cột là **TỔNG (`SUM`)** của 1 ngày.
-    *   `3 Months` -> `1 Year`: Gộp TỔNG theo Tuần/Tháng để cột không bị ép thành sợi chỉ, hoặc linh hoạt chuyển sang `Line Chart` xu hướng.
-*   **Thành phần phụ:** Luôn có `Goal Line` (Đường mục tiêu đứt nét vắt ngang).
+### Đặc tính
+Thay đổi liên tục 24/7, biên độ dao động trong ngày lớn. Cần bắt khoảnh khắc bất thường (outliers).
 
-### 🟣 NHÓM 3: CHỈ SỐ BIÊN ĐỘ KÉP (Range Vitals)
+### Quy tắc Chart Style theo Bộ lọc
 
-*   **Bao gồm:** Blood pressure (Systolic - Tâm thu & Diastolic - Tâm trương).
-*   **Đặc tính:** 2 chỉ số đi song hành tại một thời điểm, tạo thành một biên độ (Range). Khác với Nhóm 1 là MIN/MAX của cùng 1 chỉ số.
-*   **UI Component:** `Vertical Connected Scatter` (Hai chấm nối dọc).
-*   **Quy tắc Hiển thị:**
-    *   Cùng 1 mốc thời gian: Vẽ chấm Tâm thu (VD: 120) và Tâm trương (VD: 80). Vẽ thanh dọc (Bar/Line) mỏng nối 2 chấm này lại.
-    *   *Xử lý lỗi:* Nếu dữ liệu bị khuyết 1 trong 2 (Ví dụ chỉ có Tâm thu do người dùng quên nhập) -> Chỉ vẽ 1 chấm tròn lơ lửng, không vẽ thanh nối dọc.
-*   **Quy tắc Filter (`Week` -> `1 Year`):** Tính `AVG` riêng cho mảng Tâm thu và `AVG` riêng cho mảng Tâm trương trước khi vẽ biên độ.
+| Bộ lọc | Chart Style | Mô tả |
+|---|---|---|
+| **1d (Hôm nay)** | **Line + Scatter Dots** | Line xu hướng nối các điểm trung bình mỗi giờ. Dots hiển thị từng điểm dữ liệu. Thể hiện chi tiết nhịp nhô theo từng giờ. |
+| **1w / 1m / 3m / 6m / 1y** | **Range Bar Chart** | Mỗi bucket (day/week/month) vẽ: |
+| | | - Đáy cột = `MIN` (giá trị thấp nhất) |
+| | | - Đỉnh cột = `MAX` (giá trị cao nhất) |
+| | | - Chiều dài cột = độ biến động trong bucket đó |
+| | | - Nếu `MIN = MAX` (chỉ 1 lần đo) → vẽ 1 chấm tròn duy nhất |
 
-### 🔵 NHÓM 4: CHỈ SỐ HÌNH THỂ (Body Composition)
+### Safe Zone (Vùng an toàn)
+- Vẽ dải màu nền mờ phía sau chart thể hiện dải bình thường:
+  - Heart Rate: 60–100 bpm (xanh), 100–150 bpm (vàng)
+  - SpO2: 95–100% (xanh), 90–95% (vàng)
+  - Temperature: 36.1–37.2°C (xanh), 37.2–38°C (vàng), >38°C (đỏ)
+  - Blood Glucose: 70–100 mg/dL (xanh), 100–126 mg/dL (vàng)
+  - Respiration Rate: 12–20 /min (xanh)
+  - Blood Pressure: 90–120 mmHg (xanh), 120–140 (vàng), >140 (đỏ)
 
-*   **Bao gồm:** Weight, Height, BMI, Lean body mass, Body fat.
-*   **Đặc tính:** Thay đổi siêu chậm theo tuần/tháng. Xem theo ngày là vô nghĩa.
-*   **UI Component:** `Area Chart` (Biểu đồ miền cong mượt với nền Gradient chìm xuống trục X).
-*   **Quy tắc Filter:**
-    *   **Vô hiệu hóa (Disable) bộ lọc `Today`.** Mặc định Tab bắt đầu từ `Week` hoặc `Month`.
-    *   Thuật toán: Không dùng `AVG`, ưu tiên dùng con số đo được **Mới nhất (Latest)** của ngày/tuần đó để vẽ.
+### SpO2 Goal Line
+- Goal line 95% (đường đứt nét) hiển thị trên **tất cả chart styles** của SpO2.
 
-### ⚠️ NGOẠI LỆ: NHỊP ĐIỆU TIM (Heart Rhythm / ECG)
+### Fixed Y-Axis Bounds
+Y-axis dùng giá trị cố định (không nhảy theo data):
 
-*   **Quy tắc:** Vô hiệu hóa toàn bộ ma trận Chart phía trên. Không vẽ bằng thư viện Chart.
-*   **UI Component:** Render dưới dạng `List View` các bản ghi. Khi người dùng bấm vào sẽ gọi màn hình render Grid Waveform (Lưới điện tâm đồ) tĩnh dạng PDF hoặc XML.
+| Metric | Y-Axis (lo → hi) |
+|---|---|
+| HEART_RATE | 0 → 200 bpm |
+| RESTING_HEART_RATE | 0 → 200 bpm |
+| WALKING_HEART_RATE_AVERAGE | 0 → 200 bpm |
+| SPO2 | 80 → 100 % |
+| TEMPERATURE | 35 → 42 °C |
+| RESPIRATION_RATE | 0 → 60 /min |
+| HEART_RATE_VARIABILITY_SDNN | 0 → 200 ms |
+| BLOOD_GLUCOSE | 20 → 400 mg/dL |
+
+---
+
+## NHÓM 2: CHỈ SỐ TÍCH LŨY (Cumulative / Activity)
+
+### Metrics
+`STEP_COUNT` · `ACTIVE_ENERGY_BURNED` · `BASAL_ENERGY_BURNED` · `DISTANCE_WALKING_RUNNING` · `DISTANCE_CYCLING` · `FLIGHTS_CLIMBED` · `EXERCISE_TIME` · `CYCLING_POWER`
+
+### Đặc tính
+Bắt đầu từ 0 vào mỗi sáng, chỉ cộng dồn (SUM) tiến lên trong ngày.
+
+### Chart Style
+**Bar Chart** (cột thẳng đứng mọc từ trục X = 0) — áp dụng cho **tất cả** bộ lọc thời gian.
+
+### Goal Lines
+Đường mục tiêu đứt nét ngang chart (dashed line):
+
+| Metric | Goal |
+|---|---|
+| STEP_COUNT | 10.000 bước |
+| ACTIVE_ENERGY_BURNED | 500 kcal |
+| FLIGHTS_CLIMBED | 10 tầng |
+| EXERCISE_TIME | 30 phút |
+
+### Aggregation
+- `Today`: mỗi cột = TỔNG (SUM) của giờ đó
+- `Week` / `Month`: mỗi cột = TỔNG (SUM) của 1 ngày
+- `3m` / `6m` / `1y`: mỗi cột = TỔNG (SUM) theo Tuần/Tháng
+
+---
+
+## NHÓM 3: CHỈ SỐ BIÊN ĐỘ KÉP (Range Vitals)
+
+### Metrics
+`BLOOD_PRESSURE` · `BLOOD_PRESSURE_SYSTOLIC` · `BLOOD_PRESSURE_DIASTOLIC`
+
+### Đặc tính
+2 chỉ số đi song hành tại cùng thời điểm: Systolic (tâm thu) và Diastolic (tâm trương).
+
+### Chart Style
+**Range Chart** — 2 dots nối nhau bằng đường thẳng đứng:
+- Chấm trên (systolic): giá trị tâm thu
+- Chấm dưới (diastolic): giá trị tâm trương
+- Thanh dọc mỏng nối 2 chấm
+
+### Xử lý Missing Data
+- Nếu chỉ có 1 trong 2 giá trị → vẽ 1 chấm tròn lơ lửng, **không** vẽ thanh nối
+- Trong comparison mode, systolic và diastolic có thể hiển thị overlay per-source
+
+### Fixed Y-Axis Bounds
+
+| Metric | Y-Axis (lo → hi) |
+|---|---|
+| BLOOD_PRESSURE (combined) | 40 → 200 mmHg |
+| BLOOD_PRESSURE_SYSTOLIC | 70 → 200 mmHg |
+| BLOOD_PRESSURE_DIASTOLIC | 40 → 140 mmHg |
+
+---
+
+## NHÓM 4: CHỈ SỐ HÌNH THỂ (Body Composition)
+
+### Metrics
+`WEIGHT` · `HEIGHT` · `BODY_MASS_INDEX` · `LEAN_BODY_MASS` · `BODY_FAT_PERCENTAGE`
+
+### Đặc tính
+Thay đổi siêu chậm theo tuần/tháng. Xem theo ngày là vô nghĩa.
+
+### Chart Style
+**Area Chart** (miền cong mượt với nền gradient chìm xuống trục X) — áp dụng cho **tất cả** bộ lọc.
+
+### Bộ lọc `Today` bị vô hiệu hóa
+- Body metrics **không có** tab `Hôm nay`. Mặc định bắt đầu từ `Tuần`.
+
+### Aggregation
+- Ưu tiên dùng con số **Mới nhất (Latest)** của ngày/tuần thay vì AVG
+- BMI được tính động từ WEIGHT + HEIGHT gần nhất (derived)
+
+---
+
+## NHÓM 5: NGOẠI LỆ — NHỊP ĐIỆU TIM (ECG / Heart Rhythm)
+
+### Metrics
+`HEART_RATE_VARIABILITY_SDNN` → xử lý như **Continuous Vital** (đã liệt kê ở Nhóm 1).
+
+### Quy tắc đặc biệt
+Vô hiệu hóa toàn bộ chart matrix. Không vẽ bằng thư viện chart thông thường.
+- UI Component: `List View` các bản ghi ECG
+- Khi người dùng bấm vào bản ghi → màn hình render Grid Waveform (lưới điện tâm đồ) dạng PDF hoặc XML.
+
+---
+
+## GRANULARITY & CHART STYLE MATRIX
+
+| Bộ lọc | Continuous Vitals | Activity | Blood Pressure | Body Metrics |
+|---|---|---|---|---|
+| **1d** | Line + Dots | Bar | Range (Dots) | — (Ẩn) |
+| **1w** | Range Bar | Bar | Range (Dots) | Area |
+| **1m** | Range Bar | Bar | Range (Dots) | Area |
+| **3m** | Range Bar | Bar | Range (Dots) | Area |
+| **6m** | Range Bar | Bar | Range (Dots) | Area |
+| **1y** | Range Bar | Bar | Range (Dots) | Area |
+
+---
+
+## TOOLTIP CONTENT THEO CHART STYLE
+
+| Chart Style | Nội dung Tooltip |
+|---|---|
+| **Line / Area** | `[Giá trị] [Đơn vị]` · `[Thời gian]` · `[Nguồn]` |
+| **Range Bar** | `[Giá trị TB] [Đơn vị]` · `Min: X / Max: Y` · `[Số lần đo]` · `[Nguồn]` |
+| **Bar (Activity)** | `[Giá trị] [Đơn vị]` · `[Ngày]` · `[Nguồn]` |
+| **Range (BP)** | `[SYS/DIA] mmHg` · `[Ngày]` · `[Nguồn]` |

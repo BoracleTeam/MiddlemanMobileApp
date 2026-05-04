@@ -27,7 +27,14 @@ function formatDate(ts: number, lang: 'vi' | 'en'): string {
   return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
-function SwipeableRow({ point, lang, onDelete }: any) {
+function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletable = true }: {
+  point: any;
+  lang: 'vi' | 'en';
+  onDelete: (dbId: number) => void;
+  onEdit?: (point: any) => void;
+  editable?: boolean;
+  deletable?: boolean;
+}) {
   const isDark = useColorScheme() === 'dark';
   const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
   const dbId = point.dbId;
@@ -78,7 +85,7 @@ function SwipeableRow({ point, lang, onDelete }: any) {
   ).current;
 
   const handleDelete = useCallback(() => {
-    // Swipe LEFT reveals Delete → tap to confirm
+    if (!deletable || dbId == null) return;
     Animated.timing(translateX, {
       toValue: 0,
       duration: 200,
@@ -86,25 +93,44 @@ function SwipeableRow({ point, lang, onDelete }: any) {
     }).start(() => {
       if (dbId != null) onDelete(dbId);
     });
-  }, [translateX, dbId, onDelete]);
+  }, [translateX, dbId, onDelete, deletable]);
+
+  const handleEdit = useCallback(() => {
+    if (!editable || !onEdit) return;
+    Animated.timing(translateX, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start(() => {
+      onEdit(point);
+    });
+  }, [translateX, point, onEdit, editable]);
 
   return (
     <View style={styles.logRow}>
       {/* Buttons are absolutely positioned behind the swipeable content */}
+
       {/* Edit — swipe RIGHT to reveal (button pinned to left edge) */}
-      <View style={[styles.logAction, styles.logEditBtn, { backgroundColor: '#3b82f6' }]}>
-        <MaterialIcons name="edit" size={18} color="#fff" />
-        <Text style={styles.logActionText}>{lang === 'vi' ? 'Sửa' : 'Edit'}</Text>
-      </View>
+      {editable && (
+        <Pressable
+          style={[styles.logAction, styles.logEditBtn, { backgroundColor: '#3b82f6' }]}
+          onPress={handleEdit}
+        >
+          <MaterialIcons name="edit" size={18} color="#fff" />
+          <Text style={styles.logActionText}>{lang === 'vi' ? 'Sửa' : 'Edit'}</Text>
+        </Pressable>
+      )}
 
       {/* Delete — swipe LEFT to reveal (button pinned to right edge) */}
-      <Pressable
-        style={[styles.logAction, styles.logDeleteBtn, { backgroundColor: '#ef4444' }]}
-        onPress={handleDelete}
-      >
-        <MaterialIcons name="delete" size={18} color="#fff" />
-        <Text style={styles.logActionText}>{lang === 'vi' ? 'Xóa' : 'Delete'}</Text>
-      </Pressable>
+      {deletable && (
+        <Pressable
+          style={[styles.logAction, styles.logDeleteBtn, { backgroundColor: '#ef4444' }]}
+          onPress={handleDelete}
+        >
+          <MaterialIcons name="delete" size={18} color="#fff" />
+          <Text style={styles.logActionText}>{lang === 'vi' ? 'Xóa' : 'Delete'}</Text>
+        </Pressable>
+      )}
 
       {/* Swipeable content — on top, covers the action buttons */}
       <Animated.View

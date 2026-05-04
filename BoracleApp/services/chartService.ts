@@ -4,9 +4,9 @@
  * Fetches aggregated health metric data from the Boracle backend (storage-service)
  * for chart rendering. Designed around the spec in vitals_chart.md:
  *
- * - 1d / 1w  → SQLite (offline-first, no loading spinner)
- * - 1d / 1w  → SQLite (offline-first, no loading spinner)
- * - 1m / 3m / 6m / 1y → Backend API (DAILY/WEEKLY/MONTHLY buckets)
+ * - Online: all ranges use Backend Processed API first
+ * - Offline/fallback: 1d / 1w can render from SQLite aggregate
+ * - 1m / 3m / 6m / 1y stay backend-oriented because they need processed data
  */
 
 import { apiCall } from './apiClient';
@@ -63,6 +63,7 @@ export interface PerSourceDataPoint {
   count: number;
   quality: string | null;
   confidenceScore: number | null;
+  secondary_avg?: number | null; // for blood pressure diastolic when merged per source
 }
 
 /**
@@ -137,8 +138,8 @@ const METRIC_KEY_TO_BACKEND: Partial<Record<MetricKey, string>> = {
  * Maps app metric keys (HEART_RATE, SPO2, etc.) to backend metric keys.
  * Backend uses snake_case: heart_rate, spo2, etc.
  */
-export function toBackendMetricKey(key: MetricKey): string {
-  return METRIC_KEY_TO_BACKEND[key] ?? key.toLowerCase();
+export function toBackendMetricKey(key: MetricKey | string): string {
+  return METRIC_KEY_TO_BACKEND[key as MetricKey] ?? key.toLowerCase();
 }
 
 export function fromBackendMetricKey(key: string): MetricKey | null {
@@ -283,8 +284,9 @@ export function buildWindow(
     }
     case '1w': {
       const today = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate());
-      const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay() + offset * 7);
-      return { since: weekStart.getTime(), until: weekStart.getTime() + 7 * d };
+      const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay() + offset * 7);
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+      return { since: start.getTime(), until: end.getTime() };
     }
     case '1m': {
       const monthStart = new Date(new Date().getFullYear(), new Date().getMonth() + offset, 1);
@@ -292,13 +294,15 @@ export function buildWindow(
       return { since: monthStart.getTime(), until: monthEnd.getTime() };
     }
     case '3m': {
-      const monthStart = new Date(new Date().getFullYear(), new Date().getMonth() + offset * 3, 1);
-      const monthEnd   = new Date(new Date().getFullYear(), new Date().getMonth() + offset * 3 + 3, 1);
+      const nowDate = new Date();
+      const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 3 - 2, 1);
+      const monthEnd   = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 3 + 1, 1);
       return { since: monthStart.getTime(), until: monthEnd.getTime() };
     }
     case '6m': {
-      const monthStart = new Date(new Date().getFullYear(), new Date().getMonth() + offset * 6, 1);
-      const monthEnd   = new Date(new Date().getFullYear(), new Date().getMonth() + offset * 6 + 6, 1);
+      const nowDate = new Date();
+      const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 6 - 5, 1);
+      const monthEnd   = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 6 + 1, 1);
       return { since: monthStart.getTime(), until: monthEnd.getTime() };
     }
     case '1y': {

@@ -607,20 +607,30 @@ export class SqlitePayloadStore {
   async recentByMetric(
     metricType: BoraclePayload['metric_type'],
     limit: number,
-    sinceMs?: number
+    sinceMs?: number,
+    untilMs?: number,
   ): Promise<(BoraclePayload & { db_id?: number })[]> {
     try {
       const db = this.getDatabase();
       const hasSince = Number.isFinite(sinceMs);
+      const hasUntil = Number.isFinite(untilMs);
       const stmt = db.prepareSync(
         hasSince
-          ? `
-            SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
-            FROM payloads
-            WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ?
-            ORDER BY timestamp DESC
-            LIMIT ?
-          `
+          ? hasUntil
+            ? `
+              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+              FROM payloads
+              WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ? AND timestamp < ?
+              ORDER BY timestamp DESC
+              LIMIT ?
+            `
+            : `
+              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+              FROM payloads
+              WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ?
+              ORDER BY timestamp DESC
+              LIMIT ?
+            `
           : `
             SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
             FROM payloads
@@ -630,15 +640,25 @@ export class SqlitePayloadStore {
           `
       );
       const result = hasSince
-        ? stmt.executeSync<{
-            device_id: string;
-            device_name: string | null;
-            metric_type: string;
-            payload_json: string;
-            unit: string | null;
-            timestamp: number;
-            id?: number;
-          }>([metricType, sinceMs as number, limit])
+        ? hasUntil
+          ? stmt.executeSync<{
+              device_id: string;
+              device_name: string | null;
+              metric_type: string;
+              payload_json: string;
+              unit: string | null;
+              timestamp: number;
+              id?: number;
+            }>([metricType, sinceMs as number, untilMs as number, limit])
+          : stmt.executeSync<{
+              device_id: string;
+              device_name: string | null;
+              metric_type: string;
+              payload_json: string;
+              unit: string | null;
+              timestamp: number;
+              id?: number;
+            }>([metricType, sinceMs as number, limit])
         : stmt.executeSync<{
             device_id: string;
             device_name: string | null;

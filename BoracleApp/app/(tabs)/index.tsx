@@ -25,6 +25,7 @@ import { Image } from 'expo-image';
 
 import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
@@ -34,6 +35,12 @@ import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
+import {
+  fetchBatchChartSeries,
+  fromBackendMetricKey,
+  type ChartDataPoint,
+  type ChartSeriesResponse,
+} from '@/services/chartService';
 
 /* ============================================================
    Types
@@ -232,6 +239,23 @@ function detectSource(deviceId: string): DataSource {
   return 'ble';
 }
 
+function detectBackendSource(source: string | null | undefined): { source: DataSource; sourceLabel: string } {
+  const normalized = (source ?? '').toUpperCase();
+  if (normalized.includes('HEALTH_KIT') || normalized.includes('HEALTHKIT') || normalized.includes('APPLE')) {
+    return { source: 'healthkit', sourceLabel: 'HealthKit' };
+  }
+  if (normalized.includes('HEALTH_CONNECT')) {
+    return { source: 'healthconnect', sourceLabel: 'Health Connect' };
+  }
+  if (normalized.includes('MANUAL')) {
+    return { source: 'manual', sourceLabel: 'Manual' };
+  }
+  if (normalized.includes('BLE') || normalized.includes('POLAR') || normalized.includes('WEARABLE')) {
+    return { source: 'ble', sourceLabel: normalized.includes('POLAR') ? 'Polar H10' : 'BLE' };
+  }
+  return { source: 'unknown', sourceLabel: source || 'Boracle Platform' };
+}
+
 function toShortDeviceId(deviceId: string): string {
   if (!deviceId) return '-';
   if (deviceId.length <= 12) return deviceId;
@@ -271,6 +295,116 @@ function metricKindToType(kind: MetricKind): string {
     vo2Max: 'VO2_MAX',
   };
   return map[kind] ?? kind.toUpperCase();
+}
+
+const HOME_TODAY_CHART_METRIC_KEYS = [
+  'HEART_RATE',
+  'BLOOD_PRESSURE',
+  'BLOOD_PRESSURE_SYSTOLIC',
+  'BLOOD_PRESSURE_DIASTOLIC',
+  'SPO2',
+  'TEMPERATURE',
+  'STEP_COUNT',
+  'ACTIVE_ENERGY_BURNED',
+  'HEART_RATE_VARIABILITY_SDNN',
+  'RESPIRATION_RATE',
+  'BODY_MASS_INDEX',
+  'BODY_FAT_PERCENTAGE',
+] as const;
+
+const HOME_METRIC_UNITS: Partial<Record<MetricKind, string>> = {
+  heartRate: 'bpm',
+  bloodPressure: 'mmHg',
+  spo2: '%',
+  temperature: '°C',
+  steps: 'steps',
+  calories: 'kcal',
+  hrv: 'ms',
+  respiratoryRate: '/min',
+  bmi: '',
+  bodyFat: '%',
+};
+
+function latestTodayPoint(series: ChartSeriesResponse | null | undefined): ChartDataPoint | null {
+  const points = series?.points ?? [];
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const point = points[i];
+    if (!point.gap && point.avg != null && Number.isFinite(point.avg)) {
+      return point;
+    }
+  }
+  return null;
+}
+
+function backendTodayPointToResolved(
+  point: ChartDataPoint | null | undefined,
+  kind: MetricKind,
+): ResolvedMetric | null {
+  if (!point || point.avg == null) return null;
+  const ts = new Date(point.bucket).getTime();
+  const src = detectBackendSource(point.topSource);
+  return {
+    value: point.avg,
+    unit: HOME_METRIC_UNITS[kind] ?? 'raw',
+    timestamp: ts,
+    source: src.source,
+    sourceLabel: src.sourceLabel,
+  };
+}
+
+function newerMetric(local: ResolvedMetric | null, remote: ResolvedMetric | null): ResolvedMetric | null {
+  if (!remote) return local;
+  if (!local) return remote;
+  const remoteTs = remote.timestamp ?? 0;
+  const localTs = local.timestamp ?? 0;
+  return remoteTs > localTs ? remote : local;
+}
+
+function mergeBackendTodayChartIntoHome(
+  local: Record<MetricKind, ResolvedMetric | null>,
+  seriesByKey: Partial<Record<string, ChartSeriesResponse>>,
+): Record<MetricKind, ResolvedMetric | null> {
+  const next = { ...local };
+  next.heartRate = newerMetric(next.heartRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE), 'heartRate'));
+  next.spo2 = newerMetric(next.spo2, backendTodayPointToResolved(latestTodayPoint(seriesByKey.SPO2), 'spo2'));
+  next.temperature = newerMetric(next.temperature, backendTodayPointToResolved(latestTodayPoint(seriesByKey.TEMPERATURE), 'temperature'));
+  next.steps = newerMetric(next.steps, backendTodayPointToResolved(latestTodayPoint(seriesByKey.STEP_COUNT), 'steps'));
+  next.calories = newerMetric(next.calories, backendTodayPointToResolved(latestTodayPoint(seriesByKey.ACTIVE_ENERGY_BURNED), 'calories'));
+  next.hrv = newerMetric(next.hrv, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE_VARIABILITY_SDNN), 'hrv'));
+  next.respiratoryRate = newerMetric(next.respiratoryRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.RESPIRATION_RATE), 'respiratoryRate'));
+  next.bmi = newerMetric(next.bmi, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_MASS_INDEX), 'bmi'));
+  next.bodyFat = newerMetric(next.bodyFat, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_FAT_PERCENTAGE), 'bodyFat'));
+
+  const bp = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE), 'bloodPressure');
+  const sys = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_SYSTOLIC), 'bloodPressure');
+  const dia = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_DIASTOLIC), 'bloodPressure');
+  let remoteBp = bp;
+  if (sys?.value != null && dia?.value != null) {
+    remoteBp = {
+      value: `${Math.round(Number(sys.value))}/${Math.round(Number(dia.value))}`,
+      unit: 'mmHg',
+      timestamp: Math.max(sys.timestamp ?? 0, dia.timestamp ?? 0),
+      source: sys.source,
+      sourceLabel: sys.sourceLabel,
+    };
+  }
+  next.bloodPressure = newerMetric(next.bloodPressure, remoteBp);
+
+  return next;
+}
+
+async function fetchTodayChartSeriesByKey(): Promise<Partial<Record<string, ChartSeriesResponse>>> {
+  const since = todayStart();
+  const until = since + 24 * 60 * 60 * 1000;
+  const responses = await fetchBatchChartSeries([...HOME_TODAY_CHART_METRIC_KEYS], since, until, 'HOURLY');
+  const map: Partial<Record<string, ChartSeriesResponse>> = {};
+  for (const response of responses) {
+    const appKey = fromBackendMetricKey(response.metricKey);
+    if (appKey) {
+      map[appKey] = response;
+    }
+  }
+  return map;
 }
 
 function getGreetingKey():
@@ -933,6 +1067,7 @@ function MetricSelectorModal({
    ============================================================ */
 export default function HomeScreen() {
   const { language, t } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
   const { devices, primaryDeviceId, syncFromSqliteStore } = useLiveMetricsContext();
@@ -1278,6 +1413,10 @@ export default function HomeScreen() {
      Main refresh function
      ================================================================ */
   const refreshHome = useCallback(async () => {
+    if (authLoading) {
+      return;
+    }
+
     await store.init();
 
     // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
@@ -1286,12 +1425,14 @@ export default function HomeScreen() {
 
     const [
       currentUser,
-      latestPayload,
       dbSizeBytes,
+      backendTodaySeries,
     ] = await Promise.all([
       getCurrentUserProfile(),
-      store.latestPayload(),
       store.getDatabaseSizeBytes(),
+      isLoggedIn && user?.token
+        ? fetchTodayChartSeriesByKey()
+        : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
     ]);
 
     // User profile.
@@ -1316,13 +1457,14 @@ export default function HomeScreen() {
     setDbBytes(dbSizeBytes);
 
     // Data-fusion resolved metrics.
-    const resolved = await resolveAllMetrics(store);
+    const localResolved = await resolveAllMetrics(store);
+    const resolved = mergeBackendTodayChartIntoHome(localResolved, backendTodaySeries);
     setMetrics(resolved);
 
     // Today's activity aggregates.
     const activity = await resolveActivityStats(store);
-    setActivitySteps(activity.steps);
-    setActivityCalories(activity.calories);
+    setActivitySteps(typeof resolved.steps?.value === 'number' ? Math.round(resolved.steps.value) : activity.steps);
+    setActivityCalories(typeof resolved.calories?.value === 'number' ? Math.round(resolved.calories.value) : activity.calories);
 
     // ── Threshold-based health alert system ─────────────────────────────────
     // Evaluates real metrics against safe thresholds and generates
@@ -1443,7 +1585,7 @@ export default function HomeScreen() {
 
     // Replace alerts with the new set (don't accumulate).
     setAlerts(generatedAlerts);
-  }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, user?.token]);
 
   /* ================================================================
      Reactive UI: 3 triggers for refreshing data

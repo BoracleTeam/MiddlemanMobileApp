@@ -188,6 +188,9 @@ export function fillChartGaps(
   );
   const result: ChartDataPoint[] = [];
   let cursor = timestampToBucketStart(windowStart, bucketSize);
+  if (cursor < windowStart) {
+    cursor = nextBucketStart(cursor, bucketSize);
+  }
   const endBucket = timestampToBucketStart(windowEnd - 1, bucketSize);
 
   while (cursor <= endBucket) {

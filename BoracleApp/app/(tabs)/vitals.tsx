@@ -36,9 +36,11 @@ import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop, Text as SvgText } 
 
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { SOURCE_CONFIG, resolveSourceKey } from '@/shared/constants/sourceColors';
+import { fetchLatestMetrics, getLatestTimestamp, buildFromLatest, type MetricLatestMap, type MetricLatestResponse } from '@/services/vitalsService';
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
 
@@ -221,6 +223,32 @@ function getNumericPayloadValue(payload: BoraclePayload | null): number | null {
 function normalizeHeightMeters(height: number): number | null {
   if (!Number.isFinite(height) || height <= 0) return null;
   return height > 3 ? height / 100 : height;
+}
+
+function buildDerivedBloodPressurePayload(
+  systolicPayload: BoraclePayload | null,
+  diastolicPayload: BoraclePayload | null
+): BoraclePayload | null {
+  const systolic = getNumericPayloadValue(systolicPayload);
+  const diastolic = getNumericPayloadValue(diastolicPayload);
+  if (systolic == null || diastolic == null) return null;
+  if (!Number.isFinite(systolic) || !Number.isFinite(diastolic)) return null;
+
+  return {
+    device_id: 'derived:blood_pressure',
+    device_name: 'DERIVED',
+    metric_type: 'BLOOD_PRESSURE' as BoraclePayload['metric_type'],
+    payload: {
+      value: Math.round((systolic + diastolic) / 2),
+      secondary_values: {
+        derived_from: ['BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC'],
+        systolic_mmHg: systolic,
+        diastolic_mmHg: diastolic,
+      },
+    },
+    unit: 'mmHg' as BoraclePayload['unit'],
+    timestamp: Math.max(systolicPayload?.timestamp ?? 0, diastolicPayload?.timestamp ?? 0),
+  };
 }
 
 function buildDerivedBmiPayload(
@@ -970,8 +998,14 @@ function buildHighlights(
 ): HighlightType[] {
   const h: HighlightType[] = [];
 
+  // Only show highlights for metrics captured within the last 7 days.
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recent = <T extends BoraclePayload | null | undefined>(p: T): p is NonNullable<T> =>
+    p != null && p.timestamp >= sevenDaysAgo;
+
   const abnormalCount = METRICS.reduce((count, metric) => {
     const payload = latestByKey[metric.key];
+    if (!recent(payload)) return count;
     const val = payload ? getMetricValue(metric.key, payload).value : null;
     if (val == null || !metric.range) return count;
     return val < metric.range[0] || val > metric.range[1] ? count + 1 : count;
@@ -1001,7 +1035,7 @@ function buildHighlights(
   }
 
   const steps = latestByKey.STEP_COUNT;
-  if (steps) {
+  if (recent(steps)) {
     const val = getMetricValue('STEP_COUNT', steps).value;
     if (val != null) {
       const target = 10000;
@@ -1053,7 +1087,7 @@ function buildHighlights(
   }
 
   const heartRate = latestByKey.HEART_RATE;
-  if (heartRate) {
+  if (recent(heartRate)) {
     const val = getMetricValue('HEART_RATE', heartRate).value;
     if (val != null) {
       const config = METRICS.find((m) => m.key === 'HEART_RATE');
@@ -1113,7 +1147,7 @@ function buildHighlights(
   }
 
   const bp = latestByKey.BLOOD_PRESSURE;
-  if (bp) {
+  if (recent(bp)) {
     const val = getMetricValue('BLOOD_PRESSURE', bp);
     if (val.value != null) {
       const sys = val.value;
@@ -1169,7 +1203,7 @@ function buildHighlights(
   }
 
   const spo2 = latestByKey.SPO2;
-  if (spo2) {
+  if (recent(spo2)) {
     const val = getMetricValue('SPO2', spo2).value;
     if (val != null) {
       const isLow = val < 95;
@@ -1202,7 +1236,7 @@ function buildHighlights(
   }
 
   const bmi = latestByKey.BODY_MASS_INDEX;
-  if (bmi) {
+  if (recent(bmi)) {
     const val = getMetricValue('BODY_MASS_INDEX', bmi).value;
     if (val != null) {
       let category = '';
@@ -1256,7 +1290,7 @@ function buildHighlights(
   }
 
   const calories = latestByKey.ACTIVE_ENERGY_BURNED;
-  if (calories) {
+  if (recent(calories)) {
     const val = getMetricValue('ACTIVE_ENERGY_BURNED', calories).value;
     if (val != null) {
       const target = 500;
@@ -1289,7 +1323,7 @@ function buildHighlights(
   }
 
   const hrv = latestByKey.HEART_RATE_VARIABILITY_SDNN;
-  if (hrv) {
+  if (recent(hrv)) {
     const val = getMetricValue('HEART_RATE_VARIABILITY_SDNN', hrv).value;
     if (val != null) {
       const isGood = val >= 30;
@@ -1320,6 +1354,21 @@ function buildHighlights(
       });
     }
   }
+
+  // Sort: critical alerts first, then by health category priority.
+  // Severity levels: warning=0, critical vitals=1, activity=2, normal vitals=3
+  const sortOrder: Record<string, number> = {
+    warning: 0,
+    steps: 2,
+    heart_rate: 1,
+    blood_pressure: 1,
+    spo2: 3,
+    bmi: 3,
+    sleep: 3,
+    calories: 3,
+    hrv: 3,
+  };
+  h.sort((a, b) => (sortOrder[a.id] ?? 5) - (sortOrder[b.id] ?? 5));
 
   return h;
 }
@@ -1354,6 +1403,7 @@ function HighlightsFeed({
   const [activeIdx, setActiveIdx] = useState(0);
   const flatListRef = useRef<FlatList>(null);
   const autoPlayRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scrollOffsetRef = useRef(0);
 
   // Auto-play: advance every 5 seconds
   useEffect(() => {
@@ -1363,19 +1413,27 @@ function HighlightsFeed({
     }, 5000);
     return () => {
       if (autoPlayRef.current) clearInterval(autoPlayRef.current);
+      autoPlayRef.current = null;
     };
   }, [highlights.length]);
 
-  // Scroll when activeIdx changes via timer
+  // Scroll when activeIdx changes via timer.
+  // Use scrollTo with computed offset instead of scrollToIndex, which is unreliable
+  // with FlatList's internal layout calculations (known React Native bug).
   useEffect(() => {
-    flatListRef.current?.scrollToIndex({ index: activeIdx, animated: true });
-  }, [activeIdx]);
+    flatListRef.current?.scrollToOffset({
+      offset: activeIdx * CARD_W,
+      animated: true,
+    });
+  }, [activeIdx, CARD_W]);
 
   const pauseAutoPlay = () => {
     if (autoPlayRef.current) { clearInterval(autoPlayRef.current); autoPlayRef.current = null; }
   };
   const resumeAutoPlay = () => {
     if (highlights.length <= 1) return;
+    // Always clear existing interval first to prevent double-interval bug
+    if (autoPlayRef.current) { clearInterval(autoPlayRef.current); }
     autoPlayRef.current = setInterval(() => {
       setActiveIdx((prev) => (prev + 1) % highlights.length);
     }, 5000);
@@ -1511,7 +1569,11 @@ function HighlightsFeed({
           }}
           onMomentumScrollEnd={(e) => {
             const idx = Math.round(e.nativeEvent.contentOffset.x / CARD_W);
+            scrollOffsetRef.current = e.nativeEvent.contentOffset.x;
             setActiveIdx(idx);
+          }}
+          onScroll={(e) => {
+            scrollOffsetRef.current = e.nativeEvent.contentOffset.x;
           }}
           getItemLayout={(_, index) => ({
             length: CARD_W,
@@ -1546,6 +1608,7 @@ function HighlightsFeed({
 
 export default function VitalsScreen() {
   const { language } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const lang: 'vi' | 'en' = language === 'vi' ? 'vi' : 'en';
@@ -1564,25 +1627,51 @@ export default function VitalsScreen() {
   const load = useCallback(
     async (silent = false) => {
       if (!silent) { setError(null); setLoading(true); }
+      if (authLoading) {
+        return;
+      }
       try {
         await store.init();
 
         const keys = METRICS.map((m) => m.key);
+
+        // Load SQLite data and BE data in parallel
         const [latestResults, syncedAt] = await Promise.all([
           Promise.all(keys.map((k) => store.latestByMetric(k as any))),
           store.latestPayloadTimestamp(),
         ]);
 
-        const newLatest: Partial<Record<MetricKey, BoraclePayload | null>> = {};
+        // Fetch latest from backend only after auth/token is ready.
+        const beLatest: MetricLatestMap = isLoggedIn && user?.token ? await fetchLatestMetrics(keys) : {};
 
+        // Merge: BE wins if its timestamp is newer, otherwise keep SQLite
+        const newLatest: Partial<Record<MetricKey, BoraclePayload | null>> = {};
         keys.forEach((k, i) => {
-          newLatest[k] = latestResults[i];
+          const sqlite = latestResults[i];
+          const be = beLatest[k] ?? null;
+
+          if (be && sqlite) {
+            const beTs = getLatestTimestamp(be);
+            // BE wins if it has a strictly newer timestamp
+            newLatest[k] = beTs != null && beTs > sqlite.timestamp ? buildFromLatest(be) : sqlite;
+          } else if (be) {
+            newLatest[k] = buildFromLatest(be);
+          } else {
+            newLatest[k] = sqlite;
+          }
         });
 
         if (!newLatest.BODY_MASS_INDEX) {
           newLatest.BODY_MASS_INDEX = buildDerivedBmiPayload(
             newLatest.WEIGHT ?? null,
             newLatest.HEIGHT ?? null
+          );
+        }
+
+        if (!newLatest.BLOOD_PRESSURE) {
+          newLatest.BLOOD_PRESSURE = buildDerivedBloodPressurePayload(
+            newLatest.BLOOD_PRESSURE_SYSTOLIC ?? null,
+            newLatest.BLOOD_PRESSURE_DIASTOLIC ?? null
           );
         }
 
@@ -1594,7 +1683,7 @@ export default function VitalsScreen() {
         setLoading(false);
       }
     },
-    [store, lang]
+    [authLoading, isLoggedIn, store, lang, user?.token]
   );
 
   useFocusEffect(

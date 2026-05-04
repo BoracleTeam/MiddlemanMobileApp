@@ -16,6 +16,7 @@ import { DeveloperModeSection } from '@/components/profile/DeveloperModeSection'
 import { getRemoteProfile, updateAvatar } from '@/services/userService';
 import { setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import Constants from 'expo-constants';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   canUploadAvatarToCloudinary,
   uploadAvatarToCloudinary,
@@ -51,6 +52,7 @@ function formatAgo(ts: number | null, language: 'vi' | 'en') {
 
 export default function ProfileScreen() {
   const { language, setLanguage, themeMode, setThemeMode } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const ui = useProfileTheme();
   
   const store = useMemo(() => getSharedPayloadStore(), []);
@@ -105,6 +107,10 @@ export default function ProfileScreen() {
   }, [refreshStats, store]);
 
   const loadUserProfile = useCallback(async () => {
+    if (authLoading) {
+      return;
+    }
+
     try {
       const profile = await getCurrentUserProfile();
       if (profile) {
@@ -112,6 +118,9 @@ export default function ProfileScreen() {
       }
       
       try {
+         if (!isLoggedIn || !user?.token) {
+           return;
+         }
          const remote = await getRemoteProfile();
          const updated: any = {
             ...(profile || {}),
@@ -135,7 +144,7 @@ export default function ProfileScreen() {
       console.debug('[Profile] Error loading user', err);
       setUserProfile(null);
     }
-  }, []);
+  }, [authLoading, isLoggedIn, user?.token]);
 
   useEffect(() => {
     void loadUserProfile();

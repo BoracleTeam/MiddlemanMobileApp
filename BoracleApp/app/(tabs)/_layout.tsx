@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HapticTab } from "@/components/haptic-tab";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { Colors } from "@/constants/theme";
+import { useAuth } from "@/contexts/AuthContext";
 import { useColorScheme } from "@/hooks/use-color-scheme";
 import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
 import {
@@ -16,10 +17,15 @@ import {
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const { t } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const store = React.useMemo(() => getSharedPayloadStore(), []);
   const insets = useSafeAreaInsets();
 
   React.useEffect(() => {
+    if (authLoading || !isLoggedIn || !user?.token) {
+      return;
+    }
+
     let isMounted = true;
     let syncManagerInstance: import('@/shared/storage/SyncManager').SyncManager | null = null;
 
@@ -48,7 +54,7 @@ export default function TabLayout() {
       isMounted = false;
       syncManagerInstance?.stop();
     };
-  }, [store]);
+  }, [authLoading, isLoggedIn, store, user?.token, user?.userId]);
 
   return (
     <Tabs

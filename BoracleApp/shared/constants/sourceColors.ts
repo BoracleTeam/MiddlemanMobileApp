@@ -115,8 +115,8 @@ export function resolveSourceKey(payload: {
 export function resolveChartSourceColor(source: string | null): string {
   if (!source) return SOURCE_CONFIG.DEFAULT.color;
   const upper = source.toUpperCase();
-  if (upper.includes('APPLE') || upper.includes('HEALTHKIT') || upper === 'APPLE_HEALTH') return SOURCE_CONFIG.HEALTH_KIT.color;
-  if (upper.includes('HEALTHCONNECT')) return SOURCE_CONFIG.HEALTH_CONNECT.color;
+  if (upper.includes('APPLE') || upper.includes('HEALTHKIT') || upper.includes('HEALTH_KIT') || upper === 'APPLE_HEALTH') return SOURCE_CONFIG.HEALTH_KIT.color;
+  if (upper.includes('HEALTHCONNECT') || upper.includes('HEALTH_CONNECT')) return SOURCE_CONFIG.HEALTH_CONNECT.color;
   if (upper.includes('POLAR') || upper.includes('HR10')) return SOURCE_CONFIG.POLAR_H10.color;
   if ((upper.includes('BLE') || upper.includes('WEARABLE') || upper === 'CONSUMER_WEARABLE') && !upper.includes('POLAR')) return SOURCE_CONFIG.BLE.color;
   if (upper.includes('MANUAL')) return SOURCE_CONFIG.MANUAL_ENTRY.color;
