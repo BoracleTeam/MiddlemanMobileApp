@@ -55,6 +55,20 @@ export type RefreshTokenResponse = {
   type: string;
 };
 
+export type ForgotPasswordRequest = {
+  email: string;
+};
+
+export type ResetPasswordWithOtpRequest = {
+  email: string;
+  otpCode: string;
+  newPassword: string;
+};
+
+export type ActionMessageResponse = {
+  message: string;
+};
+
 export type SignInPayload = {
   email: string;
   password: string;
@@ -121,6 +135,40 @@ export async function resendOtp(email: string): Promise<ResendOtpResponse> {
       Accept: 'application/json',
     },
     body: JSON.stringify({ email }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function requestForgotPasswordOtp(payload: ForgotPasswordRequest): Promise<RegisterInitiateResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/forgot-password/request-otp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function resetPasswordWithOtp(payload: ResetPasswordWithOtpRequest): Promise<ActionMessageResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/users/auth/forgot-password/reset`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {

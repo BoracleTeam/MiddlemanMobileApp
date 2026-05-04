@@ -27,7 +27,7 @@ import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
   getSharedPayloadStore,
 } from '@/shared/storage/syncRuntime';
@@ -36,11 +36,18 @@ import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
 import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  getNotificationPreferences,
+  isWithinQuietHours,
+  type NotificationPreferences,
+} from '@/shared/preferences/NotificationPreferencesStore';
+import {
   fetchBatchChartSeries,
   fromBackendMetricKey,
   type ChartDataPoint,
   type ChartSeriesResponse,
 } from '@/services/chartService';
+import { getRemoteProfile } from '@/services/userService';
 
 /* ============================================================
    Types
@@ -405,6 +412,35 @@ async function fetchTodayChartSeriesByKey(): Promise<Partial<Record<string, Char
     }
   }
   return map;
+}
+
+async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
+  const local = await getCurrentUserProfile();
+  if (!isLoggedIn || !token) {
+    return local;
+  }
+
+  try {
+    const remote = await getRemoteProfile();
+    const updated: any = {
+      ...(local || {}),
+      fullName: remote.fullName || local?.fullName,
+      email: remote.email || local?.email,
+      phoneNumber: remote.phoneNumber || local?.phoneNumber,
+      avatarUri: remote.avatarUrl || local?.avatarUri,
+      gender: remote.gender as any,
+      birthDate: remote.birthDate,
+      height: remote.height,
+      weight: remote.weight,
+      goal: remote.goal,
+      role: local?.role || 'USER',
+    };
+    await setCurrentUserProfile(updated);
+    return updated;
+  } catch (error) {
+    console.debug('[HomeScreen] Fallback to local profile', error);
+    return local;
+  }
 }
 
 function getGreetingKey():
@@ -1133,6 +1169,7 @@ export default function HomeScreen() {
     metricKind?: MetricKind;
   };
   const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   /* ---- User profile ---- */
   const [userName, setUserName] = useState<string | null>(null);
@@ -1246,6 +1283,22 @@ export default function HomeScreen() {
       setGoalLoaded(true);
     })();
   }, [goalLoaded]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      getNotificationPreferences()
+        .then((prefs) => {
+          if (alive) setNotificationPrefs(prefs);
+        })
+        .catch(() => {
+          if (alive) setNotificationPrefs(DEFAULT_NOTIFICATION_PREFERENCES);
+        });
+      return () => {
+        alive = false;
+      };
+    }, [])
+  );
 
   const persistGoals = useCallback(async (newGoals: { steps: number; calories: number }) => {
     try {
@@ -1428,7 +1481,7 @@ export default function HomeScreen() {
       dbSizeBytes,
       backendTodaySeries,
     ] = await Promise.all([
-      getCurrentUserProfile(),
+      loadHomeProfile(isLoggedIn, user?.token),
       store.getDatabaseSizeBytes(),
       isLoggedIn && user?.token
         ? fetchTodayChartSeriesByKey()
@@ -1471,6 +1524,16 @@ export default function HomeScreen() {
     // ephemeral alerts. Each alert is de-duplicated by id so the same
     // condition does not spam the user repeatedly within a session.
     const generatedAlerts: NotificationAlert[] = [];
+    const quietHoursActive = isWithinQuietHours(notificationPrefs);
+    const allowHealthWarning = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && !quietHoursActive;
+    const allowCriticalHealth = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && notificationPrefs.criticalAlerts;
+    const allowGoalAlerts = notificationPrefs.enabled
+      && notificationPrefs.goalAlerts
+      && !quietHoursActive;
     const isVi = language === 'vi';
 
     const hr = resolved.heartRate?.value as number | null;
@@ -1479,7 +1542,7 @@ export default function HomeScreen() {
 
     if (hr != null) {
       if (hr > 120) {
-        generatedAlerts.push({
+        if (allowHealthWarning) generatedAlerts.push({
           id: 'hr-high',
           type: 'warning',
           icon: 'favorite',
@@ -1491,7 +1554,7 @@ export default function HomeScreen() {
           metricKind: 'heartRate',
         });
       } else if (hr > 0 && hr < 50) {
-        generatedAlerts.push({
+        if (allowCriticalHealth) generatedAlerts.push({
           id: 'hr-low',
           type: 'critical',
           icon: 'favorite-border',
@@ -1506,7 +1569,7 @@ export default function HomeScreen() {
     }
 
     if (spo2 != null && spo2 < 92) {
-      generatedAlerts.push({
+      if (allowCriticalHealth) generatedAlerts.push({
         id: 'spo2-low',
         type: 'critical',
         icon: 'air',
@@ -1518,7 +1581,7 @@ export default function HomeScreen() {
         metricKind: 'spo2',
       });
     } else if (spo2 != null && spo2 < 95) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'spo2-warning',
         type: 'warning',
         icon: 'air',
@@ -1532,7 +1595,7 @@ export default function HomeScreen() {
     }
 
     if (temp != null && temp > 38.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-high',
         type: 'warning',
         icon: 'thermostat',
@@ -1544,7 +1607,7 @@ export default function HomeScreen() {
         metricKind: 'temperature',
       });
     } else if (temp != null && temp < 35.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-low',
         type: 'warning',
         icon: 'thermostat',
@@ -1558,7 +1621,7 @@ export default function HomeScreen() {
     }
 
     // Goal-completion alerts.
-    if (activity.steps >= goals.steps) {
+    if (allowGoalAlerts && activity.steps >= goals.steps) {
       generatedAlerts.push({
         id: 'steps-goal',
         type: 'success',
@@ -1570,7 +1633,7 @@ export default function HomeScreen() {
           : `${formatCount(activity.steps, 'en')} steps — goal reached!`,
       });
     }
-    if (activity.calories >= goals.calories) {
+    if (allowGoalAlerts && activity.calories >= goals.calories) {
       generatedAlerts.push({
         id: 'cal-goal',
         type: 'success',
@@ -1585,7 +1648,7 @@ export default function HomeScreen() {
 
     // Replace alerts with the new set (don't accumulate).
     setAlerts(generatedAlerts);
-  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, user?.token]);
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
 
   /* ================================================================
      Reactive UI: 3 triggers for refreshing data

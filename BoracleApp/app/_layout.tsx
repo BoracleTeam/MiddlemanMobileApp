@@ -6,8 +6,9 @@ import {
 import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { NativeModulesProxy } from "expo-modules-core";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useEffect } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
@@ -134,6 +135,7 @@ function RootNavigator() {
       const isAuthRoute =
         currentRoute === "signin" ||
         currentRoute === "signup" ||
+        currentRoute === "forgot-password" ||
         currentRoute === "verify-otp" ||
         currentRoute === "setup" ||
         pathname === "/";
@@ -173,6 +175,7 @@ function RootNavigator() {
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen name="signin" options={{ headerShown: false }} />
           <Stack.Screen name="signup" options={{ headerShown: false }} />
+          <Stack.Screen name="forgot-password" options={{ headerShown: false }} />
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen
             name="profile-actions/account-settings"
@@ -224,6 +227,25 @@ function RootNavigator() {
             options={{
               headerShown: true,
               title: "Change phone",
+              headerBackTitle: "",
+              headerBackButtonDisplayMode: "minimal",
+            }}
+          />
+          <Stack.Screen
+            name="profile-actions/notification-settings"
+            options={{
+              headerShown: true,
+              title: "Notifications",
+              headerBackVisible: false,
+              headerLeft: () => (
+                <Pressable
+                  onPress={() => router.replace("/(tabs)/profile")}
+                  hitSlop={12}
+                  style={{ paddingRight: 12, paddingVertical: 6 }}
+                >
+                  <MaterialIcons name="chevron-left" size={28} color={resolvedColorScheme === "dark" ? "#f8fafc" : "#0f172a"} />
+                </Pressable>
+              ),
               headerBackTitle: "",
               headerBackButtonDisplayMode: "minimal",
             }}

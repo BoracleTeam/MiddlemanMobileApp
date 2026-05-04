@@ -35,6 +35,8 @@ interface ToggleRowProps {
 }
 
 function ToggleRow({ label, value, onValueChange, description, accentColor = "#4ade80" }: ToggleRowProps) {
+  const ui = useProfileTheme();
+
   return (
     <View style={styles.toggleRow}>
       <View style={styles.toggleInfo}>
@@ -46,8 +48,8 @@ function ToggleRow({ label, value, onValueChange, description, accentColor = "#4
       <Switch
         value={value}
         onValueChange={onValueChange}
-        trackColor={{ false: "#374151", true: "rgba(74,222,128,0.3)" }}
-        thumbColor={value ? accentColor : "#9ca3af"}
+        trackColor={{ false: ui.switchOffTrack, true: "rgba(74,222,128,0.3)" }}
+        thumbColor={value ? accentColor : ui.switchOffThumb}
       />
     </View>
   );
