@@ -1,5 +1,9 @@
+import { NativeModules } from 'react-native';
+
 import { DatabaseMigration } from './DatabaseMigration';
-import { QUERIES } from './DatabaseSchema';
+import { QUERIES, USER_PROFILES_TABLE } from './DatabaseSchema';
+
+const { NativeSqliteModule } = NativeModules;
 
 export type AppUserProfile = {
   fullName: string;
@@ -20,7 +24,21 @@ export type AppUserProfile = {
 type UserProfileScope = 'current' | 'registered';
 
 let migration: DatabaseMigration | null = null;
-let db: ReturnType<DatabaseMigration['getDatabase']> | null = null;
+let isInitialized = false;
+let initPromise: Promise<void> | null = null;
+
+async function ensureInitialized(): Promise<void> {
+  if (isInitialized) return;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    if (!migration) migration = new DatabaseMigration();
+    await migration.init();
+    isInitialized = true;
+  })();
+
+  return initPromise;
+}
 
 export function deriveNameFromEmail(email: string): string {
   const local = email.split('@')[0] ?? '';
@@ -33,75 +51,85 @@ export function deriveNameFromEmail(email: string): string {
     .join(' ');
 }
 
-async function ensureDatabase() {
-  if (db) return db;
-  if (!migration) migration = new DatabaseMigration();
-  await migration.init();
-  db = migration.getDatabase();
-  return db;
-}
-
 async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): Promise<void> {
-  const database = await ensureDatabase();
-  // Support both dateOfBirth (local) and birthDate (API alias)
+  await ensureInitialized();
+
   const dateOfBirth = profile.dateOfBirth ?? profile.birthDate ?? null;
-  await database.runAsync(
-    QUERIES.UPSERT_USER_PROFILE,
-    scope,
-    profile.fullName,
-    profile.email,
-    profile.phoneNumber ?? null,
-    profile.avatarUri ?? null,
-    profile.gender ?? null,
-    dateOfBirth,
-    profile.height ?? null,
-    profile.weight ?? null,
-    profile.goal ?? null,
-    profile.passwordHash ?? null,
-    profile.role,
-    profile.lastSignInAt ?? null,
-    Date.now(),
-  );
+
+  try {
+    const params = [
+      scope,
+      profile.fullName,
+      profile.email,
+      profile.phoneNumber ?? null,
+      profile.avatarUri ?? null,
+      profile.gender ?? null,
+      dateOfBirth,
+      profile.height ?? null,
+      profile.weight ?? null,
+      profile.goal ?? null,
+      profile.passwordHash ?? null,
+      profile.role,
+      profile.lastSignInAt ?? null,
+      Date.now(),
+    ];
+    await NativeSqliteModule.runAsync(QUERIES.UPSERT_USER_PROFILE, params);
+  } catch (e) {
+    console.error('[UserProfileStore] upsertProfile failed:', e);
+    throw e;
+  }
 }
 
 async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | null> {
-  const database = await ensureDatabase();
-  const row = await database.getFirstAsync<{
-    full_name: string;
-    email: string;
-    phone_number: string | null;
-    avatar_uri: string | null;
-    gender: 'male' | 'female' | 'other' | null;
-    date_of_birth: string | null;
-    height: number | null;
-    weight: number | null;
-    goal: string | null;
-    password_hash: string | null;
-    role: string;
-    last_sign_in_at: number | null;
-  }>(QUERIES.SELECT_USER_PROFILE_BY_SCOPE, scope);
-  if (!row) return null;
+  await ensureInitialized();
 
-  return {
-    fullName: row.full_name,
-    email: row.email,
-    phoneNumber: row.phone_number ?? undefined,
-    avatarUri: row.avatar_uri ?? undefined,
-    gender: row.gender ?? undefined,
-    dateOfBirth: row.date_of_birth ?? undefined,
-    birthDate: row.date_of_birth ?? undefined, // alias for API compatibility
-    height: row.height ?? undefined,
-    weight: row.weight ?? undefined,
-    goal: row.goal ?? undefined,
-    passwordHash: row.password_hash ?? undefined,
-    role: row.role,
-    lastSignInAt: row.last_sign_in_at ?? undefined,
-  };
+  try {
+    const result = await NativeSqliteModule.getFirstAsync<{
+      full_name: string;
+      email: string;
+      phone_number: string | null;
+      avatar_uri: string | null;
+      gender: 'male' | 'female' | 'other' | null;
+      date_of_birth: string | null;
+      height: number | null;
+      weight: number | null;
+      goal: string | null;
+      password_hash: string | null;
+      role: string;
+      last_sign_in_at: number | null;
+    }>(QUERIES.SELECT_USER_PROFILE_BY_SCOPE, [scope]);
+
+    if (!result) return null;
+
+    return {
+      fullName: result.full_name,
+      email: result.email,
+      phoneNumber: result.phone_number ?? undefined,
+      avatarUri: result.avatar_uri ?? undefined,
+      gender: result.gender ?? undefined,
+      dateOfBirth: result.date_of_birth ?? undefined,
+      birthDate: result.date_of_birth ?? undefined, // alias for API compatibility
+      height: result.height ?? undefined,
+      weight: result.weight ?? undefined,
+      goal: result.goal ?? undefined,
+      passwordHash: result.password_hash ?? undefined,
+      role: result.role,
+      lastSignInAt: result.last_sign_in_at ?? undefined,
+    };
+  } catch (e) {
+    console.error('[UserProfileStore] getProfile failed:', e);
+    return null;
+  }
 }
 
 async function deleteProfile(scope: UserProfileScope): Promise<void> {
-  const database = await ensureDatabase();
-  await database.runAsync(QUERIES.DELETE_USER_PROFILE_BY_SCOPE, scope);
+  await ensureInitialized();
+
+  try {
+    await NativeSqliteModule.runAsync(QUERIES.DELETE_USER_PROFILE_BY_SCOPE, [scope]);
+  } catch (e) {
+    console.error('[UserProfileStore] deleteProfile failed:', e);
+  }
 }
 
 export async function setCurrentUserProfile(profile: AppUserProfile): Promise<void> {

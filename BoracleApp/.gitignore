@@ -41,3 +41,18 @@ app-example
 # generated native folders
 /ios
 /android
+
+# C++ build cache
+android/.cxx/
+android/app/.cxx/
+
+# Build artifacts
+android/app/build/
+
+# Logs
+.codex-logs/
+
+# Test files
+__tests__/
+testdata/
+backup-custom-java/

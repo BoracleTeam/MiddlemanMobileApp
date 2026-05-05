@@ -7,12 +7,13 @@ import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { NativeModulesProxy } from "expo-modules-core";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { DeviceManagerProvider } from "@/domains/device-dashboard/context/DeviceManagerProvider";
 import { LiveMetricsProvider } from "@/shared/context/LiveMetricsContext";
 import { SyncHubProvider } from "@/shared/context/SyncHubContext";
 import {
@@ -29,8 +30,10 @@ import {
   AppPreferencesProvider,
   useAppPreferences,
 } from "@/shared/preferences/AppPreferencesContext";
-import { getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
 import { initSyncRuntime } from "@/shared/storage/syncRuntime";
+import { NotificationBannerOverlay } from "@/domains/notifications/components/NotificationBanner";
+import { getBleOfflineMonitor } from "@/domains/ble/core/BleOfflineMonitor";
+import { getIntroOnboardingCompleted, getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
 
 // Initialize background observers here so headless JS can trigger them
 const healthKitManager = new HealthKitManagerService();
@@ -73,7 +76,9 @@ export default function RootLayout() {
       <LiveMetricsProvider>
         <SyncHubProvider>
           <AuthProvider>
-            <RootNavigator />
+            <DeviceManagerProvider>
+              <RootNavigator />
+            </DeviceManagerProvider>
           </AuthProvider>
         </SyncHubProvider>
       </LiveMetricsProvider>
@@ -87,6 +92,9 @@ function RootNavigator() {
   const router = useRouter();
   const pathname = usePathname();
   const segments = useSegments();
+  const replaceRoute = useCallback((href: string) => {
+    router.replace(href as Parameters<typeof router.replace>[0]);
+  }, [router]);
 
   // Initialize sync runtime (SQLite database) on app start
   useEffect(() => {
@@ -119,7 +127,16 @@ function RootNavigator() {
   // user based on isLoggedIn and which route they're currently on.
   useEffect(() => {
     void initPushNotifications();
-    return () => cleanupPushNotifications();
+
+    // Initialize BLE offline monitor
+    const bleMonitor = getBleOfflineMonitor();
+    void bleMonitor.initialize();
+    bleMonitor.startMonitoring();
+
+    return () => {
+      cleanupPushNotifications();
+      bleMonitor.stopMonitoring();
+    };
   }, []);
 
   useEffect(() => {
@@ -129,20 +146,31 @@ function RootNavigator() {
 
     // Load onboarding status fresh each time (not cached in state to avoid stale data)
     const checkAndRoute = async () => {
-      const onboardingDone = await getOnboardingCompleted();
+      const [onboardingDone, introOnboardingDone] = await Promise.all([
+        getOnboardingCompleted(),
+        getIntroOnboardingCompleted(),
+      ]);
 
-      const currentRoute = segments[0] ?? "index";
+      const currentRoute = String(segments[0] ?? "index");
+      const isIntroRoute = currentRoute === "onboarding";
       const isAuthRoute =
         currentRoute === "signin" ||
         currentRoute === "signup" ||
         currentRoute === "forgot-password" ||
         currentRoute === "verify-otp" ||
+        isIntroRoute ||
         currentRoute === "setup" ||
         pathname === "/";
 
+      // First app launch on this device -> show the intro carousel before auth.
+      if (!isLoggedIn && !introOnboardingDone && isAuthRoute && !isIntroRoute) {
+        replaceRoute("/onboarding");
+        return;
+      }
+
       // Brand-new user (just signed up) → go to setup to collect profile data
       if (isLoggedIn && isAuthRoute && !onboardingDone) {
-        router.replace("/setup");
+        replaceRoute("/setup");
         return;
       }
 
@@ -153,18 +181,18 @@ function RootNavigator() {
 
       // Not logged in but trying to access private route → go to signin
       if (!isLoggedIn && isPrivateRoute) {
-        router.replace("/signin");
+        replaceRoute("/signin");
         return;
       }
 
       // Logged in, auth route, setup already done → go to app
       if (isLoggedIn && isAuthRoute && onboardingDone) {
-        router.replace("/(tabs)");
+        replaceRoute("/(tabs)");
       }
     };
 
     checkAndRoute();
-  }, [isLoading, isLoggedIn, pathname, router, segments]);
+  }, [isLoading, isLoggedIn, pathname, replaceRoute, segments]);
 
   return (
     <GestureHandlerRootView style={styles.container}>
@@ -176,6 +204,7 @@ function RootNavigator() {
           <Stack.Screen name="signin" options={{ headerShown: false }} />
           <Stack.Screen name="signup" options={{ headerShown: false }} />
           <Stack.Screen name="forgot-password" options={{ headerShown: false }} />
+          <Stack.Screen name="onboarding" options={{ headerShown: false }} />
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen
             name="profile-actions/account-settings"
@@ -257,7 +286,10 @@ function RootNavigator() {
           <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
           <Stack.Screen name="setup" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
+          <Stack.Screen name="notifications" options={{ headerShown: false }} />
         </Stack>
+        {/* Custom notification banner overlay - hiển thị notifications khi app đang foreground */}
+        <NotificationBannerOverlay />
         <StatusBar style="auto" />
       </ThemeProvider>
     </GestureHandlerRootView>

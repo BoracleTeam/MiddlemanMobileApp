@@ -1,5 +1,5 @@
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-import type { DiscoveredDevice } from '@/domains/ble/hooks/useBleEdgeStream';
+import type { DiscoveredDevice } from '@/domains/device-dashboard/hooks/useDeviceManager';
 
 import type {
   DeviceMetricKind,

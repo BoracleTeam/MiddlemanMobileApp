@@ -1,23 +1,55 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  getMessaging,
-  requestPermission,
-  getToken,
-  onTokenRefresh,
-  onMessage,
-  onNotificationOpenedApp,
-  getInitialNotification,
-  setBackgroundMessageHandler,
-} from '@react-native-firebase/messaging';
 import * as ExpoNotifications from 'expo-notifications';
 import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
 import { getNotificationPreferences, isWithinQuietHours } from '@/shared/preferences/NotificationPreferencesStore';
+import { showCustomBanner } from '../domains/notifications/components/NotificationBanner';
+import { NotificationType } from '../domains/notifications/models';
 
 const ANDROID_CHANNEL_ID = 'boracle_fcm_default';
-const DISABLE_REMOTE_PUSH =
-  String(process.env.EXPO_PUBLIC_DISABLE_REMOTE_PUSH || '').toLowerCase() === 'true';
+const FCM_TOKEN_KEY = 'FCM_DEVICE_TOKEN_V1';
+const DEVICE_ID_KEY = 'APP_DEVICE_ID_V1';
+
+let initialized = false;
+let foregroundUnsubscribe: (() => void) | null = null;
+let openedUnsubscribe: (() => void) | null = null;
+
+// Firebase functions - loaded lazily
+let firebaseLoaded = false;
+let getMessaging: any;
+let requestPermission: any;
+let getToken: any;
+let onTokenRefresh: any;
+let onMessage: any;
+let onNotificationOpenedApp: any;
+let getInitialNotification: any;
+let setBackgroundMessageHandler: any;
+
+function initializeFirebase() {
+  if (firebaseLoaded) return;
+  
+  if (Platform.OS === 'ios' || Platform.OS === 'android') {
+    try {
+      const firebase = require('@react-native-firebase/messaging');
+      getMessaging = firebase.getMessaging;
+      requestPermission = firebase.requestPermission;
+      getToken = firebase.getToken;
+      onTokenRefresh = firebase.onTokenRefresh;
+      onMessage = firebase.onMessage;
+      onNotificationOpenedApp = firebase.onNotificationOpenedApp;
+      getInitialNotification = firebase.getInitialNotification;
+      setBackgroundMessageHandler = firebase.setBackgroundMessageHandler;
+      firebaseLoaded = true;
+      console.log('[FCM] Firebase loaded successfully');
+    } catch (error) {
+      console.warn('[FCM] Firebase Messaging not available', error);
+      firebaseLoaded = false;
+    }
+  } else {
+    console.log('[FCM] Not on native platform, Firebase not loaded');
+  }
+}
 
 /**
  * Configure how notifications appear when the app is in the foreground.
@@ -42,9 +74,10 @@ async function ensureAndroidChannel(): Promise<void> {
   });
 }
 
-/** Display a local notification immediately (used for foreground FCM messages). */
-async function showLocalNotification(
-  title: string | undefined,
+/** Show in-app banner notification (used for foreground FCM messages). */
+async function showInAppBanner(
+  type: NotificationType,
+  title: string,
   body: string | undefined,
   data?: Record<string, unknown>,
 ): Promise<void> {
@@ -67,24 +100,44 @@ async function showLocalNotification(
   if (isHealth && !prefs.healthAlerts) return;
   if (isWithinQuietHours(prefs) && !(isCritical && prefs.criticalAlerts)) return;
 
-  await ExpoNotifications.scheduleNotificationAsync({
-    content: {
-      title: title ?? '',
-      body: body ?? '',
-      data: data ?? {},
-      sound: true,
-      ...(Platform.OS === 'android' && { channelId: ANDROID_CHANNEL_ID }),
-    },
-    trigger: null, // show immediately
+  const screen = data?.screen as string | undefined;
+  const params = data?.params as string | undefined;
+
+  let navigationCallback: (() => void) | undefined;
+  if (screen) {
+    const normalizedScreen = screen.charAt(0).toLowerCase() + screen.slice(1);
+    let path = `/${normalizedScreen}`;
+    if (params) {
+      try {
+        const parsedParams = JSON.parse(params);
+        const queryString = Object.entries(parsedParams)
+          .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+          .join('&');
+        if (queryString) path += `?${queryString}`;
+      } catch {
+        // ignore
+      }
+    }
+    navigationCallback = () => {
+      try {
+        const { router } = require('expo-router');
+        router.push(path as any);
+      } catch (e) {
+        console.warn('[FCM] Failed to navigate:', e);
+      }
+    };
+  }
+
+  showCustomBanner({
+    type,
+    title,
+    body,
+    icon: type === 'Health' ? 'heart' : type === 'Device' ? 'bluetooth' : type === 'Reminder' ? 'notifications' : 'information-circle',
+    iconColor: type === 'Health' ? '#ef4444' : type === 'Device' ? '#3b82f6' : type === 'Reminder' ? '#22c55e' : '#6366f1',
+    backgroundColor: type === 'Health' ? '#fef2f2' : type === 'Device' ? '#eff6ff' : type === 'Reminder' ? '#f0fdf4' : '#f5f3ff',
+    onPress: navigationCallback,
   });
 }
-
-const FCM_TOKEN_KEY = 'FCM_DEVICE_TOKEN_V1';
-const DEVICE_ID_KEY = 'APP_DEVICE_ID_V1';
-
-let initialized = false;
-let foregroundUnsubscribe: (() => void) | null = null;
-let openedUnsubscribe: (() => void) | null = null;
 
 function logMessage(prefix: string, payload: unknown) {
   // Keep logs for dev-client verification.
@@ -110,8 +163,7 @@ async function registerTokenWithBackend(token: string): Promise<void> {
       method: 'POST',
       body: JSON.stringify({
         deviceId,
-        fcmToken: token,
-        platform: Platform.OS === 'ios' ? 'IOS' : 'ANDROID',
+        token,
       }),
     });
     logMessage('token-registered-backend', { deviceId });
@@ -138,11 +190,18 @@ export async function deregisterTokenFromBackend(): Promise<void> {
 }
 
 export async function initPushNotifications() {
-  if (DISABLE_REMOTE_PUSH) {
-    console.log('[FCM] Remote push disabled by EXPO_PUBLIC_DISABLE_REMOTE_PUSH=true');
+  if (initialized) return;
+
+  // Initialize Firebase (lazy load)
+  initializeFirebase();
+  
+  // Skip Firebase init on Expo Go or if Firebase not available
+  if (!firebaseLoaded || !getMessaging) {
+    console.log('[FCM] Firebase not available (Expo Go?), skipping FCM init');
+    initialized = true;
     return;
   }
-  if (initialized) return;
+  
   initialized = true;
 
   try {
@@ -152,7 +211,7 @@ export async function initPushNotifications() {
     const messagingInstance = getMessaging();
 
     // Setup background handler first so it is ready before app transitions
-    setBackgroundMessageHandler(messagingInstance, async (remoteMessage) => {
+    setBackgroundMessageHandler(messagingInstance, async (remoteMessage: any) => {
       logMessage('background-message', {
         platform: Platform.OS,
         messageId: remoteMessage.messageId,
@@ -163,7 +222,7 @@ export async function initPushNotifications() {
       const title = remoteMessage.notification?.title ?? (remoteMessage.data?.title ? String(remoteMessage.data.title) : undefined);
       const body = remoteMessage.notification?.body ?? (remoteMessage.data?.body ? String(remoteMessage.data.body) : undefined);
       if (title || body) {
-        await showLocalNotification(title, body, remoteMessage.data as Record<string, unknown>);
+        showInAppBanner('System', title!, body, remoteMessage.data as Record<string, unknown>);
       }
     });
 
@@ -185,7 +244,7 @@ export async function initPushNotifications() {
       }
     }
 
-    onTokenRefresh(messagingInstance, async (newToken) => {
+    onTokenRefresh(messagingInstance, async (newToken: string) => {
       await AsyncStorage.setItem(FCM_TOKEN_KEY, newToken);
       logMessage('token-refresh', newToken);
 
@@ -195,7 +254,7 @@ export async function initPushNotifications() {
       }
     });
 
-    foregroundUnsubscribe = onMessage(messagingInstance, async (remoteMessage) => {
+    foregroundUnsubscribe = onMessage(messagingInstance, async (remoteMessage: any) => {
       logMessage('foreground-message', {
         messageId: remoteMessage.messageId,
         data: remoteMessage.data,
@@ -204,11 +263,11 @@ export async function initPushNotifications() {
       // FCM suppresses notification UI when app is in foreground — show it manually
       const { title, body } = remoteMessage.notification ?? {};
       if (title || body) {
-        await showLocalNotification(title, body, remoteMessage.data as Record<string, unknown>);
+        showInAppBanner('System', title!, body, remoteMessage.data as Record<string, unknown>);
       }
     });
 
-    openedUnsubscribe = onNotificationOpenedApp(messagingInstance, (remoteMessage) => {
+    openedUnsubscribe = onNotificationOpenedApp(messagingInstance, (remoteMessage: any) => {
       logMessage('opened-from-background', {
         messageId: remoteMessage.messageId,
         data: remoteMessage.data,
@@ -242,9 +301,9 @@ export async function getCachedFcmToken(): Promise<string | null> {
 
 /** Register cached token (if any) with backend. Useful to call after user login. */
 export async function registerCachedTokenWithBackend(): Promise<void> {
-  if (DISABLE_REMOTE_PUSH) return;
   const token = await getCachedFcmToken();
   if (!token) return;
 
   await registerTokenWithBackend(token);
 }
+

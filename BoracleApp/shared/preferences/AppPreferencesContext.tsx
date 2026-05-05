@@ -17,6 +17,7 @@ type AppTranslationKey =
   | 'tab.vitals'
   | 'tab.devices'
   | 'tab.profile'
+  | 'tab.notifications'
   | 'home.greeting'
   | 'home.greeting.morning'
   | 'home.greeting.afternoon'
@@ -277,6 +278,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.vitals': 'Chỉ số',
     'tab.devices': 'Thiết bị',
     'tab.profile': 'Hồ sơ',
+    'tab.notifications': 'Thông báo',
     'home.greeting': 'Xin chào',
     'home.greeting.morning': 'Chào buổi sáng',
     'home.greeting.afternoon': 'Chào buổi chiều',
@@ -536,6 +538,7 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'tab.vitals': 'Vitals',
     'tab.devices': 'Devices',
     'tab.profile': 'Profile',
+    'tab.notifications': 'Notifications',
     'home.greeting': 'Hi',
     'home.greeting.morning': 'Good morning',
     'home.greeting.afternoon': 'Good afternoon',

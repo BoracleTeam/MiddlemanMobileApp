@@ -21,25 +21,25 @@ export const createStringStubDecoder =
   (base64Value, ctx) => {
     const value = decodeUtf8(base64Value);
     if (!value) return null;
-    return makePayload(ctx, metricType, 'string', value, { field, note, raw_hex: decodeRawHex(base64Value) });
+    return makePayload(ctx, metricType, 'string', value, { field, note, raw_hex: decodeRawHex(base64Value) }, base64Value);
   };
 
 export function decodeDeviceModel(base64Value: string, ctx: DecoderContext): BoraclePayload {
-  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'model' });
+  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'model' }, base64Value);
 }
 
 export function decodeDeviceManufacturer(base64Value: string, ctx: DecoderContext): BoraclePayload {
-  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'manufacturer' });
+  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'manufacturer' }, base64Value);
 }
 
 export function decodeDeviceFirmwareRevision(base64Value: string, ctx: DecoderContext): BoraclePayload {
-  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'firmware_revision' });
+  return makePayload(ctx, 'DEVICE_INFO', 'string', decodeUtf8(base64Value), { field: 'firmware_revision' }, base64Value);
 }
 
 export function decodeDeviceSerialNumber(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
   const value = decodeUtf8(base64Value);
   if (!value) return null;
-  return makePayload(ctx, 'DEVICE_INFO', 'string', value, { field: 'serial_number' });
+  return makePayload(ctx, 'DEVICE_INFO', 'string', value, { field: 'serial_number' }, base64Value);
 }
 
 export function decodeBondManagementFeature(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -51,7 +51,7 @@ export function decodeBondManagementFeature(base64Value: string, ctx: DecoderCon
     feature_mask: featureMask,
     raw_hex: bytes.toString('hex'),
     note: 'Bonding control point is write-only; feature bits are exposed here for capability discovery.',
-  });
+  }, base64Value);
 }
 
 export function decodeHeartRateMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -105,7 +105,7 @@ export function decodeHeartRateMeasurement(base64Value: string, ctx: DecoderCont
     rr_sample_count: rrIntervalsMs.length,
     raw_hex: bytes.toString('hex'),
     backend_derivation_hints: ['HRV_FROM_RR', 'HEART_RATE_ZONE', 'VO2MAX_ESTIMATION'],
-  });
+  }, base64Value);
 }
 
 export function decodeHeartRateSensorLocation(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -120,13 +120,13 @@ export function decodeHeartRateSensorLocation(base64Value: string, ctx: DecoderC
     5: 'ear_lobe',
     6: 'foot',
   };
-  return makePayload(ctx, 'DEVICE_INFO', 'string', map[v] ?? `unknown_${v}`, { code: v });
+  return makePayload(ctx, 'DEVICE_INFO', 'string', map[v] ?? `unknown_${v}`, { code: v }, base64Value);
 }
 
 export function decodeBatteryLevel(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
   const v = decodeUint8(base64Value);
   if (v == null) return null;
-  return makePayload(ctx, 'BATTERY', '%', v);
+  return makePayload(ctx, 'BATTERY', '%', v, {}, base64Value);
 }
 
 export function decodeBloodPressureMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -146,7 +146,7 @@ export function decodeBloodPressureMeasurement(base64Value: string, ctx: Decoder
     note: 'Decode IEEE 11073 sfloat/measurement status in production.',
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
-  });
+  }, base64Value);
 }
 
 export function decodeTemperatureMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -162,7 +162,7 @@ export function decodeTemperatureMeasurement(base64Value: string, ctx: DecoderCo
     note: 'Decode IEEE 754 float exactly as sent by the device in production.',
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
-  });
+  }, base64Value);
 }
 
 export function decodeSpO2Measurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -179,7 +179,7 @@ export function decodeSpO2Measurement(base64Value: string, ctx: DecoderContext):
     note: 'Decode IEEE 11073 sfloat for SpO2 in production.',
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
-  });
+  }, base64Value);
 }
 
 export function decodeRespirationRateMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -189,7 +189,7 @@ export function decodeRespirationRateMeasurement(base64Value: string, ctx: Decod
   return makePayload(ctx, 'RESPIRATION_RATE', 'br/min', rate, {
     note: 'Use the vendor-specific frame format if the device does not expose a simple respiration sample.',
     raw_hex: decodeRawHex(base64Value),
-  });
+  }, base64Value);
 }
 
 export function decodeWeightMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -206,7 +206,7 @@ export function decodeWeightMeasurement(base64Value: string, ctx: DecoderContext
     note: 'Decode the full IEEE 11073 weight frame, including height and BMI, in production.',
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
-  });
+  }, base64Value);
 }
 
 export function decodeBodyCompositionMeasurement(base64Value: string, ctx: DecoderContext): BoraclePayload | null {
@@ -286,7 +286,7 @@ export function decodeCyclingPowerMeasurement(base64Value: string, ctx: DecoderC
     note: 'Decode flags, cadence, and pedal balance in production.',
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
-  });
+  }, base64Value);
 }
 
 export function decodePolarPmdRaw(base64Value: string, ctx: DecoderContext): BoraclePayload | null {

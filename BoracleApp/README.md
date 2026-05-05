@@ -196,18 +196,87 @@ npx expo run:android
 
 Lưu ý: vì app dùng native modules (BLE, HealthKit), nên dev flow chuẩn là Development Build (`expo run:*` + `expo start --dev-client`).
 
-## 11) iOS Local Development (Device)
+## 11) iOS Development Options
+
+### Option 1: EAS Build (Recommended - FREE, No Mac Required)
+
+**Không cần Mac hay tài khoản $99!** Expo EAS Build cho phép build iOS từ cloud.
+
+```bash
+# Install EAS CLI
+npm install -g eas-cli
+
+# Login
+eas login
+
+# Build
+eas build --platform ios --profile development
+```
+
+**Ưu điểm:**
+- ✅ Không cần Mac
+- ✅ Không cần $99/year
+- ✅ Build không expire (như signed app thật)
+- ✅ Share với team qua Enterprise/internal distribution
+
+Xem: [docs/IOS_NATIVE_MODULES.md](docs/IOS_NATIVE_MODULES.md) → Section "iOS Development Options"
+
+### Option 2: Local Mac + Free Apple ID
+
+- Build local trên Mac
+- Build expire sau **7 ngày** (cần rebuild)
+- TestFlight không hoạt động
+
+### Option 3: Paid Apple Developer ($99/year)
+
+- Đầy đủ tính năng
+- Không expire
+- TestFlight, Push Notifications
+
+**Recommendation:** Dùng **EAS Build** cho development, upgrade khi release.
+
+### 11.1 Required Native Modules
+
+| Module | Purpose | Status |
+|--------|---------|--------|
+| `SyncSchedulerModule` | Background sync SQLite → server (BGTaskScheduler) | ⚠️ TODO |
+| `NativeBleService` | BLE foreground service + reconnect | ⚠️ TODO |
+| `HealthKit` | Health data reading | ✅ Đã có `@kingstinct/react-native-healthkit` |
+
+### 11.3 Free Apple ID Limitations
+
+Với **free Apple ID** (không có $99/year):
+
+| Feature | Free Apple ID | Paid $99 |
+|---------|--------------|----------|
+| Local Build | ✅ Có (expire 7 ngày) | ✅ Không expire |
+| EAS Build | ✅ Có (không expire) | ✅ Không expire |
+| TestFlight | ❌ Không | ✅ Có |
+| Push Notifications | ⚠️ Khó setup | ✅ Dễ dàng |
+| App Store | ❌ Không | ✅ Có |
+
+**Giải pháp:** Dùng **EAS Build** - hoạt động với free Expo account, build không expire.
+
+### 11.4 Quick Start (for iOS team)
+
+1. Read: `docs/IOS_NATIVE_MODULES.md`
+2. Create: `ios/LocalPods/<ModuleName>/` directories
+3. Implement Swift code following the templates in the doc
+4. Register in `AppDelegate.mm`
+5. Add required Info.plist entries
+
+### 11.5 iOS Local Development (Device)
 
 Phần này giữ nguyên cho mục tiêu chạy thật trên iPhone/iPad.
 
-### 11.1 Prerequisites
+### 11.6 Prerequisites
 
 - Xcode installed with iOS SDK
 - Apple ID (free or paid)
 - Physical iOS device (iPhone/iPad)
 - USB cable to connect device to Mac
 
-### 11.2 Setup steps
+### 11.7 Setup steps
 
 1. Install dependencies
 
@@ -251,7 +320,7 @@ npx expo run:ios --device
 npx expo start --dev-client --lan
 ```
 
-## 10.4) Firebase Phone Auth (SMS OTP) cho tính năng Change Phone
+## 10) Firebase Phone Auth
 
 Tính năng `app/profile-actions/change-phone.tsx` dùng **Firebase Phone Auth (native)** qua `@react-native-firebase/auth`.
 
@@ -265,7 +334,7 @@ Tính năng `app/profile-actions/change-phone.tsx` dùng **Firebase Phone Auth (
 - **Lưu ý dev**:
   - Expo Go / simulator thường không chạy được SMS OTP với RNFirebase; hãy test bằng **development build (dev client) trên máy thật** (`expo run:ios --device` hoặc EAS development build).
 
-### 11.3 iOS troubleshooting
+### 11.8 iOS troubleshooting
 
 Invalid code signature:
 - Trust developer profile on device.

@@ -3,14 +3,18 @@
  */
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import React, { useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { Image, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 
-import { formatAgo } from "@/domains/device-dashboard/usecases/deviceManagerUseCases";
 import type { DeviceMetricKind } from "@/domains/device-dashboard/models";
+import { formatAgo } from "@/domains/device-dashboard/usecases/deviceManagerUseCases";
 import { ConfirmModal } from "./ConfirmModal";
+import { METRIC_ICON, metricLabel } from "./DashboardHelpers";
 import { dashboardStyles as s } from "./DashboardStyles";
 import type { DashboardTheme } from "./DashboardTheme";
-import { METRIC_ICON, metricLabel } from "./DashboardHelpers";
+
+// Platform logos
+const HC_LOGO = require("@/assets/images/health_connect_logo.png");
+const HK_LOGO = require("@/assets/images/health_kit_logo.png");
 
 type HealthPlatformCardProps = {
   platform: {
@@ -24,9 +28,9 @@ type HealthPlatformCardProps = {
   };
   ui: DashboardTheme;
   language: string;
-  onSync: () => void;
-  onToggleEnabled: (enabled: boolean) => void;
-  onRevoke: () => void;
+  onSync?: () => void;
+  onToggleEnabled?: (enabled: boolean) => void;
+  onRevoke?: () => void;
 };
 
 export function HealthPlatformCard({
@@ -100,10 +104,10 @@ export function HealthPlatformCard({
               },
             ]}
           >
-            <MaterialIcons
-              name={platformIcon}
-              size={32}
-              color={isEnabled ? platformColor : ui.neutral}
+            <Image
+              source={isHealthConnect ? HC_LOGO : HK_LOGO}
+              style={styles.platformLogo}
+              resizeMode="contain"
             />
             <View
               style={[
@@ -265,26 +269,28 @@ export function HealthPlatformCard({
               </Text>
             </Pressable>
           )}
-          <Pressable
-            onPress={() => setShowRevokeConfirm(true)}
-            style={({ pressed }) => [
-              s.healthActionButton,
-              s.healthActionButtonDanger,
-              { borderColor: `${ui.danger}50` },
-              pressed && { opacity: 0.8 },
-            ]}
-          >
-            <MaterialIcons name="block" size={16} color={ui.danger} />
-            <Text
-              style={[
-                s.healthActionButtonText,
-                s.healthActionButtonTextDanger,
-                { color: ui.danger },
+          {onRevoke && (
+            <Pressable
+              onPress={() => setShowRevokeConfirm(true)}
+              style={({ pressed }) => [
+                s.healthActionButton,
+                s.healthActionButtonDanger,
+                { borderColor: `${ui.danger}50` },
+                pressed && { opacity: 0.8 },
               ]}
             >
-              {vi ? "Hủy quyền" : "Revoke"}
-            </Text>
-          </Pressable>
+              <MaterialIcons name="block" size={16} color={ui.danger} />
+              <Text
+                style={[
+                  s.healthActionButtonText,
+                  s.healthActionButtonTextDanger,
+                  { color: ui.danger },
+                ]}
+              >
+                {vi ? "Hủy quyền" : "Revoke"}
+              </Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -305,10 +311,17 @@ export function HealthPlatformCard({
         iconColor={ui.danger}
         onConfirm={() => {
           setShowRevokeConfirm(false);
-          onRevoke();
+          if (onRevoke) onRevoke();
         }}
         onCancel={() => setShowRevokeConfirm(false)}
       />
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  platformLogo: {
+    width: 32,
+    height: 32,
+  },
+});

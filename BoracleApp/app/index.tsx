@@ -12,6 +12,11 @@ import Animated, {
 import { router } from 'expo-router';
 import { ThemedText } from '@/components/themed-text';
 import { useAuth } from '@/contexts/AuthContext';
+import { getIntroOnboardingCompleted } from '@/shared/preferences/AppPreferencesStore';
+
+const replaceRoute = (href: string) => {
+  router.replace(href as Parameters<typeof router.replace>[0]);
+};
 
 export default function LaunchScreen() {
   const { isLoading, isLoggedIn } = useAuth();
@@ -64,7 +69,17 @@ export default function LaunchScreen() {
     }
 
     const timer = setTimeout(() => {
-      router.replace(isLoggedIn ? '/(tabs)' : '/signin');
+      const routeFromLaunch = async () => {
+        if (isLoggedIn) {
+          replaceRoute('/(tabs)');
+          return;
+        }
+
+        const introDone = await getIntroOnboardingCompleted();
+        replaceRoute(introDone ? '/signin' : '/onboarding');
+      };
+
+      void routeFromLaunch();
     }, 2500);
 
     return () => clearTimeout(timer);

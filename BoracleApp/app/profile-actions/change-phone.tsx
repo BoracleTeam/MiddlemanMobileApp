@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -284,8 +284,13 @@ export default function ChangePhoneScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: ui.pageBackground }]}> 
-      <View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}> 
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+    >
+      <ScrollView style={[styles.screen, { backgroundColor: ui.pageBackground }]} keyboardShouldPersistTaps="handled">
+        <View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}> 
         <View style={styles.titleRow}>
           <MaterialIcons name="phone" size={20} color={ui.primaryButton} />
           <Text style={[styles.title, { color: ui.textPrimary }]}>{tr('Đổi số điện thoại', 'Change phone number')}</Text>
@@ -374,7 +379,8 @@ export default function ChangePhoneScreen() {
           <Text style={styles.submitText}>{saving ? tr('Đang xử lý...', 'Processing...') : tr('Xác nhận đổi số', 'Confirm change')}</Text>
         </Pressable>
       </View>
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

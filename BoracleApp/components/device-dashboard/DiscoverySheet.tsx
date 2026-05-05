@@ -28,6 +28,7 @@ type DiscoverySheetProps = {
   language: string;
   onClose: () => void;
   onPair: (deviceId: string) => void;
+  onScan: () => void;
 };
 
 export function DiscoverySheet({
@@ -41,6 +42,7 @@ export function DiscoverySheet({
   language,
   onClose,
   onPair,
+  onScan,
 }: DiscoverySheetProps) {
   const pulse = useRef(new Animated.Value(1)).current;
   const vi = language === "vi";
@@ -173,10 +175,12 @@ export function DiscoverySheet({
                 />
               </Pressable>
             </View>
-            <View style={s.scanIndicator}>
-              <Animated.View
-                style={{ transform: [{ scale: pulse }] }}
-              >
+            <Pressable
+              style={s.scanIndicator}
+              onPress={scanning ? undefined : onScan}
+              disabled={scanning}
+            >
+              <Animated.View style={{ transform: [{ scale: scanning ? pulse : 1 }] }}>
                 <View
                   style={[
                     s.scanDot,
@@ -194,10 +198,10 @@ export function DiscoverySheet({
                     ? "Đang quét..."
                     : "Scanning..."
                   : vi
-                    ? "Nhấn để quét thiết bị mới"
-                    : "Tap to scan for new devices"}
+                    ? "Quét lại thiết bị"
+                    : "Tap to retry scan"}
               </Text>
-            </View>
+            </Pressable>
           </View>
 
           {/* Device List */}

@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import {
   requestAuthorization,
   enableBackgroundDelivery,
@@ -35,13 +36,33 @@ const HK_CATEGORY_TYPE_TO_KIND: Record<string, string> = {
   HKCategoryTypeIdentifierSleepAnalysis: 'sleep',
 };
 
+// HealthKit availability flag - set to true when module is available
+let HealthKitAvailable = false;
+
+function initializeHealthKit() {
+  if (HealthKitAvailable) return;
+  
+  if (Platform.OS === 'ios') {
+    HealthKitAvailable = true;
+  }
+}
+
 export class HealthKitManagerService {
   private readonly toRead = QUANTITY_TYPES;
+
+  constructor() {
+    initializeHealthKit();
+  }
 
   /**
    * Request read permissions for all needed HealthKit metrics.
    */
   public async requestPermissions(): Promise<boolean> {
+    if (!HealthKitAvailable) {
+      console.warn('[HealthKitManagerService] HealthKit not available on this platform');
+      return false;
+    }
+
     try {
       const status = await requestAuthorization({ read: this.toRead } as any);
       // Authorization success if we get to this point without throwing.
@@ -56,6 +77,10 @@ export class HealthKitManagerService {
    * Determine authorization state. True if we are allowed to read tracking data.
    */
   public async getAuthorizationStatus(): Promise<boolean> {
+    if (!HealthKitAvailable) {
+      return false;
+    }
+
     try {
       const status = await authorizationStatusFor('HKQuantityTypeIdentifierHeartRate');
       return status === AuthorizationStatus.sharingAuthorized;
@@ -109,6 +134,11 @@ export class HealthKitManagerService {
    * Registers observers to wake up the app when new metrics are pushed into HealthKit.
    */
   public async setupBackgroundDelivery(): Promise<void> {
+    if (!HealthKitAvailable) {
+      console.warn('[HealthKitManagerService] HealthKit not available on this platform');
+      return;
+    }
+
     try {
       if (globalThis) {
         (globalThis as any).__HEALTHKIT_BACKGROUND_DELIVERY_ENABLED__ = true;

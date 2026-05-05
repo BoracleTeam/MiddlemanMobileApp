@@ -180,6 +180,7 @@ function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletabl
 }
 
 export { SwipeableRow };
+export default SwipeableRow;
 
 const styles = StyleSheet.create({
   logRow: {
