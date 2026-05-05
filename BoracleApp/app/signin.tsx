@@ -16,10 +16,8 @@ import {
   saveBiometricLoginCredentials,
 } from '../services/securityService';
 import {
-  clearRememberedEmail,
   getRememberedEmail,
   saveAuthCredentials,
-  saveRememberedEmail,
 } from '../services/tokenManager';
 import {
   deriveNameFromEmail,
@@ -60,7 +58,6 @@ export default function SignInScreen() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
@@ -109,7 +106,6 @@ export default function SignInScreen() {
       const rememberedEmail = await getRememberedEmail();
       if (rememberedEmail) {
         setEmail(rememberedEmail);
-        setRememberMe(true);
       }
     }
 
@@ -213,12 +209,6 @@ export default function SignInScreen() {
         await saveBiometricLoginCredentials(email.trim(), password);
       }
 
-      if (rememberMe) {
-        await saveRememberedEmail(email.trim());
-      } else {
-        await clearRememberedEmail();
-      }
-
       setUser({
         token: response.token,
         refreshToken: response.refreshToken || '',
@@ -234,8 +224,10 @@ export default function SignInScreen() {
         },
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
-      setErrors((prev) => ({ ...prev, email: message }));
+      const rawMessage = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
+      const isBadCredentials = rawMessage.trim().toLowerCase() === 'bad credentials';
+      const message = isBadCredentials ? 'Incorrect password. Please try again.' : rawMessage;
+      setErrors((prev) => ({ ...prev, [isBadCredentials ? 'password' : 'email']: message }));
       Alert.alert('Sign In Failed', message);
     } finally {
       setIsSubmitting(false);
@@ -301,6 +293,23 @@ export default function SignInScreen() {
         userId: String(response.user.id),
         email: response.user.email,
       });
+
+      const existingRegistered = await getRegisteredUserProfile();
+      const existingCurrent = await getCurrentUserProfile();
+      const baseProfile = existingRegistered ?? existingCurrent ?? {
+        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || undefined,
+        role: 'Middleman Mobile Operator',
+      };
+      const updatedProfile = {
+        ...baseProfile,
+        fullName: response.user.fullName || baseProfile.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || baseProfile.phoneNumber,
+      };
+      await setRegisteredUserProfile(updatedProfile);
+      await setCurrentUserProfile(updatedProfile);
 
       setUser({
         token: response.token,
@@ -405,12 +414,6 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
-      if (rememberMe) {
-        await saveRememberedEmail(response.user.email);
-      } else {
-        await clearRememberedEmail();
-      }
-
       setUser({
         token: response.token,
         refreshToken: response.refreshToken || '',
@@ -498,13 +501,11 @@ export default function SignInScreen() {
         </View>
         {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
 
-        <TouchableOpacity style={styles.forgotPassword} onPress={() => Alert.alert('Coming Soon', 'Forgot password screen will be added next.') }>
+        <TouchableOpacity
+          style={styles.forgotPassword}
+          onPress={() => router.push({ pathname: '/forgot-password', params: { email: email.trim() } })}
+        >
           <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.rememberMeRow} onPress={() => setRememberMe((prev) => !prev)} activeOpacity={0.8}>
-          <Ionicons name={rememberMe ? 'checkbox' : 'square-outline'} size={20} color={rememberMe ? '#00008B' : '#999'} />
-          <Text style={styles.rememberMeText}>Remember me</Text>
         </TouchableOpacity>
 
         <TouchableOpacity 
@@ -533,9 +534,6 @@ export default function SignInScreen() {
             disabled={isGoogleSubmitting || isSubmitting || !isGoogleConfiguredForPlatform}
           >
             <Ionicons name="logo-google" size={28} color="#DB4437" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialSignIn('Facebook')}>
-            <Ionicons name="logo-facebook" size={28} color="#4267B2" />
           </TouchableOpacity>
           {biometricEnabledForLogin && (
             <TouchableOpacity
@@ -670,17 +668,6 @@ const styles = StyleSheet.create({
   },
   forgotPasswordText: {
     fontSize: 13,
-    color: '#333',
-    fontWeight: '500',
-  },
-  rememberMeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 18,
-  },
-  rememberMeText: {
-    marginLeft: 8,
-    fontSize: 14,
     color: '#333',
     fontWeight: '500',
   },

@@ -1,21 +1,9 @@
 import React, { useCallback, useRef } from 'react';
-import { Animated, PanResponder, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
-interface SourceInfo {
-  color: string;
-  bgColor: string;
-  labelVi: string;
-  labelEn: string;
-}
-
-const SOURCES: Record<string, SourceInfo> = {
-  MANUAL: { color: '#3b82f6', bgColor: '#eff6ff', labelVi: 'Thủ công', labelEn: 'Manual' },
-  HEALTHKIT: { color: '#22c55e', bgColor: '#f0fdf4', labelVi: 'Apple Health', labelEn: 'HealthKit' },
-  HEALTHCONNECT: { color: '#a855f7', bgColor: '#faf5ff', labelVi: 'Health Connect', labelEn: 'Health Connect' },
-  BLE: { color: '#f97316', bgColor: '#fff7ed', labelVi: 'Thiết bị', labelEn: 'Device' },
-  DEFAULT: { color: '#94a3b8', bgColor: '#f8fafc', labelVi: 'Khác', labelEn: 'Other' },
-};
+import { useColorScheme } from '@/hooks/use-color-scheme';
+import { SOURCE_CONFIG } from '@/shared/constants/sourceColors';
 
 function formatAgo(ts: number, lang: 'vi' | 'en'): string {
   const diff = Date.now() - ts;
@@ -39,23 +27,29 @@ function formatDate(ts: number, lang: 'vi' | 'en'): string {
   return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function SwipeableRow({ point, lang, onDelete }: any) {
+function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletable = true }: {
+  point: any;
+  lang: 'vi' | 'en';
+  onDelete: (dbId: number) => void;
+  onEdit?: (point: any) => void;
+  editable?: boolean;
+  deletable?: boolean;
+}) {
   const isDark = useColorScheme() === 'dark';
-  const srcInfo = SOURCES[point.sourceKey] ?? SOURCES.DEFAULT;
+  const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
   const dbId = point.dbId;
 
   const SWIPE_MAX = 90;
-  const THRESHOLD = 28;
 
   const translateX = useRef(new Animated.Value(0)).current;
   const startX = useRef(0);
   const currentX = useRef(0);
 
-  const rowBg = isDark ? '#3d4663' : '#ffffff';
-  const borderColor = isDark ? '#4a5578' : '#e5e7eb';
-  const valueColor = isDark ? '#f8fafc' : '#1f2937';
-  const labelColor = isDark ? '#a8b3cf' : '#6b7280';
+  const rowBg = isDark ? '#172033' : '#ffffff';
+  const borderColor = isDark ? '#27344a' : '#e5e7eb';
+  const valueColor = isDark ? '#f8fafc' : '#0f172a';
+  const labelColor = isDark ? '#a5b4c7' : '#64748b';
+  const subtleColor = isDark ? '#475569' : '#cbd5e1';
 
   const panResponder = useRef(
     PanResponder.create({
@@ -91,7 +85,7 @@ function SwipeableRow({ point, lang, onDelete }: any) {
   ).current;
 
   const handleDelete = useCallback(() => {
-    // Swipe LEFT reveals Delete → tap to confirm
+    if (!deletable || dbId == null) return;
     Animated.timing(translateX, {
       toValue: 0,
       duration: 200,
@@ -99,25 +93,44 @@ function SwipeableRow({ point, lang, onDelete }: any) {
     }).start(() => {
       if (dbId != null) onDelete(dbId);
     });
-  }, [translateX, dbId, onDelete]);
+  }, [translateX, dbId, onDelete, deletable]);
+
+  const handleEdit = useCallback(() => {
+    if (!editable || !onEdit) return;
+    Animated.timing(translateX, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start(() => {
+      onEdit(point);
+    });
+  }, [translateX, point, onEdit, editable]);
 
   return (
     <View style={styles.logRow}>
       {/* Buttons are absolutely positioned behind the swipeable content */}
+
       {/* Edit — swipe RIGHT to reveal (button pinned to left edge) */}
-      <View style={[styles.logAction, styles.logEditBtn, { backgroundColor: '#3b82f6' }]}>
-        <MaterialIcons name="edit" size={18} color="#fff" />
-        <Text style={styles.logActionText}>{lang === 'vi' ? 'Sửa' : 'Edit'}</Text>
-      </View>
+      {editable && (
+        <Pressable
+          style={[styles.logAction, styles.logEditBtn, { backgroundColor: '#3b82f6' }]}
+          onPress={handleEdit}
+        >
+          <MaterialIcons name="edit" size={18} color="#fff" />
+          <Text style={styles.logActionText}>{lang === 'vi' ? 'Sửa' : 'Edit'}</Text>
+        </Pressable>
+      )}
 
       {/* Delete — swipe LEFT to reveal (button pinned to right edge) */}
-      <Pressable
-        style={[styles.logAction, styles.logDeleteBtn, { backgroundColor: '#ef4444' }]}
-        onPress={handleDelete}
-      >
-        <MaterialIcons name="delete" size={18} color="#fff" />
-        <Text style={styles.logActionText}>{lang === 'vi' ? 'Xóa' : 'Delete'}</Text>
-      </Pressable>
+      {deletable && (
+        <Pressable
+          style={[styles.logAction, styles.logDeleteBtn, { backgroundColor: '#ef4444' }]}
+          onPress={handleDelete}
+        >
+          <MaterialIcons name="delete" size={18} color="#fff" />
+          <Text style={styles.logActionText}>{lang === 'vi' ? 'Xóa' : 'Delete'}</Text>
+        </Pressable>
+      )}
 
       {/* Swipeable content — on top, covers the action buttons */}
       <Animated.View
@@ -133,7 +146,7 @@ function SwipeableRow({ point, lang, onDelete }: any) {
                   {point.value}{point.unit ? ` ${point.unit}` : ''}
                 </Text>
                 {point.note && (
-                  <MaterialIcons name="note" size={13} color={isDark ? '#475569' : '#cbd5e1'} style={{ marginLeft: 4 }} />
+                  <MaterialIcons name="note" size={13} color={subtleColor} style={{ marginLeft: 4 }} />
                 )}
               </View>
               <View style={styles.logMetaRow}>
@@ -154,12 +167,12 @@ function SwipeableRow({ point, lang, onDelete }: any) {
             <Text style={[styles.logAbsoluteTime, { color: labelColor }]}>
               {formatTime(point.ts, lang)}
             </Text>
-            <Text style={[styles.logDate, { color: isDark ? '#334155' : '#cbd5e1' }]}>
+            <Text style={[styles.logDate, { color: subtleColor }]}>
               {formatDate(point.ts, lang)}
             </Text>
           </View>
 
-          <MaterialIcons name="unfold-more" size={16} color={isDark ? '#1e293b' : '#e2e8f0'} style={{ marginLeft: 6 }} />
+          <MaterialIcons name="unfold-more" size={16} color={subtleColor} style={{ marginLeft: 6 }} />
         </View>
       </Animated.View>
     </View>

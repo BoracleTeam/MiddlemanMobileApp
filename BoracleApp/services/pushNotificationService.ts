@@ -13,6 +13,7 @@ import {
 import * as ExpoNotifications from 'expo-notifications';
 import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
+import { getNotificationPreferences, isWithinQuietHours } from '@/shared/preferences/NotificationPreferencesStore';
 
 const ANDROID_CHANNEL_ID = 'boracle_fcm_default';
 const DISABLE_REMOTE_PUSH =
@@ -47,6 +48,25 @@ async function showLocalNotification(
   body: string | undefined,
   data?: Record<string, unknown>,
 ): Promise<void> {
+  const prefs = await getNotificationPreferences();
+  if (!prefs.enabled) return;
+
+  const normalizedCategory = String(data?.category ?? data?.type ?? '').toLowerCase();
+  const isCritical = ['critical', 'urgent', 'emergency'].some((key) =>
+    normalizedCategory.includes(key) || String(data?.severity ?? '').toLowerCase().includes(key)
+  );
+  const isGoal = normalizedCategory.includes('goal');
+  const isSync = normalizedCategory.includes('sync') || normalizedCategory.includes('upload');
+  const isDevice = normalizedCategory.includes('device') || normalizedCategory.includes('source');
+  const isHealth = normalizedCategory.includes('health') || normalizedCategory.includes('vital') || normalizedCategory.includes('alert');
+
+  if (isCritical && !prefs.criticalAlerts) return;
+  if (isGoal && !prefs.goalAlerts) return;
+  if (isSync && !prefs.syncAlerts) return;
+  if (isDevice && !prefs.deviceAlerts) return;
+  if (isHealth && !prefs.healthAlerts) return;
+  if (isWithinQuietHours(prefs) && !(isCritical && prefs.criticalAlerts)) return;
+
   await ExpoNotifications.scheduleNotificationAsync({
     content: {
       title: title ?? '',

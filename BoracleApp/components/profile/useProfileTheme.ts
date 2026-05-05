@@ -24,6 +24,8 @@ export function useProfileTheme() {
     chipActiveBackground: isDark ? 'rgba(14, 165, 233, 0.2)' : '#e0f2fe',
     chipActiveBorder: isDark ? '#0ea5e9' : '#38bdf8',
     divider: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.06)',
+    switchOffTrack: isDark ? '#334155' : '#94a3b8',
+    switchOffThumb: isDark ? '#cbd5e1' : '#ffffff',
     primaryButton: '#0ea5e9',
     dangerColor: '#ef4444',
     successColor: '#10b981',

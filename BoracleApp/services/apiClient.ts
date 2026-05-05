@@ -27,7 +27,8 @@ async function refreshAccessTokenOnce(): Promise<string | null> {
 
       try {
         const refreshResponse = await refreshAccessToken({ refreshToken });
-        await updateAuthTokens(refreshResponse.token, refreshResponse.refreshToken);
+        const nextRefreshToken = refreshResponse.refreshToken || refreshToken;
+        await updateAuthTokens(refreshResponse.token, nextRefreshToken);
         return refreshResponse.token;
       } catch (error) {
         await clearAuthCredentials();
@@ -85,6 +86,11 @@ export async function apiCall<T = any>(
       ...fetchOptions,
       headers,
     });
+
+    if (response.status === 401) {
+      await clearAuthCredentials();
+      throw new Error('Session expired. Please login again.');
+    }
   }
 
   let responseBody: unknown;

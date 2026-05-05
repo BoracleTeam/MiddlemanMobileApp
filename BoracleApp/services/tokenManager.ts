@@ -20,6 +20,26 @@ const USER_ID_KEY = 'user_id';
 const USER_EMAIL_KEY = 'user_email';
 const REMEMBERED_EMAIL_KEY = 'remembered_email';
 
+type AuthCredentialsListener = (credentials: StoredAuthCredentials | null) => void;
+const authCredentialsListeners = new Set<AuthCredentialsListener>();
+
+function emitAuthCredentialsChanged(credentials: StoredAuthCredentials | null) {
+  authCredentialsListeners.forEach((listener) => {
+    try {
+      listener(credentials);
+    } catch (error) {
+      console.warn('Auth credentials listener failed:', error);
+    }
+  });
+}
+
+export function subscribeAuthCredentialsChanged(listener: AuthCredentialsListener): () => void {
+  authCredentialsListeners.add(listener);
+  return () => {
+    authCredentialsListeners.delete(listener);
+  };
+}
+
 /**
  * Lưu credentials sau khi đăng nhập/sign up thành công
  */
@@ -32,6 +52,7 @@ export async function saveAuthCredentials(credentials: StoredAuthCredentials): P
       SecureStore.setItemAsync(USER_ID_KEY, String(credentials.userId)),
       SecureStore.setItemAsync(USER_EMAIL_KEY, credentials.email),
     ]);
+    emitAuthCredentialsChanged(credentials);
   } catch (error) {
     console.error('Failed to save auth credentials:', error);
     throw new Error('Failed to save authentication credentials securely');
@@ -97,6 +118,7 @@ export async function getRefreshToken(): Promise<string | null> {
 export async function updateAccessToken(newToken: string): Promise<void> {
   try {
     await SecureStore.setItemAsync(TOKEN_KEY, newToken);
+    emitAuthCredentialsChanged(await getAuthCredentials());
   } catch (error) {
     console.error('Failed to update access token:', error);
     throw new Error('Failed to update authentication token');
@@ -112,6 +134,7 @@ export async function updateAuthTokens(accessToken: string, refreshToken: string
       SecureStore.setItemAsync(TOKEN_KEY, accessToken),
       SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
     ]);
+    emitAuthCredentialsChanged(await getAuthCredentials());
   } catch (error) {
     console.error('Failed to update auth tokens:', error);
     throw new Error('Failed to update authentication tokens');
@@ -130,6 +153,7 @@ export async function clearAuthCredentials(): Promise<void> {
       SecureStore.deleteItemAsync(USER_ID_KEY),
       SecureStore.deleteItemAsync(USER_EMAIL_KEY),
     ]);
+    emitAuthCredentialsChanged(null);
   } catch (error) {
     console.error('Failed to clear auth credentials:', error);
     throw new Error('Failed to clear authentication credentials');

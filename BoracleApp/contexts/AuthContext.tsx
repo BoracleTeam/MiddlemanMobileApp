@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { getAuthCredentials, isUserLoggedIn, clearAuthCredentials, StoredAuthCredentials } from '../services/tokenManager';
+import {
+  getAuthCredentials,
+  isUserLoggedIn,
+  clearAuthCredentials,
+  subscribeAuthCredentialsChanged,
+  StoredAuthCredentials,
+} from '../services/tokenManager';
 import { clearCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { logoutCurrentSession } from '@/services/userService';
 import { registerCachedTokenWithBackend, deregisterTokenFromBackend } from '@/services/pushNotificationService';
@@ -52,6 +58,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     initializeAuth();
+  }, []);
+
+  useEffect(() => {
+    return subscribeAuthCredentialsChanged((credentials) => {
+      setUser(credentials);
+      setIsLoggedIn(credentials !== null);
+    });
   }, []);
 
   const handleLogout = async () => {

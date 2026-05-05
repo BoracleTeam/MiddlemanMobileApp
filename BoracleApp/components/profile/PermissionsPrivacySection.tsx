@@ -70,6 +70,12 @@ import {
   setPermissionPreference,
 } from '@/shared/preferences/AppPreferencesStore';
 import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  getNotificationPreferences,
+  setNotificationPreferences,
+  type NotificationPreferences,
+} from '@/shared/preferences/NotificationPreferencesStore';
+import {
   authenticateWithBiometric,
   clearBiometricLoginCredentials,
   getBiometricHardwareSupport,
@@ -227,9 +233,9 @@ function PermissionRow({ config, value, onChange, language, ui }: PermissionRowP
       <Switch
         value={value}
         onValueChange={handleToggle}
-        trackColor={{ false: ui.chipBorder, true: ui.primaryButton }}
-        thumbColor={Platform.OS === 'ios' ? '#fff' : value ? '#fff' : '#f4f3f4'}
-        ios_backgroundColor={ui.chipBorder}
+        trackColor={{ false: ui.switchOffTrack, true: ui.primaryButton }}
+        thumbColor={value ? '#fff' : ui.switchOffThumb}
+        ios_backgroundColor={ui.switchOffTrack}
         style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
       />
     </View>
@@ -346,6 +352,7 @@ export function PermissionsPrivacySection() {
     health: false,
     push: false,
   });
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   // ------------------------------------------------------------------
   // Biometric state
@@ -368,6 +375,8 @@ export function PermissionsPrivacySection() {
         // 1. Load permission toggles from AsyncStorage
         const savedPermissions = await getAllPermissionPreferences();
         setPermissions(savedPermissions);
+        const savedNotificationPrefs = await getNotificationPreferences();
+        setNotificationPrefs(savedNotificationPrefs);
 
         // 2. Check biometric availability
         const support = await getBiometricHardwareSupport();
@@ -463,6 +472,12 @@ export function PermissionsPrivacySection() {
     });
   }, [uiString]);
 
+  const handleNotificationMasterToggle = useCallback(async (enabled: boolean) => {
+    const next = { ...notificationPrefs, enabled };
+    setNotificationPrefs(next);
+    await setNotificationPreferences(next);
+  }, [notificationPrefs]);
+
   // ------------------------------------------------------------------
   // Handler: Delete Account — calls DELETE /users/me with password verification
   // Backend: UserController.deleteUserAccount() requires currentPassword in body
@@ -555,9 +570,9 @@ export function PermissionsPrivacySection() {
         <Switch
           value={biometricEnabled}
           onValueChange={handleBiometricToggle}
-          trackColor={{ false: ui.chipBorder, true: ui.primaryButton }}
-          thumbColor={Platform.OS === 'ios' ? '#fff' : biometricEnabled ? '#fff' : '#f4f3f4'}
-          ios_backgroundColor={ui.chipBorder}
+          trackColor={{ false: ui.switchOffTrack, true: ui.primaryButton }}
+          thumbColor={biometricEnabled ? '#fff' : ui.switchOffThumb}
+          ios_backgroundColor={ui.switchOffTrack}
           style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }}
         />
       </Pressable>
@@ -609,6 +624,43 @@ export function PermissionsPrivacySection() {
             ui={ui}
           />
         ))}
+        <View style={[styles.permRow, styles.permRowLast]}>
+          <Pressable
+            onPress={() => router.push('/profile-actions/notification-settings' as any)}
+            style={({ pressed }) => [styles.permLeft, pressed && { opacity: 0.72 }]}
+          >
+            <View
+              style={[
+                styles.iconWrap,
+                { backgroundColor: notificationPrefs.enabled ? ui.primaryButton + '20' : ui.textMuted + '20' },
+              ]}
+            >
+              <MaterialIcons
+                name={notificationPrefs.enabled ? 'notifications-active' : 'notifications-off'}
+                size={20}
+                color={notificationPrefs.enabled ? ui.primaryButton : ui.textMuted}
+              />
+            </View>
+            <View style={styles.permLabelCol}>
+              <Text style={[styles.permLabel, { color: ui.textPrimary }]}>
+                {uiString('Cài đặt thông báo', 'Notification Settings')}
+              </Text>
+              <Text style={[styles.permHint, { color: ui.textMuted }]}>
+                {notificationPrefs.enabled
+                  ? uiString('Đang bật - chạm vào dòng để chỉnh chi tiết', 'On - tap this row to tune details')
+                  : uiString('Đang tắt - chạm vào dòng để chỉnh chi tiết', 'Off - tap this row to tune details')}
+              </Text>
+            </View>
+          </Pressable>
+          <Switch
+            value={notificationPrefs.enabled}
+            onValueChange={handleNotificationMasterToggle}
+            trackColor={{ false: ui.switchOffTrack, true: ui.primaryButton }}
+            thumbColor={notificationPrefs.enabled ? '#fff' : ui.switchOffThumb}
+            ios_backgroundColor={ui.switchOffTrack}
+            style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
+          />
+        </View>
       </View>
 
       {/* Quick link to system settings */}
@@ -870,6 +922,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderBottomWidth: 1,
   },
+  permRowLast: {
+    borderBottomWidth: 0,
+  },
   permLeft: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -907,6 +962,12 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
   },
+  actionRowTapArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   actionRowIcon: {
     width: 40,
     height: 40,
@@ -928,7 +989,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     lineHeight: 16,
   },
-
   // Danger Zone — destructive actions only
   dangerZone: {
     borderWidth: 1.5,

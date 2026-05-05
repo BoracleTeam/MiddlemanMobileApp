@@ -25,8 +25,9 @@ import { Image } from 'expo-image';
 
 import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
   getSharedPayloadStore,
 } from '@/shared/storage/syncRuntime';
@@ -34,6 +35,19 @@ import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  getNotificationPreferences,
+  isWithinQuietHours,
+  type NotificationPreferences,
+} from '@/shared/preferences/NotificationPreferencesStore';
+import {
+  fetchBatchChartSeries,
+  fromBackendMetricKey,
+  type ChartDataPoint,
+  type ChartSeriesResponse,
+} from '@/services/chartService';
+import { getRemoteProfile } from '@/services/userService';
 
 /* ============================================================
    Types
@@ -232,6 +246,23 @@ function detectSource(deviceId: string): DataSource {
   return 'ble';
 }
 
+function detectBackendSource(source: string | null | undefined): { source: DataSource; sourceLabel: string } {
+  const normalized = (source ?? '').toUpperCase();
+  if (normalized.includes('HEALTH_KIT') || normalized.includes('HEALTHKIT') || normalized.includes('APPLE')) {
+    return { source: 'healthkit', sourceLabel: 'HealthKit' };
+  }
+  if (normalized.includes('HEALTH_CONNECT')) {
+    return { source: 'healthconnect', sourceLabel: 'Health Connect' };
+  }
+  if (normalized.includes('MANUAL')) {
+    return { source: 'manual', sourceLabel: 'Manual' };
+  }
+  if (normalized.includes('BLE') || normalized.includes('POLAR') || normalized.includes('WEARABLE')) {
+    return { source: 'ble', sourceLabel: normalized.includes('POLAR') ? 'Polar H10' : 'BLE' };
+  }
+  return { source: 'unknown', sourceLabel: source || 'Boracle Platform' };
+}
+
 function toShortDeviceId(deviceId: string): string {
   if (!deviceId) return '-';
   if (deviceId.length <= 12) return deviceId;
@@ -271,6 +302,145 @@ function metricKindToType(kind: MetricKind): string {
     vo2Max: 'VO2_MAX',
   };
   return map[kind] ?? kind.toUpperCase();
+}
+
+const HOME_TODAY_CHART_METRIC_KEYS = [
+  'HEART_RATE',
+  'BLOOD_PRESSURE',
+  'BLOOD_PRESSURE_SYSTOLIC',
+  'BLOOD_PRESSURE_DIASTOLIC',
+  'SPO2',
+  'TEMPERATURE',
+  'STEP_COUNT',
+  'ACTIVE_ENERGY_BURNED',
+  'HEART_RATE_VARIABILITY_SDNN',
+  'RESPIRATION_RATE',
+  'BODY_MASS_INDEX',
+  'BODY_FAT_PERCENTAGE',
+] as const;
+
+const HOME_METRIC_UNITS: Partial<Record<MetricKind, string>> = {
+  heartRate: 'bpm',
+  bloodPressure: 'mmHg',
+  spo2: '%',
+  temperature: '°C',
+  steps: 'steps',
+  calories: 'kcal',
+  hrv: 'ms',
+  respiratoryRate: '/min',
+  bmi: '',
+  bodyFat: '%',
+};
+
+function latestTodayPoint(series: ChartSeriesResponse | null | undefined): ChartDataPoint | null {
+  const points = series?.points ?? [];
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const point = points[i];
+    if (!point.gap && point.avg != null && Number.isFinite(point.avg)) {
+      return point;
+    }
+  }
+  return null;
+}
+
+function backendTodayPointToResolved(
+  point: ChartDataPoint | null | undefined,
+  kind: MetricKind,
+): ResolvedMetric | null {
+  if (!point || point.avg == null) return null;
+  const ts = new Date(point.bucket).getTime();
+  const src = detectBackendSource(point.topSource);
+  return {
+    value: point.avg,
+    unit: HOME_METRIC_UNITS[kind] ?? 'raw',
+    timestamp: ts,
+    source: src.source,
+    sourceLabel: src.sourceLabel,
+  };
+}
+
+function newerMetric(local: ResolvedMetric | null, remote: ResolvedMetric | null): ResolvedMetric | null {
+  if (!remote) return local;
+  if (!local) return remote;
+  const remoteTs = remote.timestamp ?? 0;
+  const localTs = local.timestamp ?? 0;
+  return remoteTs > localTs ? remote : local;
+}
+
+function mergeBackendTodayChartIntoHome(
+  local: Record<MetricKind, ResolvedMetric | null>,
+  seriesByKey: Partial<Record<string, ChartSeriesResponse>>,
+): Record<MetricKind, ResolvedMetric | null> {
+  const next = { ...local };
+  next.heartRate = newerMetric(next.heartRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE), 'heartRate'));
+  next.spo2 = newerMetric(next.spo2, backendTodayPointToResolved(latestTodayPoint(seriesByKey.SPO2), 'spo2'));
+  next.temperature = newerMetric(next.temperature, backendTodayPointToResolved(latestTodayPoint(seriesByKey.TEMPERATURE), 'temperature'));
+  next.steps = newerMetric(next.steps, backendTodayPointToResolved(latestTodayPoint(seriesByKey.STEP_COUNT), 'steps'));
+  next.calories = newerMetric(next.calories, backendTodayPointToResolved(latestTodayPoint(seriesByKey.ACTIVE_ENERGY_BURNED), 'calories'));
+  next.hrv = newerMetric(next.hrv, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE_VARIABILITY_SDNN), 'hrv'));
+  next.respiratoryRate = newerMetric(next.respiratoryRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.RESPIRATION_RATE), 'respiratoryRate'));
+  next.bmi = newerMetric(next.bmi, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_MASS_INDEX), 'bmi'));
+  next.bodyFat = newerMetric(next.bodyFat, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_FAT_PERCENTAGE), 'bodyFat'));
+
+  const bp = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE), 'bloodPressure');
+  const sys = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_SYSTOLIC), 'bloodPressure');
+  const dia = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_DIASTOLIC), 'bloodPressure');
+  let remoteBp = bp;
+  if (sys?.value != null && dia?.value != null) {
+    remoteBp = {
+      value: `${Math.round(Number(sys.value))}/${Math.round(Number(dia.value))}`,
+      unit: 'mmHg',
+      timestamp: Math.max(sys.timestamp ?? 0, dia.timestamp ?? 0),
+      source: sys.source,
+      sourceLabel: sys.sourceLabel,
+    };
+  }
+  next.bloodPressure = newerMetric(next.bloodPressure, remoteBp);
+
+  return next;
+}
+
+async function fetchTodayChartSeriesByKey(): Promise<Partial<Record<string, ChartSeriesResponse>>> {
+  const since = todayStart();
+  const until = since + 24 * 60 * 60 * 1000;
+  const responses = await fetchBatchChartSeries([...HOME_TODAY_CHART_METRIC_KEYS], since, until, 'HOURLY');
+  const map: Partial<Record<string, ChartSeriesResponse>> = {};
+  for (const response of responses) {
+    const appKey = fromBackendMetricKey(response.metricKey);
+    if (appKey) {
+      map[appKey] = response;
+    }
+  }
+  return map;
+}
+
+async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
+  const local = await getCurrentUserProfile();
+  if (!isLoggedIn || !token) {
+    return local;
+  }
+
+  try {
+    const remote = await getRemoteProfile();
+    const updated: any = {
+      ...(local || {}),
+      fullName: remote.fullName || local?.fullName,
+      email: remote.email || local?.email,
+      phoneNumber: remote.phoneNumber || local?.phoneNumber,
+      avatarUri: remote.avatarUrl || local?.avatarUri,
+      gender: remote.gender as any,
+      birthDate: remote.birthDate,
+      height: remote.height,
+      weight: remote.weight,
+      goal: remote.goal,
+      role: local?.role || 'USER',
+    };
+    await setCurrentUserProfile(updated);
+    return updated;
+  } catch (error) {
+    console.debug('[HomeScreen] Fallback to local profile', error);
+    return local;
+  }
 }
 
 function getGreetingKey():
@@ -500,28 +670,41 @@ function NotificationBanner({
    ============================================================ */
 
 /** System-level status dot with label. */
-function SystemStatusDot({
+/**
+ * Compact pill showing system health status with color + label.
+ * E.g. a green dot with "All good" text inside a small rounded chip.
+ */
+function SystemStatusPill({
   status,
-  t,
+  isDark,
 }: {
   status: SystemHealthStatus;
-  t: (key: string) => string;
+  isDark: boolean;
 }) {
   const colorMap: Record<SystemHealthStatus, string> = {
     ok: '#22c55e',
     degraded: '#f59e0b',
     offline: '#ef4444',
   };
-  const keyMap: Record<SystemHealthStatus, string> = {
-    ok: 'home.status.systemOk',
-    degraded: 'home.status.systemDegraded',
-    offline: 'home.status.systemOffline',
+  const labelMap: Record<SystemHealthStatus, { vi: string; en: string }> = {
+    ok: { vi: 'Hệ thống tốt', en: 'All good' },
+    degraded: { vi: 'Không ổn định', en: 'Unstable' },
+    offline: { vi: 'Mất kết nối', en: 'Offline' },
+  };
+  const bgMap: Record<SystemHealthStatus, string> = {
+    ok: 'rgba(34,197,94,0.12)',
+    degraded: 'rgba(245,158,11,0.12)',
+    offline: 'rgba(239,68,68,0.12)',
   };
 
+  const label = isDark ? labelMap[status].en : labelMap[status].vi;
+  const color = colorMap[status];
+  const bg = bgMap[status];
+
   return (
-    <View style={styles.statusDotWrap}>
-      <View style={[styles.statusDot, { backgroundColor: colorMap[status] }]} />
-      <Text style={styles.statusDotLabel}>{t(keyMap[status])}</Text>
+    <View style={[styles.statusPill, { backgroundColor: bg }]}>
+      <View style={[styles.statusPillDot, { backgroundColor: color }]} />
+      <Text style={[styles.statusPillLabel, { color }]}>{label}</Text>
     </View>
   );
 }
@@ -920,6 +1103,7 @@ function MetricSelectorModal({
    ============================================================ */
 export default function HomeScreen() {
   const { language, t } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
   const { devices, primaryDeviceId, syncFromSqliteStore } = useLiveMetricsContext();
@@ -985,6 +1169,7 @@ export default function HomeScreen() {
     metricKind?: MetricKind;
   };
   const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   /* ---- User profile ---- */
   const [userName, setUserName] = useState<string | null>(null);
@@ -1098,6 +1283,22 @@ export default function HomeScreen() {
       setGoalLoaded(true);
     })();
   }, [goalLoaded]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      getNotificationPreferences()
+        .then((prefs) => {
+          if (alive) setNotificationPrefs(prefs);
+        })
+        .catch(() => {
+          if (alive) setNotificationPrefs(DEFAULT_NOTIFICATION_PREFERENCES);
+        });
+      return () => {
+        alive = false;
+      };
+    }, [])
+  );
 
   const persistGoals = useCallback(async (newGoals: { steps: number; calories: number }) => {
     try {
@@ -1265,6 +1466,10 @@ export default function HomeScreen() {
      Main refresh function
      ================================================================ */
   const refreshHome = useCallback(async () => {
+    if (authLoading) {
+      return;
+    }
+
     await store.init();
 
     // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
@@ -1273,12 +1478,14 @@ export default function HomeScreen() {
 
     const [
       currentUser,
-      latestPayload,
       dbSizeBytes,
+      backendTodaySeries,
     ] = await Promise.all([
-      getCurrentUserProfile(),
-      store.latestPayload(),
+      loadHomeProfile(isLoggedIn, user?.token),
       store.getDatabaseSizeBytes(),
+      isLoggedIn && user?.token
+        ? fetchTodayChartSeriesByKey()
+        : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
     ]);
 
     // User profile.
@@ -1303,19 +1510,30 @@ export default function HomeScreen() {
     setDbBytes(dbSizeBytes);
 
     // Data-fusion resolved metrics.
-    const resolved = await resolveAllMetrics(store);
+    const localResolved = await resolveAllMetrics(store);
+    const resolved = mergeBackendTodayChartIntoHome(localResolved, backendTodaySeries);
     setMetrics(resolved);
 
     // Today's activity aggregates.
     const activity = await resolveActivityStats(store);
-    setActivitySteps(activity.steps);
-    setActivityCalories(activity.calories);
+    setActivitySteps(typeof resolved.steps?.value === 'number' ? Math.round(resolved.steps.value) : activity.steps);
+    setActivityCalories(typeof resolved.calories?.value === 'number' ? Math.round(resolved.calories.value) : activity.calories);
 
     // ── Threshold-based health alert system ─────────────────────────────────
     // Evaluates real metrics against safe thresholds and generates
     // ephemeral alerts. Each alert is de-duplicated by id so the same
     // condition does not spam the user repeatedly within a session.
     const generatedAlerts: NotificationAlert[] = [];
+    const quietHoursActive = isWithinQuietHours(notificationPrefs);
+    const allowHealthWarning = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && !quietHoursActive;
+    const allowCriticalHealth = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && notificationPrefs.criticalAlerts;
+    const allowGoalAlerts = notificationPrefs.enabled
+      && notificationPrefs.goalAlerts
+      && !quietHoursActive;
     const isVi = language === 'vi';
 
     const hr = resolved.heartRate?.value as number | null;
@@ -1324,7 +1542,7 @@ export default function HomeScreen() {
 
     if (hr != null) {
       if (hr > 120) {
-        generatedAlerts.push({
+        if (allowHealthWarning) generatedAlerts.push({
           id: 'hr-high',
           type: 'warning',
           icon: 'favorite',
@@ -1336,7 +1554,7 @@ export default function HomeScreen() {
           metricKind: 'heartRate',
         });
       } else if (hr > 0 && hr < 50) {
-        generatedAlerts.push({
+        if (allowCriticalHealth) generatedAlerts.push({
           id: 'hr-low',
           type: 'critical',
           icon: 'favorite-border',
@@ -1351,7 +1569,7 @@ export default function HomeScreen() {
     }
 
     if (spo2 != null && spo2 < 92) {
-      generatedAlerts.push({
+      if (allowCriticalHealth) generatedAlerts.push({
         id: 'spo2-low',
         type: 'critical',
         icon: 'air',
@@ -1363,7 +1581,7 @@ export default function HomeScreen() {
         metricKind: 'spo2',
       });
     } else if (spo2 != null && spo2 < 95) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'spo2-warning',
         type: 'warning',
         icon: 'air',
@@ -1377,7 +1595,7 @@ export default function HomeScreen() {
     }
 
     if (temp != null && temp > 38.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-high',
         type: 'warning',
         icon: 'thermostat',
@@ -1389,7 +1607,7 @@ export default function HomeScreen() {
         metricKind: 'temperature',
       });
     } else if (temp != null && temp < 35.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-low',
         type: 'warning',
         icon: 'thermostat',
@@ -1403,7 +1621,7 @@ export default function HomeScreen() {
     }
 
     // Goal-completion alerts.
-    if (activity.steps >= goals.steps) {
+    if (allowGoalAlerts && activity.steps >= goals.steps) {
       generatedAlerts.push({
         id: 'steps-goal',
         type: 'success',
@@ -1415,7 +1633,7 @@ export default function HomeScreen() {
           : `${formatCount(activity.steps, 'en')} steps — goal reached!`,
       });
     }
-    if (activity.calories >= goals.calories) {
+    if (allowGoalAlerts && activity.calories >= goals.calories) {
       generatedAlerts.push({
         id: 'cal-goal',
         type: 'success',
@@ -1430,7 +1648,7 @@ export default function HomeScreen() {
 
     // Replace alerts with the new set (don't accumulate).
     setAlerts(generatedAlerts);
-  }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
 
   /* ================================================================
      Reactive UI: 3 triggers for refreshing data
@@ -1683,28 +1901,76 @@ export default function HomeScreen() {
           />
         }>
         {/* ---- APP BAR ---- */}
-        <View
-          style={[
-            styles.appBar,
-            {
-              backgroundColor: ui.appBarBg,
-              borderBottomColor: ui.appBarBorder,
-            },
-          ]}>
-          <View style={styles.appBarLeft}>
-            <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
-              {greetingText}
-            </Text>
-            <SystemStatusDot
-              status={systemStatus}
-              t={t as (key: string) => string}
-            />
-          </View>
-          <View style={styles.appBarRight}>
+        <View style={[styles.appBarWrap, { backgroundColor: ui.appBarBg }]}>
+          <View
+            style={[
+              styles.appBar,
+              {
+                backgroundColor: ui.appBarBg,
+              },
+            ]}>
+            {/* LEFT — User avatar with gradient ring */}
+            <View style={styles.appBarAvatarRing}>
+              <Pressable
+                onPress={() => router.push('/profile')}
+                style={({ pressed }) => [
+                  pressed && styles.cardPressed,
+                ]}
+                accessibilityLabel="Profile"
+                accessibilityRole="button">
+                {avatarUri ? (
+                  <Image
+                    source={{ uri: avatarUri }}
+                    style={styles.appBarAvatar}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.appBarAvatarFallback, { backgroundColor: ui.chipBg }]}>
+                    <MaterialIcons name="person" size={18} color={ui.textSecondary} />
+                  </View>
+                )}
+                <View style={[styles.appBarAvatarOnlineDot, { borderColor: ui.appBarBg }]} />
+              </Pressable>
+            </View>
+
+            {/* CENTER — Greeting + user name + system status */}
+            <View style={styles.appBarCenter}>
+              {/* Time-of-day icon + greeting + name */}
+              <View style={styles.greetingRow}>
+                <View style={styles.greetingRowInner}>
+                  <MaterialIcons
+                    name={greetingKey === 'home.greeting.morning' ? 'wb-sunny' : greetingKey === 'home.greeting.afternoon' ? 'wb-twilight' : 'nightlight'}
+                    size={13}
+                    color="#f59e0b"
+                    style={{ marginTop: 1 }}
+                  />
+                  <Text
+                    style={[styles.greetingText, { color: ui.textPrimary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.65}>
+                    {t(greetingKey)}
+                  </Text>
+                  {userName && (
+                    <Text
+                      style={[styles.greetingName, { color: ui.accent }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.65}>
+                      , {userName}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              {/* System status pill */}
+              <SystemStatusPill status={systemStatus} isDark={isDark} />
+            </View>
+
+            {/* RIGHT — Notification bell */}
             <Pressable
               onPress={() => {}}
               style={({ pressed }) => [
-                styles.notificationBellBtn,
+                styles.appBarNotifBtn,
                 { backgroundColor: ui.chipBg },
                 pressed && styles.cardPressed,
               ]}
@@ -1712,28 +1978,13 @@ export default function HomeScreen() {
               accessibilityRole="button">
               <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
               {alerts.length > 0 && (
-                <View style={styles.notificationBadge}>
-                  <Text style={styles.notificationBadgeText}>
+                <View style={styles.appBarNotifBadge}>
+                  <Text style={styles.appBarNotifBadgeText}>
                     {alerts.length > 9 ? '9+' : alerts.length}
                   </Text>
                 </View>
               )}
             </Pressable>
-            {avatarUri ? (
-              <Image
-                source={{ uri: avatarUri }}
-                style={styles.appBarAvatar}
-                contentFit="cover"
-              />
-            ) : (
-              <View
-                style={[
-                  styles.appBarAvatarFallback,
-                  { backgroundColor: ui.chipBg },
-                ]}>
-                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
-              </View>
-            )}
           </View>
         </View>
 
@@ -2415,17 +2666,148 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: 24,
   },
+  appBarWrap: {
+    borderRadius: 18,
+    overflow: 'hidden',
+    marginHorizontal: 4,
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
   appBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    marginBottom: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   appBarLeft: { flex: 1, gap: 4 },
   appBarRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+
+  /* ---- App Bar: New Premium Layout ---- */
+  appBarAvatarRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.15)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+  },
+  appBarAvatarOnlineDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    backgroundColor: '#22c55e',
+    borderWidth: 2,
+  },
+  appBarCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    gap: 3,
+    overflow: 'hidden',
+  },
+  greetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  greetingRowInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  greetingText: {
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  greetingName: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  appBarNotifBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  appBarNotifBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: '#ef4444',
+    borderRadius: 999,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+    borderWidth: 2,
+    borderColor: '#fff',
+  },
+  appBarNotifBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 12,
+  },
+
+  /* ---- System Status Pill ---- */
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    gap: 5,
+  },
+  statusPillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  statusPillLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.1,
+  },
+
+  /* ---- Deprecated (kept for ref) ---- */
+  statusDotWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusDotLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+  },
   notificationBellBtn: {
     width: 38,
     height: 38,
@@ -2453,26 +2835,6 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     lineHeight: 12,
-  },
-  greetingText: {
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  statusDotWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  statusDotLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#94a3b8',
   },
   appBarAvatar: {
     width: 38,
