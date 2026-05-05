@@ -12,6 +12,7 @@ import {
   Platform,
   Modal,
   FlatList,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -478,7 +479,12 @@ export default function EditProfileScreen() {
 
 	return (
 		<>
-			<ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
+			<KeyboardAvoidingView
+				style={{ flex: 1 }}
+				behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+				keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+			>
+				<ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
 				<View style={styles.header}>
 					<Pressable onPress={() => router.back()} style={styles.backButton}>
 						<MaterialIcons name="arrow-back-ios" size={18} color={ui.textPrimary} />
@@ -681,6 +687,7 @@ export default function EditProfileScreen() {
 					)}
 				</Pressable>
 			</ScrollView>
+			</KeyboardAvoidingView>
 
 		{/* Modal for Height & Weight — native iOS wheel picker */}
 		<HeightWeightModal

@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -37,6 +39,11 @@ export default function SignUpScreen() {
     password?: string;
     confirmPassword?: string;
   }>({});
+
+  const emailInputRef = useRef<TextInput>(null);
+  const phoneInputRef = useRef<TextInput>(null);
+  const passwordInputRef = useRef<TextInput>(null);
+  const confirmPasswordInputRef = useRef<TextInput>(null);
 
   useEffect(() => {
     if (prefilledEmail) {
@@ -148,8 +155,13 @@ export default function SignUpScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
-      <View style={styles.header}>
+    <KeyboardAvoidingView
+      style={styles.keyboardAvoid}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={0}
+    >
+      <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => router.replace("/signin")}
@@ -193,6 +205,9 @@ export default function SignUpScreen() {
               if (errors.fullName)
                 setErrors({ ...errors, fullName: undefined });
             }}
+            returnKeyType="next"
+            onSubmitEditing={() => emailInputRef.current?.focus()}
+            blurOnSubmit={false}
           />
         </View>
         {errors.fullName && (
@@ -210,6 +225,7 @@ export default function SignUpScreen() {
             style={styles.inputIcon}
           />
           <TextInput
+            ref={emailInputRef}
             style={styles.input}
             placeholder="Enter your email"
             placeholderTextColor="#999"
@@ -220,6 +236,9 @@ export default function SignUpScreen() {
             }}
             keyboardType="email-address"
             autoCapitalize="none"
+            returnKeyType="next"
+            onSubmitEditing={() => phoneInputRef.current?.focus()}
+            blurOnSubmit={false}
           />
         </View>
         {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
@@ -238,6 +257,7 @@ export default function SignUpScreen() {
             style={styles.inputIcon}
           />
           <TextInput
+            ref={phoneInputRef}
             style={styles.input}
             placeholder="Enter your phone number"
             placeholderTextColor="#999"
@@ -248,6 +268,9 @@ export default function SignUpScreen() {
                 setErrors({ ...errors, phoneNumber: undefined });
             }}
             keyboardType="phone-pad"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordInputRef.current?.focus()}
+            blurOnSubmit={false}
           />
         </View>
         {errors.phoneNumber && (
@@ -265,6 +288,7 @@ export default function SignUpScreen() {
             style={styles.inputIcon}
           />
           <TextInput
+            ref={passwordInputRef}
             style={styles.input}
             placeholder="Min 8 chars, upper/lower/number/special"
             placeholderTextColor="#999"
@@ -276,6 +300,9 @@ export default function SignUpScreen() {
             }}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
+            returnKeyType="next"
+            onSubmitEditing={() => confirmPasswordInputRef.current?.focus()}
+            blurOnSubmit={false}
           />
           <TouchableOpacity
             onPress={() => setShowPassword(!showPassword)}
@@ -306,6 +333,7 @@ export default function SignUpScreen() {
             style={styles.inputIcon}
           />
           <TextInput
+            ref={confirmPasswordInputRef}
             style={styles.input}
             placeholder="Confirm your password"
             placeholderTextColor="#999"
@@ -317,6 +345,9 @@ export default function SignUpScreen() {
             }}
             secureTextEntry={!showConfirmPassword}
             autoCapitalize="none"
+            returnKeyType="done"
+            onSubmitEditing={handleSignUp}
+            blurOnSubmit={false}
           />
           <TouchableOpacity
             onPress={() => setShowConfirmPassword(!showConfirmPassword)}
@@ -386,12 +417,17 @@ export default function SignUpScreen() {
             <Text style={styles.signInLink}>Sign In</Text>
           </TouchableOpacity>
         </View>
-      </View>
-    </ScrollView>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardAvoid: {
+    flex: 1,
+    backgroundColor: "#FFFFFF",
+  },
   container: {
     flex: 1,
     backgroundColor: "#FFFFFF",

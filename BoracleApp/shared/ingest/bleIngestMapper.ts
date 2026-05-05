@@ -58,7 +58,8 @@ export type UnifiedIngestEnvelopeV1 = {
     dataQuality: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
     confidenceScore?: number;
     secondaryValues?: JsonObject;
-    rawRef?: string;
+    /** Base64 encoded raw BLE data: "base64:{data}" */
+    rawRef: string;
     notes?: string;
     flags?: JsonObject;
     derivedFrom?: string[];
@@ -169,15 +170,6 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
     observations,
     sentAt: nowIso,
     capturedAt,
-    rawPayload: {
-      sourceRawType: 'BLE_SQLITE_BATCH',
-      sourceRawVersion: '1',
-      payload: {
-        batchSize: batch.length,
-        dbIds: batch.map((item) => item.db_id).filter((value): value is number => typeof value === 'number'),
-      },
-      ingestWarnings: batch.length > 100 ? ['batch_aggregated_for_sync'] : [],
-    },
     tags: {
       source: 'BLE',
     },
@@ -212,6 +204,16 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
   const valueType: UnifiedIngestEnvelopeV1['observations'][number]['valueType'] =
     typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
 
+  // Get raw data: prefer base64, fallback to hex (converted to base64)
+  const rawBase64 = (item.payload?.secondary_values?.raw_base64 as string | undefined) ?? item.raw_base64;
+  const rawHex = typeof secondaryValues.raw_hex === 'string' ? secondaryValues.raw_hex : '';
+  // Use base64 if available, otherwise convert hex to base64
+  const rawRef = rawBase64 
+    ? `base64:${rawBase64}` 
+    : rawHex 
+      ? `base64:${hexToBase64(rawHex)}` 
+      : '';
+
   const observationDigest = await sha256Hex(
     JSON.stringify({
       deviceId: item.device_id,
@@ -237,7 +239,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       measurementMethod: 'DEVICE_SYNC' as const,
       dataQuality: 'MEDIUM' as const,
       secondaryValues,
-      rawRef: typeof item.db_id === 'number' ? `raw-${item.db_id}` : undefined,
+      rawRef,
       vendorMetricKey: stringValue(secondaryValues.vendor_metric_key) ?? item.metric_type,
       sensorType: stringValue(secondaryValues.sensor_type) ?? stringValue(secondaryValues.characteristic_uuid) ?? item.metric_type,
       serviceUuid: stringValue(secondaryValues.service_uuid),
@@ -326,6 +328,22 @@ function normalizeJsonValue(value: unknown): JsonValue | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function hexToBase64(hex: string): string {
+  // Remove any whitespace
+  const cleanHex = hex.replace(/\s/g, '');
+  // Convert hex pairs to bytes, then to base64
+  const bytes = new Uint8Array(cleanHex.length / 2);
+  for (let i = 0; i < cleanHex.length; i += 2) {
+    bytes[i / 2] = parseInt(cleanHex.substr(i, 2), 16);
+  }
+  // Convert bytes to base64
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }
 
 function resolvePlatform(): 'ANDROID' | 'IOS' | 'WEB' {

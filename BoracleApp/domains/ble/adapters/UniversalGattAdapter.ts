@@ -1,4 +1,13 @@
-import type { Characteristic, Device, Subscription } from 'react-native-ble-plx';
+/**
+ * UniversalGattAdapter.ts
+ *
+ * Adapter để decode BLE GATT data.
+ * NOTE: Native layer (Android/iOS) giờ handle việc đọc và monitor GATT characteristics.
+ * Adapter này chỉ còn cần cho việc decode payload.
+ * 
+ * Sử dụng NativeBleService thay vì react-native-ble-plx.
+ */
+
 import {
   GattRegistryByService,
   normalizeUuid,
@@ -6,97 +15,79 @@ import {
   type DecoderContext,
 } from '@/domains/ble/adapters/GattRegistry';
 
+/**
+ * Decode a raw BLE value using the GattRegistry rules.
+ * This is a pure-JS decode function that can be used without ble-plx.
+ */
+export function decodeBleValue(
+  deviceId: string,
+  deviceName: string | null,
+  serviceUuid: string,
+  characteristicUuid: string,
+  rawValue: string // base64 encoded
+): BoraclePayload | null {
+  const ctx: DecoderContext = {
+    deviceId,
+    deviceName,
+    serviceUuid,
+    characteristicUuid,
+    sensorType: characteristicUuid,
+    vendorMetricKey: characteristicUuid,
+  };
+
+  const serviceRule = GattRegistryByService.get(normalizeUuid(serviceUuid));
+  if (!serviceRule) return null;
+
+  const charRule = serviceRule.characteristics.find(
+    (it) => normalizeUuid(it.characteristicUUID) === normalizeUuid(characteristicUuid)
+  );
+  if (!charRule) return null;
+
+  return charRule.decode(rawValue, ctx);
+}
+
 export class UniversalGattAdapter {
-  private subscriptionsByDevice = new Map<string, Subscription[]>();
+  // Stub - Native layer handles GATT now
+  // Keep for compatibility but all methods are no-ops
 
-  private isBenignNotifyError(error: unknown): boolean {
-    const message = String(error).toLowerCase();
-    return message.includes('operation was cancelled') || message.includes('cancelled') || message.includes('disconnected');
-  }
+  private subscriptionsByDevice = new Map<string, Array<{ remove: () => void }>>();
 
+  /**
+   * Attach to a device - STUB
+   * Native layer handles GATT attachment now
+   */
   async attachToDevice(
-    device: Device,
-    onPayload: (payload: BoraclePayload) => void,
-    onLog?: (line: string) => void
-  ) {
-    this.detachDevice(device.id);
-    const services = await device.services();
-
-    for (const svc of services) {
-      const rule = GattRegistryByService.get(normalizeUuid(svc.uuid));
-      if (!rule) continue;
-      const chars = await device.characteristicsForService(svc.uuid);
-      const byUUID = new Map(chars.map((c) => [normalizeUuid(c.uuid), c]));
-      for (const charRule of rule.characteristics) {
-        const c = byUUID.get(normalizeUuid(charRule.characteristicUUID));
-        if (!c) continue;
-        const ctx: DecoderContext = {
-          deviceId: device.id,
-          deviceName: device.name ?? device.localName ?? null,
-          serviceUuid: svc.uuid,
-          characteristicUuid: c.uuid,
-          sensorType: c.uuid,
-          vendorMetricKey: charRule.characteristicUUID,
-        };
-        if (charRule.mode === 'read') {
-          await this.safeReadAndDecode(device, svc.uuid, c, ctx, onPayload, onLog);
-        } else {
-          this.safeMonitorAndDecode(device.id, device, svc.uuid, c, ctx, onPayload, onLog);
-        }
-      }
-    }
+    device: { id: string; name?: string | null },
+    _onPayload: (payload: BoraclePayload) => void,
+    _onLog?: (line: string) => void
+  ): Promise<void> {
+    console.log('[UniversalGattAdapter] attachToDevice - Native handles GATT');
+    // Native Foreground Service handles:
+    // 1. Service discovery
+    // 2. Characteristic reading
+    // 3. Characteristic monitoring (notify/indicate)
+    // 4. Data decoding
+    // This JS adapter is no longer needed for GATT operations.
   }
 
-  private async safeReadAndDecode(
-    device: Device,
-    serviceUUID: string,
-    c: Characteristic,
-    ctx: DecoderContext,
-    onPayload: (payload: BoraclePayload) => void,
-    onLog?: (line: string) => void
-  ) {
-    try {
-      const serviceRule = GattRegistryByService.get(normalizeUuid(serviceUUID));
-      const charRule = serviceRule?.characteristics.find((it) => normalizeUuid(it.characteristicUUID) === normalizeUuid(c.uuid));
-      if (!charRule) return;
-      const read = await device.readCharacteristicForService(serviceUUID, c.uuid);
-      if (!read.value) return;
-      const payload = charRule.decode(read.value, ctx);
-      if (payload) onPayload(payload);
-    } catch (e) {
-      onLog?.(`read-failed ${serviceUUID}/${c.uuid}: ${String(e)}`);
-    }
-  }
-
-  private safeMonitorAndDecode(
+  /**
+   * Decode a raw BLE value - pure JS helper
+   */
+  decodeValue(
     deviceId: string,
-    device: Device,
-    serviceUUID: string,
-    c: Characteristic,
-    ctx: DecoderContext,
-    onPayload: (payload: BoraclePayload) => void,
-    onLog?: (line: string) => void
-  ) {
-    const serviceRule = GattRegistryByService.get(normalizeUuid(serviceUUID));
-    const charRule = serviceRule?.characteristics.find((it) => normalizeUuid(it.characteristicUUID) === normalizeUuid(c.uuid));
-    if (!charRule) return;
-    const sub = device.monitorCharacteristicForService(serviceUUID, c.uuid, (error, characteristic) => {
-      if (error) {
-        if (this.isBenignNotifyError(error)) return;
-        onLog?.(`notify-failed ${serviceUUID}/${c.uuid}: ${String(error)}`);
-        return;
-      }
-      const value = characteristic?.value;
-      if (!value) return;
-      const payload = charRule.decode(value, ctx);
-      if (payload) onPayload(payload);
-    });
-    const current = this.subscriptionsByDevice.get(deviceId) ?? [];
-    current.push(sub);
-    this.subscriptionsByDevice.set(deviceId, current);
+    deviceName: string | null,
+    serviceUuid: string,
+    characteristicUuid: string,
+    rawValue: string
+  ): BoraclePayload | null {
+    return decodeBleValue(deviceId, deviceName, serviceUuid, characteristicUuid, rawValue);
   }
 
-  detachDevice(deviceId: string) {
+  /**
+   * Detach from a device - STUB
+   */
+  detachDevice(deviceId: string): void {
+    console.log('[UniversalGattAdapter] detachDevice:', deviceId);
     const subscriptions = this.subscriptionsByDevice.get(deviceId);
     if (!subscriptions) return;
     for (const subscription of subscriptions) {
@@ -105,7 +96,11 @@ export class UniversalGattAdapter {
     this.subscriptionsByDevice.delete(deviceId);
   }
 
-  detachAll() {
+  /**
+   * Detach from all devices - STUB
+   */
+  detachAll(): void {
+    console.log('[UniversalGattAdapter] detachAll');
     for (const subscriptions of this.subscriptionsByDevice.values()) {
       for (const subscription of subscriptions) {
         subscription.remove();

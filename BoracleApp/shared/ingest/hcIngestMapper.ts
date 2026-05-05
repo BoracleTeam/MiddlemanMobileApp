@@ -2,7 +2,7 @@
  * Health Connect → Boracle Unified Ingest V1 mapper.
  *
  * Mirrors bleIngestMapper.ts but source = 'HEALTH_CONNECT',
- * valueSource = 'health_connect_sdk', measurementMethod = 'PASSIVE_COLLECTION'.
+ * valueSource = 'system_api', measurementMethod = 'SYSTEM_API'.
  *
  * HC data volume is low (≤10 metric types per poll) so we POST directly —
  * no SQLite buffering needed like the high-throughput BLE path.
@@ -87,7 +87,7 @@ export type HCIngestEnvelopeV1 = {
     unit: UnitValue;
     capturedAt: string;
     source: "HEALTH_CONNECT";
-    valueSource: "health_connect_sdk";
+    valueSource: "system_api";
     measurementMethod: "SYSTEM_API";
     dataQuality: "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
     confidenceScore?: number;
@@ -168,7 +168,7 @@ export async function mapHCMetricsToIngestPayloadV1(
         unit: mapHCUnit(m.unit),
         capturedAt,
         source: "HEALTH_CONNECT" as const,
-        valueSource: "health_connect_sdk" as const,
+        valueSource: "system_api" as const,
         measurementMethod: "SYSTEM_API" as const,
         dataQuality: "HIGH" as const,
         notes: m.source ? `source:${m.source}` : undefined,
@@ -431,7 +431,20 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
     return acc;
   }, {});
 
-  const capturedAt = observations
+  // Filter out observations with null values - backend requires @NotNull value
+  const validObservations = observationResults
+    .filter((entry) => entry.observation.value != null)
+    .map((entry) => entry.observation);
+
+  if (validObservations.length === 0) {
+    throw new Error('All HC observations have null values - nothing to sync');
+  }
+
+  if (validObservations.length < observationResults.length) {
+    console.warn(`[hcIngestMapper] Filtered ${observationResults.length - validObservations.length} observations with null values`);
+  }
+
+  const capturedAt = validObservations
     .map((o) => o.capturedAt)
     .filter(Boolean)
     .sort()
@@ -488,18 +501,19 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
       networkType: normalizeNetworkType(options.networkType),
       retryCount: Math.max(0, options.retryCount ?? 0),
     },
-    observations: observations as any,
+    observations: validObservations as any,
     sentAt: nowIso,
     capturedAt: envelopeCapturedAt,
     rawPayload: {
       sourceRawType: 'HEALTHCONNECT_SQLITE_BATCH',
       sourceRawVersion: '1',
       payload: {
-        batchSize: validBatch.length,
+        batchSize: validObservations.length,
         originalBatchSize: batch.length,
+        filteredCount: observationResults.length - validObservations.length,
         dbIds: validBatch.map((item) => item.db_id).filter((v): v is number => typeof v === 'number'),
       },
-      ingestWarnings: validBatch.length > 100 ? ['batch_aggregated_for_sync'] : [],
+      ingestWarnings: validObservations.length > 100 ? ['batch_aggregated_for_sync'] : [],
     },
     tags: { source: 'HEALTH_CONNECT' },
     trace: {
@@ -521,11 +535,26 @@ export async function mapHCBatchToUnifiedIngestPayloadV1(
 async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number }, nowIso: string) {
   const secondaryValues = normalizeObject(item.payload?.secondary_values ?? {});
   let capturedAt = new Date(item.timestamp).toISOString();
-  // Clamp capturedAt to never exceed sentAt (nowIso) to avoid BE validation errors
   if (capturedAt > nowIso) {
     capturedAt = nowIso;
   }
-  const value = item.payload?.value;
+  
+  // Extract value from various possible keys (Health Connect writes different keys)
+  let value: number | string | boolean = item.payload?.value;
+  if (value == null) {
+    // Try alternative keys that HealthConnectService uses
+    const payload = item.payload as Record<string, unknown>;
+    value = (payload?.count ?? payload?.percentage ?? payload?.systolic ?? value) as number | string | boolean;
+  }
+  
+  // Handle blood pressure - extract systolic as primary value, diastolic as secondary
+  if (item.metric_type === 'BLOOD_PRESSURE' || item.metric_type === 'BLOOD_PRESSURE_SYSTOLIC') {
+    const payload = item.payload as Record<string, unknown>;
+    if (payload?.systolic != null && secondaryValues.diastolic == null) {
+      secondaryValues.diastolic = payload.diastolic;
+    }
+  }
+  
   const valueType: 'NUMBER' | 'STRING' | 'BOOLEAN' =
     typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
 
@@ -555,10 +584,14 @@ async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number
       dataQuality: 'HIGH' as const,
       secondaryValues,
       rawRef: typeof item.db_id === 'number' ? `raw-${item.db_id}` : undefined,
-      vendorMetricKey: item.metric_type,
-      sensorType: item.metric_type,
+      vendorMetricKey: stringValue(secondaryValues.vendor_metric_key) ?? item.metric_type,
+      sensorType: stringValue(secondaryValues.sensor_type) ?? item.metric_type,
     },
   };
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 function mapHCMetricKeyFromPayload(metricType: string): string {

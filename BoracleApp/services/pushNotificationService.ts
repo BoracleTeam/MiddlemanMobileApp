@@ -3,6 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ExpoNotifications from 'expo-notifications';
 import { apiCall } from './apiClient';
 import { getAccessToken } from './tokenManager';
+import { showCustomBanner } from '../domains/notifications/components/NotificationBanner';
+import { NotificationType } from '../domains/notifications/models';
 
 const ANDROID_CHANNEL_ID = 'boracle_fcm_default';
 const FCM_TOKEN_KEY = 'FCM_DEVICE_TOKEN_V1';
@@ -71,21 +73,51 @@ async function ensureAndroidChannel(): Promise<void> {
   });
 }
 
-/** Display a local notification immediately (used for foreground FCM messages). */
-async function showLocalNotification(
-  title: string | undefined,
+/** Show in-app banner notification (used for foreground FCM messages). */
+function showInAppBanner(
+  type: NotificationType,
+  title: string,
   body: string | undefined,
   data?: Record<string, unknown>,
-): Promise<void> {
-  await ExpoNotifications.scheduleNotificationAsync({
-    content: {
-      title: title ?? '',
-      body: body ?? '',
-      data: data ?? {},
-      sound: true,
-      ...(Platform.OS === 'android' && { channelId: ANDROID_CHANNEL_ID }),
-    },
-    trigger: null, // show immediately
+): void {
+  const screen = data?.screen as string | undefined;
+  const params = data?.params as string | undefined;
+
+  let navigationCallback: (() => void) | undefined;
+  if (screen) {
+    // Normalize route name to lowercase (backend may send "Vitals" but route is "/vitals")
+    const normalizedScreen = screen.charAt(0).toLowerCase() + screen.slice(1);
+    let path = `/${normalizedScreen}`;
+    if (params) {
+      try {
+        const parsedParams = JSON.parse(params);
+        const queryString = Object.entries(parsedParams)
+          .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+          .join('&');
+        if (queryString) path += `?${queryString}`;
+      } catch {
+        // ignore
+      }
+    }
+    // Use global router from expo-router
+    navigationCallback = () => {
+      try {
+        const { router } = require('expo-router');
+        router.push(path as any);
+      } catch (e) {
+        console.warn('[FCM] Failed to navigate:', e);
+      }
+    };
+  }
+
+  showCustomBanner({
+    type,
+    title,
+    body,
+    icon: type === 'Health' ? 'heart' : type === 'Device' ? 'bluetooth' : type === 'Reminder' ? 'notifications' : 'information-circle',
+    iconColor: type === 'Health' ? '#ef4444' : type === 'Device' ? '#3b82f6' : type === 'Reminder' ? '#22c55e' : '#6366f1',
+    backgroundColor: type === 'Health' ? '#fef2f2' : type === 'Device' ? '#eff6ff' : type === 'Reminder' ? '#f0fdf4' : '#f5f3ff',
+    onPress: navigationCallback,
   });
 }
 
@@ -113,8 +145,7 @@ async function registerTokenWithBackend(token: string): Promise<void> {
       method: 'POST',
       body: JSON.stringify({
         deviceId,
-        fcmToken: token,
-        platform: Platform.OS === 'ios' ? 'IOS' : 'ANDROID',
+        token,
       }),
     });
     logMessage('token-registered-backend', { deviceId });
@@ -173,7 +204,7 @@ export async function initPushNotifications() {
       const title = remoteMessage.notification?.title ?? (remoteMessage.data?.title ? String(remoteMessage.data.title) : undefined);
       const body = remoteMessage.notification?.body ?? (remoteMessage.data?.body ? String(remoteMessage.data.body) : undefined);
       if (title || body) {
-        await showLocalNotification(title, body, remoteMessage.data as Record<string, unknown>);
+        showInAppBanner('System', title!, body, remoteMessage.data as Record<string, unknown>);
       }
     });
 
@@ -214,7 +245,7 @@ export async function initPushNotifications() {
       // FCM suppresses notification UI when app is in foreground — show it manually
       const { title, body } = remoteMessage.notification ?? {};
       if (title || body) {
-        await showLocalNotification(title, body, remoteMessage.data as Record<string, unknown>);
+        showInAppBanner('System', title!, body, remoteMessage.data as Record<string, unknown>);
       }
     });
 

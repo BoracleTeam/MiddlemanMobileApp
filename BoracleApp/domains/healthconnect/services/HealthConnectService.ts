@@ -168,12 +168,25 @@ export class HealthConnectService {
       await openHealthConnectSettings();
 
       // Check permissions again after user returns from settings
-      const grantedPermissions = await getGrantedPermissions();
-      const anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
+      // Retry a few times because the system needs time to propagate permissions
+      let grantedPermissions = await getGrantedPermissions();
+      let anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
         grantedPermissions.some(
           (p) => p.accessType === "read" && p.recordType === recordType,
         ),
       );
+
+      // Retry up to 3 times with 500ms delay if permissions not yet propagated
+      for (let retry = 0; retry < 3 && !anyGranted; retry++) {
+        console.log(`[HealthConnectService] Retry ${retry + 1}: permissions not yet propagated, waiting...`);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        grantedPermissions = await getGrantedPermissions();
+        anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
+          grantedPermissions.some(
+            (p) => p.accessType === "read" && p.recordType === recordType,
+          ),
+        );
+      }
 
       console.log(
         "[HealthConnectService] After settings open - Granted permissions:",
@@ -192,6 +205,7 @@ export class HealthConnectService {
   /**
    * Check if permissions are granted.
    * Returns true if at least one health read permission is granted.
+   * Note: For permission-granted scenarios, use requestPermissions() which has retry logic.
    */
   async hasPermissions(): Promise<boolean> {
     try {

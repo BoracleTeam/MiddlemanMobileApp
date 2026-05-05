@@ -146,8 +146,13 @@ export function extractNotificationAction(data: FCMNotificationData): Notificati
 }
 
 // Parse ISO timestamp to milliseconds for formatting
+// Handles both UTC (no Z suffix) and explicit timezone formats
 export function parseTimestamp(isoString: string): number {
-  return new Date(isoString).getTime();
+  // If no timezone info, assume UTC and add 'Z' suffix for proper parsing
+  const normalizedString = isoString.endsWith('Z') || isoString.includes('+') || /\+\d{2}:\d{2}$/.test(isoString)
+    ? isoString
+    : isoString + 'Z';
+  return new Date(normalizedString).getTime();
 }
 
 export const NOTIFICATION_COLORS: Record<NotificationType, { primary: string; bg: string; icon: string }> = {
@@ -183,7 +188,8 @@ export interface NotificationsResponse {
 }
 
 export interface UnreadCountResponse {
-  unreadCount: number;
+  unreadAll: number;
+  unreadByTypes: Record<NotificationType, number>;
 }
 
 export interface ApiSuccessResponse {

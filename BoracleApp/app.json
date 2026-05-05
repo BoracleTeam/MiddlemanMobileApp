@@ -17,7 +17,7 @@
         "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
         "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
         "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": ["fetch"]
+        "UIBackgroundModes": ["fetch", "bluetooth-central"]
       },
       "bundleIdentifier": "com.sangquangnqs.BoracleApp"
     },
@@ -81,7 +81,6 @@
         }
       ],
       "expo-secure-store",
-      "expo-sqlite",
       "@react-native-community/datetimepicker",
       "./plugins/withDisablePushEntitlement"
     ],

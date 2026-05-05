@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { NotificationType } from '../models';
 
@@ -45,73 +45,77 @@ export function FilterTabs({ selectedType, onSelectType, lang, counts, isDark = 
   };
 
   return (
-    <View style={styles.container}>
-      {TABS.map((tab) => {
-        const isSelected = selectedType === tab.key;
-        const colors = getColors(tab.key);
-        const tabBg = isDark ? '#1a2d45' : '#f1f5f9';
-        const tabBorder = isDark ? '#1a2d45' : '#e5e7eb';
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+      <View style={styles.container}>
+        {TABS.map((tab) => {
+          const isSelected = selectedType === tab.key;
+          const colors = getColors(tab.key);
+          const tabBg = isDark ? '#1a2d45' : '#f1f5f9';
+          const tabBorder = isDark ? '#1a2d45' : '#e5e7eb';
 
-        return (
-          <Pressable
-            key={tab.key}
-            onPress={() => onSelectType(tab.key)}
-            style={[
-              styles.tab,
-              {
-                backgroundColor: isSelected ? colors.bg : tabBg,
-                borderColor: isSelected ? colors.primary + '30' : tabBorder,
-                borderWidth: 1,
-              },
-            ]}
-          >
-            <MaterialIcons
-              name={tab.icon as any}
-              size={14}
-              color={isSelected ? colors.primary : isDark ? '#6b7280' : '#9ca3af'}
-            />
-            <Text
+          return (
+            <Pressable
+              key={tab.key}
+              onPress={() => onSelectType(tab.key)}
               style={[
-                styles.tabText,
+                styles.tab,
                 {
-                  color: isSelected ? colors.primary : isDark ? '#9ca3af' : '#6b7280',
-                  fontWeight: isSelected ? '600' : '500',
+                  backgroundColor: isSelected ? colors.bg : tabBg,
+                  borderColor: isSelected ? colors.primary + '30' : tabBorder,
+                  borderWidth: 1,
                 },
               ]}
             >
-              {getLabels(tab.key)}
-            </Text>
-            <View
-              style={[
-                styles.countBadge,
-                {
-                  backgroundColor: isSelected ? colors.primary : isDark ? '#374151' : '#e5e7eb',
-                },
-              ]}
-            >
+              <MaterialIcons
+                name={tab.icon as any}
+                size={14}
+                color={isSelected ? colors.primary : isDark ? '#6b7280' : '#9ca3af'}
+              />
               <Text
                 style={[
-                  styles.countText,
-                  { color: isSelected ? '#fff' : isDark ? '#9ca3af' : '#6b7280' },
+                  styles.tabText,
+                  {
+                    color: isSelected ? colors.primary : isDark ? '#9ca3af' : '#6b7280',
+                    fontWeight: isSelected ? '600' : '500',
+                  },
                 ]}
               >
-                {counts[tab.key] || 0}
+                {getLabels(tab.key)}
               </Text>
-            </View>
-          </Pressable>
-        );
-      })}
-    </View>
+              <View
+                style={[
+                  styles.countBadge,
+                  {
+                    backgroundColor: isSelected ? colors.primary : isDark ? '#374151' : '#e5e7eb',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.countText,
+                    { color: isSelected ? '#fff' : isDark ? '#9ca3af' : '#6b7280' },
+                  ]}
+                >
+                  {counts[tab.key] || 0}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  scrollContent: {
+    flexDirection: 'row',
+  },
   container: {
     flexDirection: 'row',
     paddingHorizontal: 16,
     paddingVertical: 12,
     gap: 8,
-    flexWrap: 'wrap',
   },
   tab: {
     flexDirection: 'row',
@@ -120,6 +124,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 16,
     gap: 5,
+    minWidth: 70,
   },
   tabText: {
     fontSize: 12,

@@ -243,6 +243,8 @@ export type BoraclePayload = {
   characteristicUuid?: string;
   sensorType?: string;
   vendorMetricKey?: string;
+  /** Raw base64 value from BLE characteristic - preserved exactly as received */
+  raw_base64?: string;
 };
 
 export type DecoderContext = {
@@ -303,7 +305,8 @@ export function makePayload(
   metricType: BoracleMetricType,
   unit: BoraclePayload['unit'],
   value: number | string,
-  secondaryValues: Record<string, unknown> = {}
+  secondaryValues: Record<string, unknown> = {},
+  rawBase64?: string
 ): BoraclePayload {
   const metadataSecondaryValues = {
     ...secondaryValues,
@@ -311,6 +314,8 @@ export function makePayload(
     ...(ctx.characteristicUuid ? { characteristic_uuid: ctx.characteristicUuid } : {}),
     ...(ctx.sensorType ? { sensor_type: ctx.sensorType } : {}),
     ...(ctx.vendorMetricKey ? { vendor_metric_key: ctx.vendorMetricKey } : {}),
+    // Store raw_base64 in secondary_values so it persists through SQLite serialization
+    ...(rawBase64 ? { raw_base64: rawBase64 } : {}),
   };
 
   return {
@@ -324,6 +329,8 @@ export function makePayload(
     characteristicUuid: ctx.characteristicUuid,
     sensorType: ctx.sensorType,
     vendorMetricKey: ctx.vendorMetricKey ?? metricType,
+    // Keep top-level raw_base64 for backward compatibility
+    ...(rawBase64 ? { raw_base64: rawBase64 } : {}),
   };
 }
 
@@ -352,7 +359,7 @@ export const makeRawStubPayload = (
     byte_length: bytes.length,
     raw_hex: bytes.toString('hex'),
     ...extra,
-  });
+  }, base64Value);
 };
 
 const sanitizeSecondaryValuesForMetric = (

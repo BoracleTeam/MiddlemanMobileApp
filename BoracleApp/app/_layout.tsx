@@ -12,6 +12,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { DeviceManagerProvider } from "@/domains/device-dashboard/context/DeviceManagerProvider";
 import { LiveMetricsProvider } from "@/shared/context/LiveMetricsContext";
 import { SyncHubProvider } from "@/shared/context/SyncHubContext";
 import {
@@ -74,7 +75,9 @@ export default function RootLayout() {
       <LiveMetricsProvider>
         <SyncHubProvider>
           <AuthProvider>
-            <RootNavigator />
+            <DeviceManagerProvider>
+              <RootNavigator />
+            </DeviceManagerProvider>
           </AuthProvider>
         </SyncHubProvider>
       </LiveMetricsProvider>

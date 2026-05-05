@@ -1,16 +1,16 @@
 /**
  * BleOfflineMonitor
  * 
- * Module riêng để kiểm tra trạng thái kết nối Bluetooth/thiết bị
+ * Module kiểm tra trạng thái kết nối Bluetooth/thiết bị
  * và tự động kích hoạt Local Notification khi mất kết nối
  * 
- * Hoạt động OFFLINE - không cần thông qua Backend
+ * Sử dụng NativeBleService thay vì BleManager của ble-plx
  */
 
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import * as ExpoNotifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { BleManagerService } from './BleManagerService';
+import { NativeBleService, onBleStateChanged, type BleDevice } from './NativeBleService';
 
 // Android notification channels
 const BLE_ALERT_CHANNEL_ID = 'boracle_ble_alerts';
@@ -38,27 +38,17 @@ const DEFAULT_CONFIG: BleMonitorConfig = {
 const CONNECTION_STATE_KEY = 'BLE_MONITOR_CONNECTION_STATE';
 const LAST_ALERT_KEY = 'BLE_MONITOR_LAST_ALERT';
 
-/**
- * BLE Offline Monitor Service
- * 
- * Features:
- * - Kiểm tra trạng thái kết nối BLE định kỳ
- * - Phát hiện mất kết nối thiết bị
- * - Tự động gửi Local Notification khi mất kết nối (offline capable)
- * - Cooldown để tránh spam notifications
- */
 export class BleOfflineMonitor {
   private static instance: BleOfflineMonitor;
-  private bleManager: BleManagerService;
   private config: BleMonitorConfig;
   private checkInterval: ReturnType<typeof setInterval> | null = null;
   private appStateSubscription: ReturnType<typeof AppState.addEventListener> | null = null;
   private monitoredDevices: Map<string, DeviceConnectionState> = new Map();
   private isMonitoring = false;
   private isInitialized = false;
+  private unsubscribe: (() => void) | null = null;
 
   private constructor(config: Partial<BleMonitorConfig> = {}) {
-    this.bleManager = new BleManagerService();
     this.config = { ...DEFAULT_CONFIG, ...config };
   }
 
@@ -69,40 +59,45 @@ export class BleOfflineMonitor {
     return BleOfflineMonitor.instance;
   }
 
-  /**
-   * Initialize BLE offline monitor
-   * Must be called before startMonitoring
-   */
   async initialize(): Promise<void> {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
-    // Setup Android notification channel
     if (Platform.OS === 'android') {
       await this.setupNotificationChannel();
     }
 
-    // Restore saved connection state
     await this.restoreConnectionState();
+
+    // Subscribe to BLE state changes
+    const unsubState = onBleStateChanged((devices: BleDevice[]) => {
+      for (const device of devices) {
+        const state = this.monitoredDevices.get(device.id);
+        if (state) {
+          const wasConnected = state.isConnected;
+          const isNowConnected = device.connectionState === 'CONNECTED';
+          
+          if (wasConnected !== isNowConnected) {
+            this.updateDeviceConnection(device.id, isNowConnected);
+          }
+        }
+      }
+    });
 
     console.log('[BleOfflineMonitor] Initialized');
   }
 
-  /**
-   * Setup Android notification channel for BLE alerts
-   */
   private async setupNotificationChannel(): Promise<void> {
     if (Platform.OS !== 'android') return;
 
     try {
-      // Health alerts channel - High priority
       await ExpoNotifications.setNotificationChannelAsync(BLE_ALERT_CHANNEL_ID, {
         name: BLE_ALERT_CHANNEL_NAME,
         importance: ExpoNotifications.AndroidImportance.HIGH,
         vibrationPattern: [0, 500, 200, 500],
         enableVibrate: true,
         lockscreenVisibility: ExpoNotifications.AndroidNotificationVisibility.PUBLIC,
-        bypassDnd: true, // Bypass Do Not Disturb for critical alerts
+        bypassDnd: true,
       });
       console.log('[BleOfflineMonitor] Android notification channel created');
     } catch (error) {
@@ -110,9 +105,6 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Save connection state to AsyncStorage
-   */
   private async saveConnectionState(): Promise<void> {
     try {
       const state = Array.from(this.monitoredDevices.entries());
@@ -122,9 +114,6 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Restore connection state from AsyncStorage
-   */
   private async restoreConnectionState(): Promise<void> {
     try {
       const saved = await AsyncStorage.getItem(CONNECTION_STATE_KEY);
@@ -137,9 +126,6 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Check last alert timestamp for cooldown
-   */
   private async getLastAlertTime(): Promise<number> {
     try {
       const saved = await AsyncStorage.getItem(LAST_ALERT_KEY);
@@ -149,9 +135,6 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Save last alert timestamp
-   */
   private async saveLastAlertTime(): Promise<void> {
     try {
       await AsyncStorage.setItem(LAST_ALERT_KEY, Date.now().toString());
@@ -160,9 +143,6 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Register a device to monitor
-   */
   registerDevice(deviceId: string, deviceName: string): void {
     const existing = this.monitoredDevices.get(deviceId);
     this.monitoredDevices.set(deviceId, {
@@ -175,9 +155,6 @@ export class BleOfflineMonitor {
     console.log(`[BleOfflineMonitor] Registered device: ${deviceName} (${deviceId})`);
   }
 
-  /**
-   * Update device connection status
-   */
   updateDeviceConnection(deviceId: string, isConnected: boolean): void {
     const device = this.monitoredDevices.get(deviceId);
     if (!device) return;
@@ -186,41 +163,31 @@ export class BleOfflineMonitor {
     device.isConnected = isConnected;
     device.lastConnected = Date.now();
 
-    // Save state
     this.saveConnectionState();
 
-    // If device just disconnected, trigger alert
     if (wasConnected && !isConnected) {
       console.log(`[BleOfflineMonitor] Device disconnected: ${device.deviceName}`);
-      this.onDeviceDisconnected(deviceId);
+      void this.onDeviceDisconnected(deviceId);
     }
 
-    // If device reconnected, clear pending alerts
     if (!wasConnected && isConnected) {
       console.log(`[BleOfflineMonitor] Device reconnected: ${device.deviceName}`);
       this.onDeviceReconnected(deviceId);
     }
   }
 
-  /**
-   * Unregister a device from monitoring
-   */
   unregisterDevice(deviceId: string): void {
     this.monitoredDevices.delete(deviceId);
     this.saveConnectionState();
     console.log(`[BleOfflineMonitor] Unregistered device: ${deviceId}`);
   }
 
-  /**
-   * Handle device disconnection - send local notification
-   */
   private async onDeviceDisconnected(deviceId: string): Promise<void> {
     if (!this.config.enableOfflineAlerts) return;
 
     const device = this.monitoredDevices.get(deviceId);
     if (!device) return;
 
-    // Check cooldown
     const lastAlert = await this.getLastAlertTime();
     const now = Date.now();
     if (now - lastAlert < this.config.alertCooldownMs) {
@@ -228,14 +195,10 @@ export class BleOfflineMonitor {
       return;
     }
 
-    // Send local notification
     await this.sendDisconnectionAlert(device);
     await this.saveLastAlertTime();
   }
 
-  /**
-   * Send local notification for device disconnection
-   */
   private async sendDisconnectionAlert(device: DeviceConnectionState): Promise<void> {
     try {
       await ExpoNotifications.scheduleNotificationAsync({
@@ -257,7 +220,7 @@ export class BleOfflineMonitor {
             sticky: true,
           }),
         },
-        trigger: null, // Immediate
+        trigger: null,
       });
       console.log('[BleOfflineMonitor] Disconnection alert sent');
     } catch (error) {
@@ -265,40 +228,25 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Handle device reconnection - optionally clear notifications
-   */
   private onDeviceReconnected(deviceId: string): void {
-    // Optionally clear any pending disconnection notifications
-    // This requires notification ID tracking which is complex
-    // For now, just log it
     console.log(`[BleOfflineMonitor] Device reconnected: ${deviceId}`);
   }
 
-  /**
-   * Start monitoring BLE connection
-   */
   startMonitoring(): void {
     if (this.isMonitoring) return;
     this.isMonitoring = true;
 
     console.log('[BleOfflineMonitor] Starting monitoring');
 
-    // Subscribe to app state changes
     this.appStateSubscription = AppState.addEventListener('change', this.handleAppStateChange);
 
-    // Start periodic check
     this.checkInterval = setInterval(() => {
       this.performConnectionCheck();
     }, this.config.checkIntervalMs);
 
-    // Perform initial check
-    this.performConnectionCheck();
+    void this.performConnectionCheck();
   }
 
-  /**
-   * Stop monitoring BLE connection
-   */
   stopMonitoring(): void {
     if (!this.isMonitoring) return;
     this.isMonitoring = false;
@@ -316,77 +264,63 @@ export class BleOfflineMonitor {
     }
   }
 
-  /**
-   * Handle app state changes - check connection when app comes to foreground
-   */
   private handleAppStateChange = (nextAppState: AppStateStatus): void => {
     if (nextAppState === 'active') {
       console.log('[BleOfflineMonitor] App came to foreground - checking connections');
-      this.performConnectionCheck();
+      void this.performConnectionCheck();
     }
   };
 
-  /**
-   * Perform BLE connection check
-   */
   private async performConnectionCheck(): Promise<void> {
-    // Check if BLE is enabled
-    const bleState = await this.bleManager.getState();
-    
-    if (bleState !== 'PoweredOn') {
-      console.log(`[BleOfflineMonitor] BLE state: ${bleState}`);
-      
-      // Notify all monitored devices as disconnected
-      for (const [deviceId, device] of this.monitoredDevices) {
-        if (device.isConnected) {
-          this.updateDeviceConnection(deviceId, false);
+    try {
+      const devices = await NativeBleService.getDevices();
+      const hasConnectedDevice = devices.some(d => d.connectionState === 'CONNECTED');
+
+      if (!hasConnectedDevice) {
+        console.log('[BleOfflineMonitor] No connected devices');
+        
+        for (const [deviceId, device] of this.monitoredDevices) {
+          if (device.isConnected) {
+            this.updateDeviceConnection(deviceId, false);
+          }
         }
       }
+    } catch (error) {
+      console.warn('[BleOfflineMonitor] Connection check failed:', error);
     }
   }
 
-  /**
-   * Get current monitored devices
-   */
   getMonitoredDevices(): DeviceConnectionState[] {
     return Array.from(this.monitoredDevices.values());
   }
 
-  /**
-   * Check if a device is currently being monitored
-   */
   isDeviceMonitored(deviceId: string): boolean {
     return this.monitoredDevices.has(deviceId);
   }
 
-  /**
-   * Update configuration
-   */
   updateConfig(config: Partial<BleMonitorConfig>): void {
     this.config = { ...this.config, ...config };
     console.log('[BleOfflineMonitor] Config updated:', this.config);
   }
 
-  /**
-   * Cleanup and destroy monitor
-   */
   destroy(): void {
     this.stopMonitoring();
     this.monitoredDevices.clear();
-    this.bleManager.destroy();
+    
+    if (this.unsubscribe) {
+      this.unsubscribe();
+      this.unsubscribe = null;
+    }
+    
     BleOfflineMonitor.instance = undefined as any;
     console.log('[BleOfflineMonitor] Destroyed');
   }
 }
 
-// Singleton getter
 export function getBleOfflineMonitor(config?: Partial<BleMonitorConfig>): BleOfflineMonitor {
   return BleOfflineMonitor.getInstance(config);
 }
 
-/**
- * Hook to use BLE offline monitor in components
- */
 export function useBleOfflineMonitor() {
   const monitor = getBleOfflineMonitor();
 

@@ -193,13 +193,24 @@ function FloatingMetric({
         style={[
           styles.metricBadge,
           {
-            backgroundColor: `${color}15`,
             borderColor: color,
-            paddingHorizontal: responsiveStyles.paddingHorizontal * 0.6,
-            paddingVertical: responsiveStyles.paddingVertical * 0.5,
+            paddingHorizontal: Math.round(responsiveStyles.paddingHorizontal * 0.6),
+            paddingVertical: Math.round(responsiveStyles.paddingVertical * 0.5),
           },
         ]}
       >
+        {/* Background layer */}
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: color,
+              opacity: 0.08,
+              borderRadius: 14,
+            },
+          ]}
+        />
+        {/* Text content */}
         <Text
           style={[
             styles.metricValue,
@@ -498,6 +509,7 @@ function HeroVisual({
           height: responsiveStyles.heroHeight,
           marginVertical: responsiveStyles.heroMarginVertical,
           borderRadius: responsiveStyles.heroBorderRadius,
+          backgroundColor: slide.gradientStart,
         },
       ]}
     >
@@ -1113,15 +1125,18 @@ const styles = StyleSheet.create({
   decorativeBlob: {
     position: "absolute",
     opacity: 0.6,
+    zIndex: 0,
   },
   decorativeBlob2: {
     position: "absolute",
     opacity: 0.4,
+    zIndex: 0,
   },
   pulseRing: {
     position: "absolute",
     borderWidth: 2,
     zIndex: 2,
+    backgroundColor: "transparent",
   },
   heartbeatRing: {
     borderWidth: 2,
@@ -1232,6 +1247,7 @@ const styles = StyleSheet.create({
   floatingMetric: {
     position: "absolute",
     zIndex: 8,
+    backgroundColor: "transparent",
   },
   metricBadge: {
     borderRadius: 16,

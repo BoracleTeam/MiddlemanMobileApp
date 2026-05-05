@@ -7,6 +7,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from 'react';
 import {
@@ -26,9 +27,13 @@ import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { fetchUnreadCount } from '@/domains/notifications/notificationService';
 import {
   getSharedPayloadStore,
 } from '@/shared/storage/syncRuntime';
+import {
+  addHCNewPayloadsListener,
+} from '@/domains/healthconnect/core/HealthConnectWorkManagerBridge';
 
 /* ============================================================
    Types
@@ -1022,6 +1027,9 @@ export default function HomeScreen() {
   const [activitySteps, setActivitySteps] = useState(0);
   const [activityCalories, setActivityCalories] = useState(0);
 
+  /* ---- Notification unread count ---- */
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+
   /* ---- Customizable metric selection ---- */
   const [selectedMetricKinds, setSelectedMetricKinds] = useState<MetricKind[]>([]);
   const [selectorVisible, setSelectorVisible] = useState(false);
@@ -1146,6 +1154,8 @@ export default function HomeScreen() {
           1,
           todayMs
         );
+        // DEBUG: log what we get from SQLite
+        console.log(`[Home] fetchLatestForType(${metricType}): ${records.length} records`, records);
         if (records.length === 0) return null;
 
         const winner = records[0];
@@ -1428,29 +1438,49 @@ export default function HomeScreen() {
   }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
 
   /* ================================================================
-     Reactive UI: 3 triggers for refreshing data
+     Reactive UI: 2 triggers for refreshing data
      1. useFocusEffect  → app opened / tab focused
-     2. MetricEventEmitter → real-time data landed in SQLite (BLE, HealthKit, worker)
-     3. Pull-to-refresh  → user manually triggers
+     2. Pull-to-refresh  → user manually triggers
      ================================================================ */
   // Luồng 1: Mở App / Focus Tab
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useFocusEffect(
     useCallback(() => {
       void refreshHome();
+
+      // Poll data từ SQLite mỗi 1s
+      const pollInterval = setInterval(() => {
+        void refreshHome();
+      }, 1_000);
+
+      // Listen for new payloads inserted to SQLite (BLE or Health Connect)
+      const metricSub = metricEventEmitter.addListener(() => {
+        void refreshHome();
+      });
+
+      // Listen for Health Connect WorkManager new payloads
+      const hcSub = addHCNewPayloadsListener(() => {
+        void refreshHome();
+      });
+
+      // Poll notification count mỗi 30s
+      const countInterval = setInterval(async () => {
+        try {
+          const response = await fetchUnreadCount();
+          setUnreadNotifCount(response.unreadAll);
+        } catch (err) {
+          console.warn('[Home] Failed to fetch unread count:', err);
+        }
+      }, 30_000);
+
+      return () => {
+        clearInterval(pollInterval);
+        clearInterval(countInterval);
+        metricSub.remove();
+        hcSub();
+      };
     }, [refreshHome])
   );
-
-  // Luồng 2: Real-time Event-Driven — lắng nghe event từ BLE / HealthKit / Worker
-  useEffect(() => {
-    const sub = metricEventEmitter.addListener((event) => {
-      // Re-query SQLite whenever new data lands
-      void refreshHome();
-    });
-    return () => {
-      sub.remove();
-    };
-  }, [refreshHome]);
 
   /* ---- Force Sync ---- */
   // Uses SyncHub: network check + locking are handled inside forceSync().
@@ -1722,11 +1752,11 @@ export default function HomeScreen() {
               ]}
               accessibilityLabel="Notifications"
               accessibilityRole="button">
-              <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
-              {alerts.length > 0 && (
+              <MaterialIcons name={unreadNotifCount > 0 ? "notifications-active" : "notifications-none"} size={21} color={ui.textSecondary} />
+              {unreadNotifCount > 0 && (
                 <View style={styles.notificationBadge}>
                   <Text style={styles.notificationBadgeText}>
-                    {alerts.length > 9 ? '9+' : alerts.length}
+                    {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
                   </Text>
                 </View>
               )}

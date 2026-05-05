@@ -20,6 +20,7 @@ export const CREATE_PAYLOADS_TABLE = `
     unit TEXT,
     timestamp INTEGER NOT NULL,
     created_at INTEGER DEFAULT (strftime('%s', 'now') * 1000),
+    user_id TEXT,
     synced_at INTEGER,
     deleted_at INTEGER,
     retry_count INTEGER NOT NULL DEFAULT 0,
@@ -63,17 +64,38 @@ export const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_timestamp ON ${PAYLOADS_TABLE}(timestamp)`,
   `CREATE INDEX IF NOT EXISTS idx_device ON ${PAYLOADS_TABLE}(device_id)`,
   `CREATE INDEX IF NOT EXISTS idx_quarantined ON ${PAYLOADS_TABLE}(quarantined_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_id ON ${PAYLOADS_TABLE}(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_synced ON ${PAYLOADS_TABLE}(user_id, synced_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_device ON ${PAYLOADS_TABLE}(user_id, device_id)`,
   `CREATE INDEX IF NOT EXISTS idx_user_profiles_scope ON ${USER_PROFILES_TABLE}(scope)`,
 ];
 
 // Query constants
 export const QUERIES = {
   INSERT_PAYLOAD: `
-    INSERT INTO ${PAYLOADS_TABLE} (device_id, device_name, metric_type, payload_json, unit, timestamp)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO ${PAYLOADS_TABLE} (device_id, device_name, metric_type, payload_json, unit, timestamp, user_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `,
 
   SELECT_UNSYNCED: `
+    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
+    FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+    ORDER BY timestamp ASC
+    LIMIT ?
+  `,
+
+  SELECT_UNSYNCED_NO_USER: `
+    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
+    FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND user_id IS NULL
+    ORDER BY timestamp ASC
+    LIMIT ?
+  `,
+
+  SELECT_UNSYNCED_ALL: `
     SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
     FROM ${PAYLOADS_TABLE}
     WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
@@ -88,6 +110,18 @@ export const QUERIES = {
   COUNT_UNSYNCED: `
     SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
     WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+  `,
+
+  COUNT_UNSYNCED_NO_USER: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND user_id IS NULL
+  `,
+
+  COUNT_UNSYNCED_ALL: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
   `,
 
   DELETE_OLDEST_UNSYNCED_LIMIT: `
@@ -96,6 +130,19 @@ export const QUERIES = {
       SELECT id
       FROM ${PAYLOADS_TABLE}
       WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+        AND (user_id IS NULL OR user_id = ?)
+      ORDER BY timestamp ASC
+      LIMIT ?
+    )
+  `,
+
+  DELETE_OLDEST_UNSYNCED_LIMIT_NO_USER: `
+    DELETE FROM ${PAYLOADS_TABLE}
+    WHERE id IN (
+      SELECT id
+      FROM ${PAYLOADS_TABLE}
+      WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+        AND user_id IS NULL
       ORDER BY timestamp ASC
       LIMIT ?
     )
@@ -109,9 +156,32 @@ export const QUERIES = {
   COUNT_DISTINCT_DEVICES: `
     SELECT COUNT(DISTINCT device_id) as cnt FROM ${PAYLOADS_TABLE}
     WHERE deleted_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+  `,
+
+  COUNT_DISTINCT_DEVICES_NO_USER: `
+    SELECT COUNT(DISTINCT device_id) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND user_id IS NULL
+  `,
+
+  COUNT_DISTINCT_DEVICES_ALL: `
+    SELECT COUNT(DISTINCT device_id) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL
   `,
 
   COUNT_BY_TIMESTAMP_RANGE: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND timestamp >= ? AND timestamp < ?
+      AND (user_id IS NULL OR user_id = ?)
+  `,
+
+  COUNT_BY_TIMESTAMP_RANGE_NO_USER: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND timestamp >= ? AND timestamp < ?
+      AND user_id IS NULL
+  `,
+
+  COUNT_BY_TIMESTAMP_RANGE_ALL: `
     SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
     WHERE deleted_at IS NULL AND timestamp >= ? AND timestamp < ?
   `,
@@ -119,14 +189,63 @@ export const QUERIES = {
   SELECT_LATEST_TIMESTAMP: `
     SELECT MAX(timestamp) as latest FROM ${PAYLOADS_TABLE}
     WHERE deleted_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+  `,
+
+  SELECT_LATEST_TIMESTAMP_NO_USER: `
+    SELECT MAX(timestamp) as latest FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND user_id IS NULL
+  `,
+
+  SELECT_LATEST_TIMESTAMP_ALL: `
+    SELECT MAX(timestamp) as latest FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL
   `,
 
   COUNT_ALL_PAYLOADS: `
     SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
     WHERE deleted_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+  `,
+
+  COUNT_ALL_PAYLOADS_NO_USER: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND user_id IS NULL
+  `,
+
+  COUNT_ALL_PAYLOADS_ALL: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL
   `,
 
   SELECT_RECENT_DEVICES: `
+    SELECT
+      device_id,
+      MAX(device_name) as device_name,
+      MAX(timestamp) as last_seen,
+      COUNT(*) as samples
+    FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL
+      AND (user_id IS NULL OR user_id = ?)
+    GROUP BY device_id
+    ORDER BY last_seen DESC
+    LIMIT ?
+  `,
+
+  SELECT_RECENT_DEVICES_NO_USER: `
+    SELECT
+      device_id,
+      MAX(device_name) as device_name,
+      MAX(timestamp) as last_seen,
+      COUNT(*) as samples
+    FROM ${PAYLOADS_TABLE}
+    WHERE deleted_at IS NULL AND user_id IS NULL
+    GROUP BY device_id
+    ORDER BY last_seen DESC
+    LIMIT ?
+  `,
+
+  SELECT_RECENT_DEVICES_ALL: `
     SELECT
       device_id,
       MAX(device_name) as device_name,
@@ -212,5 +331,37 @@ export const QUERIES = {
   DELETE_SYNC_RUNTIME_STATE: `
     DELETE FROM ${SYNC_RUNTIME_STATE_TABLE}
     WHERE key = ?
+  `,
+
+  // User data isolation queries
+  UPDATE_PAYLOAD_USER_ID: `
+    UPDATE ${PAYLOADS_TABLE}
+    SET user_id = ?
+    WHERE id IN (
+      SELECT id FROM ${PAYLOADS_TABLE}
+      WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+        AND (user_id IS NULL OR user_id = ?)
+      LIMIT ?
+    )
+  `,
+
+  SELECT_UNSYNCED_COUNT_BY_USER: `
+    SELECT user_id, COUNT(*) as cnt
+    FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND user_id IS NOT NULL
+    GROUP BY user_id
+  `,
+
+  SELECT_UNSYNCED_COUNT_NO_USER: `
+    SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}
+    WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
+      AND user_id IS NULL
+  `,
+
+  // Delete all payloads for a specific device
+  DELETE_BY_DEVICE_ID: `
+    DELETE FROM ${PAYLOADS_TABLE}
+    WHERE device_id = ?
   `,
 };

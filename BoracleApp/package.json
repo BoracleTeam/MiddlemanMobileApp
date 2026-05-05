@@ -11,6 +11,7 @@
     "e2e:ingest-v1": "node ./scripts/e2e-ingest-v1-checklist.mjs"
   },
   "dependencies": {
+    "@expo/config-plugins": "^55.0.8",
     "@expo/vector-icons": "^15.1.1",
     "@kingstinct/react-native-healthkit": "^13.3.1",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -42,11 +43,11 @@
     "expo-router": "~6.0.23",
     "expo-secure-store": "~15.0.8",
     "expo-splash-screen": "~31.0.13",
-    "expo-sqlite": "~16.0.10",
     "expo-status-bar": "~3.0.9",
     "expo-symbols": "~1.0.8",
     "expo-system-ui": "~6.0.9",
     "expo-task-manager": "~14.0.9",
+    "expo-web-browser": "^55.0.14",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "react-native-ble-plx": "^3.5.1",

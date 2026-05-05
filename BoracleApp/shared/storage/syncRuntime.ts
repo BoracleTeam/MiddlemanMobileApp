@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 
 import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 import { SyncManager } from '@/shared/storage/SyncManager';
+import { DEV_SYNC_MANAGER_INTERVAL_MS } from '@/shared/config/DevConfig';
 
 const sharedStore = new SqlitePayloadStore();
 let sharedSyncManager: SyncManager | null = null;
@@ -22,10 +23,14 @@ function resolveSyncEndpoint(): string {
 }
 
 function resolveSyncIntervalMs(): number {
+  // In dev mode (EXPO_PUBLIC_IS_DEV=true), use 1 second interval
+  // In production, use the value from env or default to 60 seconds
+  if (process.env.EXPO_PUBLIC_IS_DEV === 'true') {
+    return DEV_SYNC_MANAGER_INTERVAL_MS;
+  }
   const rawValue = process.env.EXPO_PUBLIC_SYNC_INTERVAL_MS;
   const parsed = Number(rawValue);
-  // TEMPORARY: Increased from 60000ms (1 min) to 300000ms (5 min) for testing
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 300000;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
 }
 
 export async function initSyncRuntime(): Promise<void> {

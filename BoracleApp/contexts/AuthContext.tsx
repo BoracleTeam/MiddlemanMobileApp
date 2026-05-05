@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import Constants from 'expo-constants';
 import { getAuthCredentials, isUserLoggedIn, clearAuthCredentials, StoredAuthCredentials } from '../services/tokenManager';
 import { clearCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { logoutCurrentSession } from '@/services/userService';
 import { registerCachedTokenWithBackend, deregisterTokenFromBackend } from '@/services/pushNotificationService';
+import { DevicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
+import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
+import { BackgroundTaskManager } from '@/shared/background/BackgroundTaskManager';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -40,6 +44,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const credentials = await getAuthCredentials();
           if (credentials) {
             setUser(credentials);
+            // Set user context for data isolation
+            const store = getSharedPayloadStore();
+            store.setCurrentUserId(credentials.userId);
+            const syncManager = await getSharedSyncManagerAsync();
+            syncManager.setCurrentUserId(credentials.userId);
+
+            // Start background sync (for when app is killed)
+            const apiBaseUrl = Constants.expoConfig?.extra?.EXPO_PUBLIC_API_BASE_URL || 'https://api.boracle.vn';
+            await BackgroundTaskManager.startPeriodicSync({
+              apiBaseUrl,
+              authToken: credentials.token,
+              userId: credentials.userId,
+            });
           }
         }
       } catch (error) {
@@ -70,6 +87,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.warn('Failed to deregister FCM token during logout', err);
       }
 
+      // Stop background sync when logging out
+      try {
+        await BackgroundTaskManager.stopPeriodicSync();
+      } catch (err) {
+        console.warn('Failed to stop background sync during logout', err);
+      }
+
+      // NOTE: We intentionally do NOT clear health platforms here.
+      // Health platforms persist across logout/login cycles.
+      // The user should be able to see their Health Connect/Kit setup
+      // when they log back in.
+      //
+      // If you need to truly clear on logout (e.g., shared device scenario),
+      // uncomment the following:
+      // try {
+      //   await DevicePersistenceService.getInstance().clearAllHealthPlatforms();
+      // } catch (err) {
+      //   console.warn('Failed to clear health platforms during logout', err);
+      // }
+
+      // NOTE: We intentionally do NOT clear payload data here.
+      // Data persists in SQLite with user_id tags.
+      // When the same user logs back in, sync will resume automatically.
+
+      // Clear user context (but NOT the data)
+      const store = getSharedPayloadStore();
+      store.setCurrentUserId(null);
+      const syncManager = await getSharedSyncManagerAsync();
+      syncManager.setCurrentUserId(null);
+
       await clearCurrentUserProfile();
       await clearAuthCredentials();
       setIsLoggedIn(false);
@@ -84,11 +131,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(newUser);
     setIsLoggedIn(newUser !== null);
 
-    // If user just logged in, attempt to register any cached FCM token.
+    // If user just logged in, set user context and trigger sync
     if (newUser) {
-      void registerCachedTokenWithBackend();
+      const store = getSharedPayloadStore();
+      store.setCurrentUserId(newUser.userId);
+
+      // Trigger sync for this user (will pick up any unsynced data)
+      void handleUserLoginSync(newUser.userId);
     }
   };
+
+  /**
+   * Handle post-login sync for the user.
+   * This runs asynchronously after login to sync any pending data.
+   */
+  async function handleUserLoginSync(userId: string): Promise<void> {
+    try {
+      // Register FCM token
+      void registerCachedTokenWithBackend();
+
+      const store = getSharedPayloadStore();
+      const syncManager = await getSharedSyncManagerAsync();
+
+      // Set user context on sync manager
+      syncManager.setCurrentUserId(userId);
+
+      // Start background sync (for when app is killed)
+      const apiBaseUrl = Constants.expoConfig?.extra?.EXPO_PUBLIC_API_BASE_URL || 'https://api.boracle.vn';
+      await BackgroundTaskManager.startPeriodicSync({
+        apiBaseUrl,
+        authToken: (await getAuthCredentials())?.token || '',
+        userId,
+      });
+
+      // Check if there's unsynced data for this user
+      const hasUnsynced = await store.hasUnsyncedDataForUser(userId);
+      if (hasUnsynced) {
+        console.info(`[AuthContext] User ${userId} has unsynced data, triggering sync...`);
+        // Trigger immediate sync for this user
+        await syncManager.syncForUser(userId);
+      } else {
+        console.info(`[AuthContext] User ${userId} has no pending data to sync`);
+      }
+    } catch (error) {
+      console.warn('[AuthContext] Post-login sync failed:', error);
+      // Non-fatal - sync will continue in background
+    }
+  }
 
   return (
     <AuthContext.Provider
@@ -118,7 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {
-    throw new Error('useAuth must be used within AuthProvider');
+    throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
 }

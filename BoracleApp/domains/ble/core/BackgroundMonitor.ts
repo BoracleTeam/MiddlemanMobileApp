@@ -8,8 +8,9 @@
  * - Subscribes to state changes via deviceEventEmitter
  * - Watch scanList from useBleEdgeStream
  * - When a known device appears in scan results but is NOT yet connected → auto-connect
- * - Exponential backoff: 5s → 10s → 20s → 40s → 60s max between retries
+ * - Exponential backoff: 1.5s → 5s → 10s → 20s → 40s → 60s max between retries
  * - Stops retrying after MAX_ATTEMPTS or until device is discovered
+ * - Resets attempt counter when device connects or App returns to foreground
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -18,9 +19,21 @@ import { AppState, type AppStateStatus } from "react-native";
 import { deviceEventEmitter } from "@/shared/events/DeviceEventEmitter";
 import { deviceStateService } from "@/domains/device-dashboard/services/DeviceStateService";
 
-const BASE_RETRY_MS = 5_000;
-const MAX_RETRY_MS = 60_000;
-const MAX_ATTEMPTS = 8;
+// ─────────────────────────────────────────────────────────────────────────────
+// Exponential Backoff Configuration
+// Attempt 1: 1.5s, Attempt 2: 5s, Attempt 3: 10s, Attempt 4: 20s,
+// Attempt 5: 40s, Attempt 6+: 60s (max)
+// ─────────────────────────────────────────────────────────────────────────────
+const INITIAL_RETRY_DELAY_MS = 1_500;  // First attempt delay
+const BASE_RETRY_MS = 5_000;            // Base multiplier for exponential growth
+const MAX_RETRY_MS = 60_000;            // Maximum delay cap
+const MAX_ATTEMPTS = 8;                  // Stop retrying after 8 attempts
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fast-path delays for foreground return
+// ─────────────────────────────────────────────────────────────────────────────
+const FAST_PATH_DELAY_MS = 500;         // Quick rescan when returning from background
+const STEADY_STATE_DEBOUNCE_MS = 3_000; // Debounce to avoid scan storms in foreground
 
 export type BackgroundMonitorStatus =
   | "idle"
@@ -136,8 +149,12 @@ export function useBackgroundMonitor({
   }, [enabled]);
 
   // Calculate next retry delay (exponential backoff)
+  // Attempt 1: 1.5s, Attempt 2: 5s, Attempt 3: 10s, Attempt 4: 20s, Attempt 5: 40s, Attempt 6+: 60s (max)
   const nextRetryDelayMs = useCallback((attempt: number): number => {
-    const delay = BASE_RETRY_MS * Math.pow(2, attempt);
+    if (attempt === 0) {
+      return INITIAL_RETRY_DELAY_MS; // First attempt: 1.5s
+    }
+    const delay = BASE_RETRY_MS * Math.pow(2, attempt - 1);
     return Math.min(delay, MAX_RETRY_MS);
   }, []);
 
@@ -166,9 +183,10 @@ export function useBackgroundMonitor({
     if (attemptsRef.current >= MAX_ATTEMPTS) return;
 
     // Attempt reconnect with first candidate
+    // Exponential backoff: 1.5s, 5s, 10s, 20s, 40s, 60s(max)
     const target = reconnectCandidates[0];
     const attempt = attemptsRef.current;
-    const delay = attempt === 0 ? 1_500 : nextRetryDelayMs(attempt - 1);
+    const delay = nextRetryDelayMs(attempt);
 
     clearRetryTimer();
     retryTimerRef.current = setTimeout(() => {
@@ -176,6 +194,10 @@ export function useBackgroundMonitor({
       setReconnectAttempts(attemptsRef.current);
       setLastReconnectAttemptAt(Date.now());
       setStatus("reconnecting");
+      console.log(
+        `[BackgroundMonitor] Reconnect attempt ${attemptsRef.current}/${MAX_ATTEMPTS} ` +
+        `for device ${target.id} (delay: ${delay}ms)`,
+      );
       // connectById is async; swallow BLE errors here — BackgroundMonitor will
       // retry on the next scan cycle via the exponential-backoff timer.
       void (connectById(target.id) as unknown as Promise<unknown>).catch(() => {
@@ -222,7 +244,7 @@ export function useBackgroundMonitor({
 
     // When returning from background, fast-path the scan start (500ms).
     // In steady-state foreground, use a 3s debounce to avoid scan storms.
-    const delay = returningFromBackgroundRef.current ? 500 : 3_000;
+    const delay = returningFromBackgroundRef.current ? FAST_PATH_DELAY_MS : STEADY_STATE_DEBOUNCE_MS;
     returningFromBackgroundRef.current = false;
 
     const timer = setTimeout(() => {

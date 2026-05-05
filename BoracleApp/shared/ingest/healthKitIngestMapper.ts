@@ -81,7 +81,7 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
     schemaVersion: 1,
     envelopeId,
     idempotencyKey,
-    source: 'BLE' as const,
+    source: 'HEALTH_KIT' as const,
     sourceVersion: `healthkit-adapter-${appVersion}`,
     userId,
     device: {
@@ -163,7 +163,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       value: value as JsonValue,
       unit: mapUnit(item.unit),
       capturedAt,
-      source: 'BLE' as const,
+      source: 'HEALTH_KIT' as const,
       valueSource: 'system_api',
       measurementMethod: 'SYSTEM_API',
       dataQuality: 'HIGH',

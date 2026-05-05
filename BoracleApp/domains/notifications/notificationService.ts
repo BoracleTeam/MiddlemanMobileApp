@@ -4,7 +4,7 @@ import {
   APP_TYPE_TO_API,
   NotificationsResponse,
   NotificationType,
-  UnreadCountResponse
+  UnreadCountResponse,
 } from './models';
 import { registerCachedTokenWithBackend, deregisterTokenFromBackend } from '@/services/pushNotificationService';
 
@@ -35,11 +35,10 @@ export async function fetchNotifications(
 }
 
 /**
- * Get unread notification count
+ * Get unread notification counts (total and by type)
  */
-export async function fetchUnreadCount(): Promise<number> {
-  const response = await apiCall<UnreadCountResponse>(`${BASE_PATH}/unread-count`);
-  return response.unreadCount;
+export async function fetchUnreadCount(): Promise<UnreadCountResponse> {
+  return apiCall<UnreadCountResponse>(`${BASE_PATH}/unread-count`);
 }
 
 /**
@@ -68,6 +67,8 @@ export async function deleteNotification(id: number): Promise<ApiSuccessResponse
     method: 'DELETE',
   });
 }
+
+// Hàm fetchNotificationCounts không còn cần thiết - đã gộp vào fetchUnreadCount
 
 /**
  * Register FCM token with backend - call after user login

@@ -1,14 +1,17 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
-  Pressable,
 } from "react-native";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
@@ -42,6 +45,8 @@ import {
   setRegisteredUserProfile,
 } from "../shared/storage/UserProfileStore";
 import { setIntroOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
+import { BackgroundTaskManager } from "../shared/background/BackgroundTaskManager";
+import { getApiBaseUrl } from "../config/api";
 
 export default function SignInScreen() {
   const { setUser } = useAuth();
@@ -89,6 +94,8 @@ export default function SignInScreen() {
     email?: string;
     password?: string;
   }>({});
+
+  const passwordInputRef = useRef<TextInput>(null);
 
   // Initialize Google Sign-In — reads androidClientId from google-services.json automatically
   GoogleSignin.configure({
@@ -253,6 +260,20 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
+      // Start background sync after successful login
+      try {
+        const apiBaseUrl = getApiBaseUrl();
+        console.log('[SignIn] Starting background sync after login...');
+        await BackgroundTaskManager.startPeriodicSync({
+          apiBaseUrl,
+          authToken: response.token,
+          userId: String(response.user.id),
+        });
+        console.log('[SignIn] Background sync started successfully');
+      } catch (syncError) {
+        console.warn('[SignIn] Failed to start background sync:', syncError);
+      }
+
       Alert.alert("Success", "Logged in successfully!", [
         {
           text: "OK",
@@ -341,6 +362,20 @@ export default function SignInScreen() {
         userId: String(response.user.id),
         email: response.user.email,
       });
+
+      // Start background sync after successful login
+      try {
+        const apiBaseUrl = getApiBaseUrl();
+        console.log('[SignIn] Starting background sync after biometric login...');
+        await BackgroundTaskManager.startPeriodicSync({
+          apiBaseUrl,
+          authToken: response.token,
+          userId: String(response.user.id),
+        });
+        console.log('[SignIn] Background sync started successfully');
+      } catch (syncError) {
+        console.warn('[SignIn] Failed to start background sync:', syncError);
+      }
 
       Alert.alert("Success", "Signed in with biometrics!", [
         {
@@ -446,6 +481,20 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
+      // Start background sync after successful login
+      try {
+        const apiBaseUrl = getApiBaseUrl();
+        console.log('[SignIn] Starting background sync after login...');
+        await BackgroundTaskManager.startPeriodicSync({
+          apiBaseUrl,
+          authToken: response.token,
+          userId: String(response.user.id),
+        });
+        console.log('[SignIn] Background sync started successfully');
+      } catch (syncError) {
+        console.warn('[SignIn] Failed to start background sync:', syncError);
+      }
+
       Alert.alert('Success', 'Logged in with Google successfully!', [
         {
           text: 'OK',
@@ -478,212 +527,237 @@ export default function SignInScreen() {
   };
 
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
-        <View style={styles.backButton} />
-        <Text style={styles.headerTitle}>SIGN IN</Text>
-        <Pressable
-          onPress={handleResetOnboarding}
-          style={({ pressed }) => [
-            styles.headerButton,
-            pressed && { opacity: 0.6 },
-          ]}
-          hitSlop={8}
-        >
-          <Text style={styles.headerButtonText}>Test Demo</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.logoContainer}>
-        <View style={styles.logoBox}>
-          <Image
-            source={require("@/assets/images/logo.png")}
-            style={styles.logo}
-            contentFit="contain"
-          />
-        </View>
-        <Text style={styles.welcomeText}>WELCOME</Text>
-      </View>
-
-      <Text style={styles.subtitle}>
-        Nice to see you again. Sign in to start exploring.
-      </Text>
-
-      <View style={styles.form}>
-        <Text style={styles.label}>Username or email</Text>
-        <View
-          style={[styles.inputContainer, errors.email && styles.inputError]}
-        >
-          <Ionicons
-            name="mail-outline"
-            size={20}
-            color="#999"
-            style={styles.inputIcon}
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="Enter your email"
-            placeholderTextColor="#999"
-            value={email}
-            onChangeText={(text) => {
-              setEmail(text);
-              if (errors.email) setErrors({ ...errors, email: undefined });
-            }}
-            keyboardType="email-address"
-            autoCapitalize="none"
-          />
-        </View>
-        {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
-
-        <Text style={styles.label}>Password</Text>
-        <View
-          style={[styles.inputContainer, errors.password && styles.inputError]}
-        >
-          <Ionicons
-            name="lock-closed-outline"
-            size={20}
-            color="#999"
-            style={styles.inputIcon}
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="Enter your password"
-            placeholderTextColor="#999"
-            value={password}
-            onChangeText={(text) => {
-              setPassword(text);
-              if (errors.password)
-                setErrors({ ...errors, password: undefined });
-            }}
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-          />
-          <TouchableOpacity
-            onPress={() => setShowPassword(!showPassword)}
-            style={styles.eyeIcon}
-          >
-            <Ionicons
-              name={showPassword ? "eye-outline" : "eye-off-outline"}
-              size={20}
-              color="#999"
-            />
-          </TouchableOpacity>
-        </View>
-        {errors.password && (
-          <Text style={styles.errorText}>{errors.password}</Text>
-        )}
-
-        <TouchableOpacity
-          style={styles.forgotPassword}
-          onPress={() =>
-            Alert.alert(
-              "Coming Soon",
-              "Forgot password screen will be added next.",
-            )
-          }
-        >
-          <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.rememberMeRow}
-          onPress={() => setRememberMe((prev) => !prev)}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name={rememberMe ? "checkbox" : "square-outline"}
-            size={20}
-            color={rememberMe ? "#00008B" : "#999"}
-          />
-          <Text style={styles.rememberMeText}>Remember me</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[
-            styles.signInButton,
-            isSubmitting && styles.signInButtonDisabled,
-          ]}
-          onPress={handleSignIn}
-          activeOpacity={0.8}
-          disabled={isSubmitting}
-        >
-          {isSubmitting ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <Text style={styles.signInButtonText}>SIGN IN</Text>
-          )}
-        </TouchableOpacity>
-
-        <View style={styles.dividerContainer}>
-          <View style={styles.dividerLine} />
-          <Text style={styles.dividerText}>OR</Text>
-          <View style={styles.dividerLine} />
-        </View>
-
-        <View style={styles.socialContainer}>
-          <TouchableOpacity
-            style={[
-              styles.socialButton,
-              isGoogleSubmitting && styles.socialButtonDisabled,
-            ]}
-            onPress={() => handleSocialSignIn("Google")}
-            disabled={
-              isGoogleSubmitting ||
-              isSubmitting ||
-              !isGoogleConfiguredForPlatform
-            }
-          >
-            <Ionicons name="logo-google" size={28} color="#DB4437" />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => handleSocialSignIn("Facebook")}
-          >
-            <Ionicons name="logo-facebook" size={28} color="#4267B2" />
-          </TouchableOpacity>
-          {biometricEnabledForLogin && (
-            <TouchableOpacity
-              style={[
-                styles.socialButton,
-                isBiometricSubmitting && styles.socialButtonDisabled,
+    <KeyboardAvoidingView
+      style={styles.keyboardAvoid}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={0}
+    >
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.container}>
+          <View style={styles.header}>
+            <View style={styles.backButton} />
+            <Text style={styles.headerTitle}>SIGN IN</Text>
+            <Pressable
+              onPress={handleResetOnboarding}
+              style={({ pressed }) => [
+                styles.headerButton,
+                pressed && { opacity: 0.6 },
               ]}
-              onPress={() => handleSocialSignIn("Biometric")}
-              disabled={
-                isBiometricSubmitting || isSubmitting || isGoogleSubmitting
+              hitSlop={8}
+            >
+              <Text style={styles.headerButtonText}>Test Demo</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.logoContainer}>
+            <View style={styles.logoBox}>
+              <Image
+                source={require("@/assets/images/logo.png")}
+                style={styles.logo}
+                contentFit="contain"
+              />
+            </View>
+            <Text style={styles.welcomeText}>WELCOME</Text>
+          </View>
+
+          <Text style={styles.subtitle}>
+            Nice to see you again. Sign in to start exploring.
+          </Text>
+
+          <View style={styles.form}>
+            <Text style={styles.label}>Username or email</Text>
+            <View
+              style={[styles.inputContainer, errors.email && styles.inputError]}
+            >
+              <Ionicons
+                name="mail-outline"
+                size={20}
+                color="#999"
+                style={styles.inputIcon}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Enter your email"
+                placeholderTextColor="#999"
+                value={email}
+                onChangeText={(text) => {
+                  setEmail(text);
+                  if (errors.email) setErrors({ ...errors, email: undefined });
+                }}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                returnKeyType="next"
+                onSubmitEditing={() => passwordInputRef.current?.focus()}
+                blurOnSubmit={false}
+              />
+            </View>
+            {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
+
+            <Text style={styles.label}>Password</Text>
+            <View
+              style={[styles.inputContainer, errors.password && styles.inputError]}
+            >
+              <Ionicons
+                name="lock-closed-outline"
+                size={20}
+                color="#999"
+                style={styles.inputIcon}
+              />
+              <TextInput
+                ref={passwordInputRef}
+                style={styles.input}
+                placeholder="Enter your password"
+                placeholderTextColor="#999"
+                value={password}
+                onChangeText={(text) => {
+                  setPassword(text);
+                  if (errors.password)
+                    setErrors({ ...errors, password: undefined });
+                }}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                returnKeyType="done"
+                onSubmitEditing={handleSignIn}
+                blurOnSubmit={false}
+              />
+              <TouchableOpacity
+                onPress={() => setShowPassword(!showPassword)}
+                style={styles.eyeIcon}
+              >
+                <Ionicons
+                  name={showPassword ? "eye-outline" : "eye-off-outline"}
+                  size={20}
+                  color="#999"
+                />
+              </TouchableOpacity>
+            </View>
+            {errors.password && (
+              <Text style={styles.errorText}>{errors.password}</Text>
+            )}
+
+            <TouchableOpacity
+              style={styles.forgotPassword}
+              onPress={() =>
+                Alert.alert(
+                  "Coming Soon",
+                  "Forgot password screen will be added next.",
+                )
               }
             >
-              {isBiometricSubmitting ? (
-                <ActivityIndicator size="small" color="#00008B" />
+              <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.rememberMeRow}
+              onPress={() => setRememberMe((prev) => !prev)}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name={rememberMe ? "checkbox" : "square-outline"}
+                size={20}
+                color={rememberMe ? "#00008B" : "#999"}
+              />
+              <Text style={styles.rememberMeText}>Remember me</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.signInButton,
+                isSubmitting && styles.signInButtonDisabled,
+              ]}
+              onPress={handleSignIn}
+              activeOpacity={0.8}
+              disabled={isSubmitting}
+            >
+              {isSubmitting ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <Ionicons
-                  name={
-                    biometricLabel.includes("Face")
-                      ? "scan-outline"
-                      : "finger-print-outline"
-                  }
-                  size={28}
-                  color="#00008B"
-                />
+                <Text style={styles.signInButtonText}>SIGN IN</Text>
               )}
             </TouchableOpacity>
-          )}
-        </View>
 
-        <View style={styles.signUpContainer}>
-          <Text style={styles.signUpText}>Don{"'"}t have an account? </Text>
-          <TouchableOpacity onPress={() => router.push("/signup")}>
-            <Text style={styles.signUpLink}>Sign Up</Text>
-          </TouchableOpacity>
+            <View style={styles.dividerContainer}>
+              <View style={styles.dividerLine} />
+              <Text style={styles.dividerText}>OR</Text>
+              <View style={styles.dividerLine} />
+            </View>
+
+            <View style={styles.socialContainer}>
+              <TouchableOpacity
+                style={[
+                  styles.socialButton,
+                  isGoogleSubmitting && styles.socialButtonDisabled,
+                ]}
+                onPress={() => handleSocialSignIn("Google")}
+                disabled={
+                  isGoogleSubmitting ||
+                  isSubmitting ||
+                  !isGoogleConfiguredForPlatform
+                }
+              >
+                <Ionicons name="logo-google" size={28} color="#DB4437" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.socialButton}
+                onPress={() => handleSocialSignIn("Facebook")}
+              >
+                <Ionicons name="logo-facebook" size={28} color="#4267B2" />
+              </TouchableOpacity>
+              {biometricEnabledForLogin && (
+                <TouchableOpacity
+                  style={[
+                    styles.socialButton,
+                    isBiometricSubmitting && styles.socialButtonDisabled,
+                  ]}
+                  onPress={() => handleSocialSignIn("Biometric")}
+                  disabled={
+                    isBiometricSubmitting || isSubmitting || isGoogleSubmitting
+                  }
+                >
+                  {isBiometricSubmitting ? (
+                    <ActivityIndicator size="small" color="#00008B" />
+                  ) : (
+                    <Ionicons
+                      name={
+                        biometricLabel.includes("Face")
+                          ? "scan-outline"
+                          : "finger-print-outline"
+                      }
+                      size={28}
+                      color="#00008B"
+                    />
+                  )}
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.signUpContainer}>
+              <Text style={styles.signUpText}>Don{"'"}t have an account? </Text>
+              <TouchableOpacity onPress={() => router.push("/signup")}>
+                <Text style={styles.signUpLink}>Sign Up</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
-      </View>
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  keyboardAvoid: {
     flex: 1,
     backgroundColor: "#FFFFFF",
+  },
+  scrollContent: {
+    flexGrow: 1,
+  },
+  container: {
+    flex: 1,
     paddingHorizontal: 24,
   },
   header: {

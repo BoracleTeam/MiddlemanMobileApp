@@ -147,15 +147,43 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     []
   );
 
-  // Fetch unread count from API
-  const fetchUnreadFromApi = useCallback(async () => {
+  // Fetch notification counts by type from API
+  const fetchCountsFromApi = useCallback(async () => {
     try {
-      const count = await fetchUnreadCount();
+      const response = await fetchUnreadCount();
       if (!isMountedRef.current) return;
-      setUnreadCount(count);
+
+      // Map API uppercase keys to app capitalized keys
+      const apiToAppType: Record<string, NotificationType> = {
+        HEALTH: 'Health',
+        DEVICE: 'Device',
+        REMINDER: 'Reminder',
+        SYSTEM: 'System',
+      };
+
+      const unreadByTypes: Record<NotificationType, number> = {
+        Health: 0,
+        Device: 0,
+        Reminder: 0,
+        System: 0,
+      };
+
+      for (const [key, value] of Object.entries(response.unreadByTypes)) {
+        const appType = apiToAppType[key];
+        if (appType) {
+          unreadByTypes[appType] = value;
+        }
+      }
+
+      // Convert to app format
+      const newCounts: Record<NotificationType | 'All', number> = {
+        All: response.unreadAll,
+        ...unreadByTypes,
+      };
+      setCounts(newCounts);
+      setUnreadCount(response.unreadAll);
     } catch (err) {
-      console.error('[useNotifications] unread count error:', err);
-      // Don't set error for unread count failure, just log it
+      console.error('[useNotifications] counts error:', err);
     }
   }, []);
 
@@ -167,7 +195,7 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
       setIsLoading(true);
       currentTypeRef.current = selectedType;
       await fetchFromApi(0, selectedType);
-      await fetchUnreadFromApi();
+      await fetchCountsFromApi();
       if (isMountedRef.current) {
         setIsLoading(false);
         setPage(0);
@@ -175,20 +203,16 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     };
 
     loadInitial();
-  }, [selectedType, autoFetch, fetchFromApi, fetchUnreadFromApi]);
+  }, [selectedType, autoFetch, fetchFromApi, fetchCountsFromApi]);
 
-  // Compute counts from all loaded notifications (for current type filter)
-  // Note: counts shown in tabs should reflect total from API, not just loaded items
-  const counts = notifications.reduce(
-    (acc, n) => {
-      acc['All'] = (acc['All'] || 0) + 1;
-      // Normalize type to valid NotificationType before using as key
-      const normalizedType = normalizeNotificationType(n.type as unknown as string);
-      acc[normalizedType] = (acc[normalizedType] || 0) + 1;
-      return acc;
-    },
-    {} as Record<NotificationType | 'All', number>
-  );
+  // Counts state (fetched from API)
+  const [counts, setCounts] = useState<Record<NotificationType | 'All', number>>({
+    All: 0,
+    Health: 0,
+    Device: 0,
+    Reminder: 0,
+    System: 0,
+  });
 
   const hasMore = page < totalPages - 1;
 
@@ -211,12 +235,10 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
         await markNotificationAsRead(id);
       } catch (err) {
         console.error('[useNotifications] mark as read error:', err);
-        // Revert optimistic update would require knowing previous state
-        // For now, just refetch unread count
-        fetchUnreadFromApi();
+        fetchCountsFromApi();
       }
     },
-    [fetchUnreadFromApi]
+    [fetchCountsFromApi]
   );
 
   const markAllAsRead = useCallback(async () => {
@@ -228,9 +250,9 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
       await markAllNotificationsAsRead();
     } catch (err) {
       console.error('[useNotifications] mark all as read error:', err);
-      fetchUnreadFromApi();
+      fetchCountsFromApi();
     }
-  }, [fetchUnreadFromApi]);
+  }, [fetchCountsFromApi]);
 
   const deleteNotificationFn = useCallback(
     async (id: number) => {
@@ -259,12 +281,12 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     setIsRefreshing(true);
     currentTypeRef.current = selectedType;
     await fetchFromApi(0, selectedType, true);
-    await fetchUnreadFromApi();
+    await fetchCountsFromApi();
     if (isMountedRef.current) {
       setIsRefreshing(false);
       setPage(0);
     }
-  }, [isRefreshing, selectedType, fetchFromApi, fetchUnreadFromApi]);
+  }, [isRefreshing, selectedType, fetchFromApi, fetchCountsFromApi]);
 
   const loadMore = useCallback(async () => {
     if (isLoadingMore || !hasMore) return;

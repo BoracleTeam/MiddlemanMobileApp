@@ -1,7 +1,3 @@
-import {
-  getWorkManagerStatus,
-  type WorkManagerStatus,
-} from "@/domains/ble/core/BleServiceBridge";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import React, { useCallback, useEffect, useState } from "react";
 import {
@@ -12,7 +8,16 @@ import {
   Text,
   View,
 } from "react-native";
+import { router } from "expo-router";
+import {
+  getWorkManagerStatus,
+  type WorkManagerStatus,
+  triggerImmediateSyncNative,
+  scheduleSyncWork,
+  cancelSyncWork,
+} from "@/domains/ble/core/BleServiceBridge";
 import { useProfileTheme } from "./useProfileTheme";
+import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
 
 type DeveloperModeSectionProps = {
   language: "vi" | "en";
@@ -23,10 +28,12 @@ export function DeveloperModeSection({
   language,
   version,
 }: DeveloperModeSectionProps) {
+  const { language: lang } = useAppPreferences();
   const ui = useProfileTheme();
   const [clickCount, setClickCount] = useState(0);
   const [bgStatus, setBgStatus] = useState<WorkManagerStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const uiString = (vi: string, en: string) => (language === "vi" ? vi : en);
   const isUnlocked = clickCount >= 5;
@@ -66,13 +73,66 @@ export function DeveloperModeSection({
     );
   };
 
+  const handleTriggerDataSync = async () => {
+    setSyncing(true);
+    try {
+      await triggerImmediateSyncNative();
+      Alert.alert(uiString("Thanh cong", "Success"), uiString("Data sync duoc kich hoat", "Data sync triggered"));
+      setTimeout(() => void refreshStatus(), 2000);
+    } catch (e) {
+      Alert.alert(uiString("Loi", "Error"), uiString("Khong the kich hoat sync", "Cannot trigger sync"));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleScheduleDataSync = async () => {
+    setSyncing(true);
+    try {
+      // Use default config - actual config is saved when user logs in
+      await scheduleSyncWork("https://api.example.com", "", "dev");
+      Alert.alert(uiString("Thanh cong", "Success"), uiString("Data sync duoc lich hoa", "Data sync scheduled"));
+      setTimeout(() => void refreshStatus(), 1000);
+    } catch (e) {
+      Alert.alert(uiString("Loi", "Error"), uiString("Khong the lich hoa sync", "Cannot schedule sync"));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleCancelDataSync = () => {
+    Alert.alert(
+      uiString("Huy Data Sync?", "Cancel Data Sync?"),
+      uiString("Ban co chan muon huy WorkManager sync?", "Are you sure?"),
+      [
+        { text: uiString("Khong", "No"), style: "cancel" },
+        {
+          text: uiString("Co, huy", "Yes"),
+          style: "destructive",
+          onPress: async () => {
+            setSyncing(true);
+            try {
+              await cancelSyncWork();
+              Alert.alert(uiString("Thanh cong", "Success"), uiString("Da huy sync", "Sync cancelled"));
+              setTimeout(() => void refreshStatus(), 1000);
+            } catch (e) {
+              Alert.alert(uiString("Loi", "Error"), uiString("Khong the huy sync", "Cannot cancel sync"));
+            } finally {
+              setSyncing(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   return (
     <View style={styles.wrapper}>
       {/* Footer text acts as trigger */}
       <Pressable onPress={handleTap} style={styles.footerNote}>
         <MaterialIcons name="code" size={14} color={ui.textMuted} />
         <Text style={[styles.footerText, { color: ui.textMuted }]}>
-          {uiString("Phiên bản", "Version")}: {version}
+          {uiString("Phien ban", "Version")}: {version}
         </Text>
       </Pressable>
 
@@ -92,11 +152,29 @@ export function DeveloperModeSection({
           {Platform.OS === "android" && (
             <View style={styles.statusPanel}>
               <View style={styles.statusRow}>
-                <Text style={styles.statusLabel}>WorkManager</Text>
+                <Text style={styles.statusLabel}>BLE Foreground Svc</Text>
+                <StatusChip
+                  value={bgStatus?.bleServiceRunning ?? false}
+                  trueLabel="RUNNING"
+                  falseLabel="STOPPED"
+                  loading={loadingStatus}
+                />
+              </View>
+              <View style={styles.statusRow}>
+                <Text style={styles.statusLabel}>BLE WorkManager</Text>
                 <StatusChip
                   value={bgStatus?.scheduled ?? false}
-                  trueLabel={bgStatus?.state ?? "…"}
-                  falseLabel="NOT SCHEDULED"
+                  trueLabel={bgStatus?.state ?? "ENQUEUED"}
+                  falseLabel="NOT SCHED"
+                  loading={loadingStatus}
+                />
+              </View>
+              <View style={styles.statusRow}>
+                <Text style={styles.statusLabel}>Data Sync WM</Text>
+                <StatusChip
+                  value={bgStatus?.scheduled ?? false}
+                  trueLabel={bgStatus?.state ?? "ENQUEUED"}
+                  falseLabel="NOT SCHED"
                   loading={loadingStatus}
                 />
               </View>
@@ -109,21 +187,47 @@ export function DeveloperModeSection({
                   loading={loadingStatus}
                 />
               </View>
-              <View style={styles.statusRow}>
-                <Text style={styles.statusLabel}>BLE Foreground Svc</Text>
-                <StatusChip
-                  value={bgStatus?.bleServiceRunning ?? false}
-                  trueLabel="RUNNING"
-                  falseLabel="STOPPED"
-                  loading={loadingStatus}
-                />
-              </View>
               {bgStatus?.nextRunMs != null && bgStatus.nextRunMs > 0 && (
                 <Text style={styles.statusNote}>
                   {"Next run: "}
                   {new Date(bgStatus.nextRunMs).toLocaleTimeString()}
                 </Text>
               )}
+              <View style={styles.syncActions}>
+                <Pressable
+                  style={[styles.actionBtn, { backgroundColor: "#f59e0b" }]}
+                  onPress={handleTriggerDataSync}
+                  disabled={syncing}
+                >
+                  <MaterialIcons name="bolt" size={12} color="#fff" />
+                  <Text style={styles.actionBtnText}>
+                    {uiString("Sync ngay", "Sync Now")}
+                  </Text>
+                </Pressable>
+                {!bgStatus?.scheduled ? (
+                  <Pressable
+                    style={[styles.actionBtn, { backgroundColor: "#22c55e" }]}
+                    onPress={handleScheduleDataSync}
+                    disabled={syncing}
+                  >
+                    <MaterialIcons name="schedule" size={12} color="#fff" />
+                    <Text style={styles.actionBtnText}>
+                      {uiString("Lich hoa", "Schedule")}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    style={[styles.actionBtn, { backgroundColor: "#ef4444" }]}
+                    onPress={handleCancelDataSync}
+                    disabled={syncing}
+                  >
+                    <MaterialIcons name="cancel" size={12} color="#fff" />
+                    <Text style={styles.actionBtnText}>
+                      {uiString("Huy", "Cancel")}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
               <Pressable
                 onPress={() => void refreshStatus()}
                 style={styles.refreshBtn}
@@ -156,10 +260,13 @@ export function DeveloperModeSection({
               </Text>
             </Pressable>
 
-            <Pressable style={styles.devBtn}>
-              <MaterialIcons name="wifi-off" size={16} color="#fbbf24" />
-              <Text style={[styles.devBtnText, { color: "#fbbf24" }]}>
-                Force Error API
+            <Pressable
+              style={styles.devBtn}
+              onPress={() => router.push("/profile-actions/health-connect-debug")}
+            >
+              <MaterialIcons name="favorite" size={16} color="#ec4899" />
+              <Text style={[styles.devBtnText, { color: "#ec4899" }]}>
+                HC Debug
               </Text>
             </Pressable>
           </View>
@@ -286,6 +393,24 @@ const styles = StyleSheet.create({
   chipNeutral: {
     backgroundColor: "rgba(148,163,184,0.15)",
     color: "#94a3b8",
+  },
+  syncActions: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 4,
+  },
+  actionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  actionBtnText: {
+    color: "#fff",
+    fontSize: 10,
+    fontWeight: "700",
   },
   refreshBtn: {
     flexDirection: "row",

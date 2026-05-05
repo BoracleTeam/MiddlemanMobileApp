@@ -6,6 +6,7 @@ import { mapHCBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/hcIngestMapp
 import { getAuthCredentials } from '@/services/tokenManager';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
+import { updateNativeSyncCache } from '@/domains/ble/core/BleServiceBridge';
 
 type SyncManagerOptions = {
   endpoint: string;
@@ -40,6 +41,7 @@ export class SyncManager {
   private backoffStateHydrated = false;
   private consecutiveFailures = 0;
   private nextAllowedSyncAt = 0;
+  private currentUserId: string | null = null;
   private readonly endpoint: string;
   private readonly store: SqlitePayloadStore;
   private readonly batchSize: number;
@@ -56,6 +58,19 @@ export class SyncManager {
     this.initialBackoffMs = options.initialBackoffMs ?? 5000;
     this.maxBackoffMs = options.maxBackoffMs ?? 5 * 60 * 1000;
     this.maxRejectRetryCount = options.maxRejectRetryCount ?? 5;
+  }
+
+  /**
+   * Set the current user ID for sync operations.
+   * When set, only data belonging to this user (or anonymous data) will be synced.
+   */
+  setCurrentUserId(userId: string | null): void {
+    this.currentUserId = userId;
+    console.info('[SyncManager] Current userId set to:', userId ?? 'anonymous');
+  }
+
+  getCurrentUserId(): string | null {
+    return this.currentUserId;
   }
 
   start() {
@@ -79,7 +94,7 @@ export class SyncManager {
     this.lastKnownOnline = null;
   }
 
-  async flushOnce(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
+  async flushOnce(options?: { ignoreBackoff?: boolean; userId?: string | null }): Promise<boolean> {
     if (this.inFlightFlush) return this.inFlightFlush;
     if (SyncManager.globalInFlightFlush) return SyncManager.globalInFlightFlush;
 
@@ -94,7 +109,40 @@ export class SyncManager {
     }
   }
 
-  private async flushInternal(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
+  /**
+   * Trigger sync for a specific user, including their existing unsynced data.
+   * Called after login to sync any pending data that belonged to this user.
+   *
+   * @param userId - The user ID to sync data for
+   * @returns Promise resolving to true if any data was synced
+   */
+  async syncForUser(userId: string): Promise<boolean> {
+    console.info(`[SyncManager] Starting sync for user: ${userId}`);
+
+    // First, assign any anonymous unsynced data to this user
+    const updatedCount = await this.store.assignUserIdToUnsyncedData(userId);
+    if (updatedCount > 0) {
+      console.info(`[SyncManager] Assigned ${updatedCount} anonymous records to user ${userId}`);
+    }
+
+    // Then trigger a sync flush
+    const synced = await this.flushOnce({
+      ignoreBackoff: true,
+      userId,
+    });
+
+    console.info(`[SyncManager] Sync for user ${userId} completed: ${synced}`);
+    return synced;
+  }
+
+  /**
+   * Check if there is unsynced data for the given user (including anonymous data).
+   */
+  async hasUnsyncedDataForUser(userId: string): Promise<boolean> {
+    return this.store.hasUnsyncedDataForUser(userId);
+  }
+
+  private async flushInternal(options?: { ignoreBackoff?: boolean; userId?: string | null }): Promise<boolean> {
     await this.hydrateBackoffStateIfNeeded();
 
     const bypassBackoff = Boolean(options?.ignoreBackoff);
@@ -109,11 +157,20 @@ export class SyncManager {
       return false;
     }
 
-    const batch = await this.store.drainForSync(this.batchSize);
+    // Determine which user ID to use for sync
+    const syncUserId = options?.userId ?? this.currentUserId;
+
+    // First: update native cache so background service has data to work with
+    await this.updateNativeSyncCache();
+
+    const batch = await this.store.drainForSync(this.batchSize, syncUserId ?? undefined);
     if (batch.length === 0) {
-      this.logSyncEvent('NO_DATA', { batchSize: 0 });
+      this.logSyncEvent('NO_DATA', { batchSize: 0, userId: syncUserId ?? 'current' });
       return true;
     }
+
+    // Update native cache with remaining data (after draining for this sync)
+    await this.updateNativeSyncCache();
 
     const bleBatch = batch.filter(item =>
       !item.device_id.startsWith('healthkit:') &&
@@ -134,6 +191,8 @@ export class SyncManager {
 
       try {
         if (group.source === 'HEALTH_KIT' || group.source === 'HEALTH_CONNECT') {
+          // For HealthKit/HealthConnect, we need to get userId from credentials
+          // (the userId in the payload is what was used during data collection)
           const credentials = await getAuthCredentials();
           const userId = credentials?.userId?.trim();
           if (!userId) {
@@ -173,6 +232,30 @@ export class SyncManager {
           throw mapperError;
         }
 
+        // Log raw batch data before mapping
+        const nowMs = Date.now();
+        console.info(`[SyncManager] Raw batch data (${group.source}):`, {
+          count: group.data.length,
+          nowMs,
+          nowIso: new Date(nowMs).toISOString(),
+          firstItem: group.data[0] ? {
+            device_id: group.data[0].device_id,
+            metric_type: group.data[0].metric_type,
+            timestamp: group.data[0].timestamp,
+            timestampDiffFromNow: nowMs - group.data[0].timestamp,
+            isoTimestamp: new Date(group.data[0].timestamp).toISOString(),
+            localTime: new Date(group.data[0].timestamp).toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }),
+          } : null,
+          lastItem: group.data[group.data.length - 1] ? {
+            device_id: group.data[group.data.length - 1].device_id,
+            metric_type: group.data[group.data.length - 1].metric_type,
+            timestamp: group.data[group.data.length - 1].timestamp,
+            timestampDiffFromNow: nowMs - group.data[group.data.length - 1].timestamp,
+            isoTimestamp: new Date(group.data[group.data.length - 1].timestamp).toISOString(),
+            localTime: new Date(group.data[group.data.length - 1].timestamp).toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }),
+          } : null,
+        });
+
         console.info(`[SyncManager] POSTing to ${this.endpoint}`, {
           source: group.source,
           envelopeId: mapped.envelope.envelopeId,
@@ -180,13 +263,14 @@ export class SyncManager {
           sentAt: mapped.envelope.sentAt,
           envelopeCapturedAt: mapped.envelope.capturedAt,
           firstObsCapturedAt: mapped.envelope.observations[0]?.capturedAt,
+          lastObsCapturedAt: mapped.envelope.observations[mapped.envelope.observations.length - 1]?.capturedAt,
           timeDiffMs: mapped.envelope.observations[0]?.capturedAt
             ? new Date(mapped.envelope.sentAt).getTime() - new Date(mapped.envelope.observations[0].capturedAt).getTime()
             : null,
         });
 
         const payloadJson = JSON.stringify(mapped.envelope);
-        console.info(`[SyncManager] Full payload (${payloadJson.length} chars):`, payloadJson.slice(0, 1000));
+        console.info(`[SyncManager] Full payload (${payloadJson.length} chars):`, payloadJson.slice(0, 2000));
 
         let response: IngestResponse;
         try {
@@ -352,6 +436,22 @@ export class SyncManager {
     if (wasOnline === false && online) {
       this.nextAllowedSyncAt = 0;
       void this.flushOnce({ ignoreBackoff: true });
+    }
+  }
+
+  /**
+   * Update native sync cache with unsynced payloads for background sync.
+   * Native SyncService cannot access expo-sqlite directly, so JS provides data.
+   */
+  private async updateNativeSyncCache(): Promise<void> {
+    try {
+      const syncUserId = this.currentUserId ?? undefined;
+      const unsyncedData = await this.store.getUnsyncedPayloads(1000, syncUserId);
+      const payloadsJson = JSON.stringify(unsyncedData);
+      updateNativeSyncCache(payloadsJson);
+      console.log('[SyncManager] Updated native sync cache with', unsyncedData.length, 'payloads');
+    } catch (err) {
+      console.warn('[SyncManager] Failed to update native sync cache:', err);
     }
   }
 }
