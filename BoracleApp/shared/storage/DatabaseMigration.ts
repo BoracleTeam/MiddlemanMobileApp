@@ -77,6 +77,9 @@ export class DatabaseMigration {
         await this.execIgnoreDuplicateColumn(
           "ALTER TABLE payloads ADD COLUMN last_error_message TEXT",
         );
+        await this.execIgnoreDuplicateColumn(
+          "ALTER TABLE payloads ADD COLUMN idempotency_key TEXT",
+        );
 
         for (const indexQuery of CREATE_INDEXES) {
           await db.execAsync(indexQuery);

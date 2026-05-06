@@ -1,5 +1,5 @@
 import { getApiBaseUrl } from '../config/api';
-import { getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
+import { deriveUserIdFromJwt, getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
 import { refreshAccessToken } from './authService';
 
 /**
@@ -56,7 +56,11 @@ export async function apiCall<T = any>(
 
   // Thêm access token nếu không skip
   if (!skipAuth) {
-    const token = await getAccessToken();
+    let token = await getAccessToken();
+    if (token && !deriveUserIdFromJwt(token)) {
+      const refreshedToken = await refreshAccessTokenOnce();
+      token = refreshedToken || token;
+    }
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -102,13 +106,21 @@ async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const data = await response.json();
 
+    if (data?.errors && Array.isArray(data.errors)) {
+      const errorMessages = data.errors
+        .map((e: any) => {
+          if (!e || typeof e !== 'object') return String(e);
+          const message = e.message || e.error || e.code || JSON.stringify(e);
+          const field = e.field ? ` (${e.field})` : '';
+          const metric = e.metricKey ? ` [${e.metricKey}]` : '';
+          return `${message}${field}${metric}`;
+        })
+        .join('; ');
+      if (errorMessages) return `Request failed: ${errorMessages}`;
+    }
+
     // Handle 422 validation errors (common format)
     if (response.status === 422) {
-      // Try common validation error formats
-      if (data?.errors && Array.isArray(data.errors)) {
-        const errorMessages = data.errors.map((e: any) => e.message || e.error || JSON.stringify(e)).join('; ');
-        return `Validation failed: ${errorMessages}`;
-      }
       if (data?.message) return data.message;
       if (data?.error) return typeof data.error === 'string' ? data.error : JSON.stringify(data.error);
       if (data?.detail) return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);

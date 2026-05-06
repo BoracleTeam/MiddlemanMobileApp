@@ -311,11 +311,13 @@ function MetricNotebookRow({
   payload,
   lang,
   onPress,
+  isInitialLoad,
 }: {
   config: MetricConfig;
   payload: BoraclePayload | null;
   lang: 'vi' | 'en';
   onPress: () => void;
+  isInitialLoad?: boolean;
 }) {
   const isDark = useColorScheme() === 'dark';
   const extracted = payload ? getMetricValue(config.key, payload) : null;
@@ -340,14 +342,18 @@ function MetricNotebookRow({
             {lang === 'vi' ? config.labelVi : config.labelEn}
           </Text>
           <Text style={[styles.metricValue, { color: hasData ? config.accent : '#94a3af' }]}>
-            {hasData
+            {isInitialLoad
+              ? '...'
+              : hasData
               ? formatValue(config.key, extracted!.value!, extracted!.secondary, config, lang)
               : lang === 'vi' ? 'Chưa có' : 'No data'}
           </Text>
         </View>
         <View style={styles.metricNoteLine}>
           <Text style={styles.metricNote}>
-            {payload
+            {isInitialLoad
+              ? lang === 'vi' ? 'Đang tải...' : 'Loading...'
+              : payload
               ? `${lang === 'vi' ? 'Cập nhật' : 'Updated'} ${formatAgo(payload.timestamp, lang)}`
               : lang === 'vi' ? 'Bấm vào để xem hoặc nhập số mới' : 'Tap to view or add a number'}
           </Text>
@@ -1621,6 +1627,8 @@ export default function VitalsScreen() {
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [searchText, setSearchText] = useState('');
   const [showOnlyWithData, setShowOnlyWithData] = useState(false);
+  // Tracks whether we've ever loaded data (SQLite or API). Prevents "No data" flash on first load.
+  const [dataLoaded, setDataLoaded] = useState(false);
 
   const [latestByKey, setLatestByKey] = useState<Partial<Record<MetricKey, BoraclePayload | null>>>({});
 
@@ -1681,6 +1689,7 @@ export default function VitalsScreen() {
         setError(e instanceof Error ? e.message : lang === 'vi' ? 'Không tải được dữ liệu' : 'Failed to load');
       } finally {
         setLoading(false);
+        setDataLoaded(true);
       }
     },
     [authLoading, isLoggedIn, store, lang, user?.token]
@@ -2001,12 +2010,13 @@ export default function VitalsScreen() {
                 {filteredMetrics.map((m) => {
                   return (
                     <MetricNotebookRow
-	                      key={m.key}
-	                      config={m}
-	                      payload={latestByKey[m.key] ?? null}
-	                      lang={lang}
-	                      onPress={() => { setSearchText(''); openMetric(m.key); }}
-	                    />
+                      key={m.key}
+                      config={m}
+                      payload={latestByKey[m.key] ?? null}
+                      lang={lang}
+                      onPress={() => { setSearchText(''); openMetric(m.key); }}
+                      isInitialLoad={!dataLoaded && loading}
+                    />
                   );
                 })}
               </View>
@@ -2028,11 +2038,12 @@ export default function VitalsScreen() {
                   {section.metrics.map((m) => (
                     <MetricNotebookRow
                       key={m.key}
-	                      config={m}
-	                      payload={latestByKey[m.key] ?? null}
-	                      lang={lang}
-	                      onPress={() => openMetric(m.key)}
-	                    />
+                      config={m}
+                      payload={latestByKey[m.key] ?? null}
+                      lang={lang}
+                      onPress={() => openMetric(m.key)}
+                      isInitialLoad={!dataLoaded && loading}
+                    />
                   ))}
                 </View>
               </View>
@@ -2914,7 +2925,7 @@ const styles = StyleSheet.create({
   },
   sheetSourceRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, marginBottom: 4 },
   sheetSourceText: { fontSize: 11, fontWeight: '600' },
-  sheetActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  sheetActions: { flexDirection: 'row', gap: 10, marginTop: 16, marginBottom: 12 },
   btnCancel: {
     flex: 1, borderWidth: 1.5, borderRadius: 14,
     paddingVertical: 14, alignItems: 'center',

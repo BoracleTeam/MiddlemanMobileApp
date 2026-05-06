@@ -241,7 +241,7 @@ function numberValue(payload: BoraclePayload | null): number | null {
 function detectSource(deviceId: string): DataSource {
   if (deviceId.startsWith('healthkit:')) return 'healthkit';
   if (deviceId.startsWith('healthconnect:')) return 'healthconnect';
-  if (deviceId.startsWith('manual:')) return 'manual';
+  if (deviceId.startsWith('manual:') || deviceId === 'MANUAL_ENTRY') return 'manual';
   if (deviceId.startsWith('ble:')) return 'ble';
   return 'ble';
 }
@@ -403,15 +403,20 @@ function mergeBackendTodayChartIntoHome(
 async function fetchTodayChartSeriesByKey(): Promise<Partial<Record<string, ChartSeriesResponse>>> {
   const since = todayStart();
   const until = since + 24 * 60 * 60 * 1000;
-  const responses = await fetchBatchChartSeries([...HOME_TODAY_CHART_METRIC_KEYS], since, until, 'HOURLY');
-  const map: Partial<Record<string, ChartSeriesResponse>> = {};
-  for (const response of responses) {
-    const appKey = fromBackendMetricKey(response.metricKey);
-    if (appKey) {
-      map[appKey] = response;
+  try {
+    const responses = await fetchBatchChartSeries([...HOME_TODAY_CHART_METRIC_KEYS], since, until, 'HOURLY');
+    const map: Partial<Record<string, ChartSeriesResponse>> = {};
+    for (const response of responses) {
+      const appKey = fromBackendMetricKey(response.metricKey);
+      if (appKey) {
+        map[appKey] = response;
+      }
     }
+    return map;
+  } catch (error) {
+    console.warn('[HomeScreen] Today snapshot API unavailable, using local data:', error);
+    return {};
   }
-  return map;
 }
 
 async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
@@ -1466,27 +1471,28 @@ export default function HomeScreen() {
      Main refresh function
      ================================================================ */
   const refreshHome = useCallback(async () => {
-    if (authLoading) {
-      return;
-    }
+    try {
+      if (authLoading) {
+        return;
+      }
 
-    await store.init();
+      await store.init();
 
-    // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
-    // even before BLE stream arrives (Cold Start scenario).
-    await syncFromSqliteStore(store);
+      // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
+      // even before BLE stream arrives (Cold Start scenario).
+      await syncFromSqliteStore(store);
 
-    const [
-      currentUser,
-      dbSizeBytes,
-      backendTodaySeries,
-    ] = await Promise.all([
-      loadHomeProfile(isLoggedIn, user?.token),
-      store.getDatabaseSizeBytes(),
-      isLoggedIn && user?.token
-        ? fetchTodayChartSeriesByKey()
-        : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
-    ]);
+      const [
+        currentUser,
+        dbSizeBytes,
+        backendTodaySeries,
+      ] = await Promise.all([
+        loadHomeProfile(isLoggedIn, user?.token),
+        store.getDatabaseSizeBytes().catch(() => 0),
+        isLoggedIn && user?.token
+          ? fetchTodayChartSeriesByKey()
+          : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
+      ]);
 
     // User profile.
     if (currentUser) {
@@ -1647,7 +1653,10 @@ export default function HomeScreen() {
     }
 
     // Replace alerts with the new set (don't accumulate).
-    setAlerts(generatedAlerts);
+      setAlerts(generatedAlerts);
+    } catch (error) {
+      console.warn('[HomeScreen] refresh failed, keeping previous snapshot:', error);
+    }
   }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
 
   /* ================================================================

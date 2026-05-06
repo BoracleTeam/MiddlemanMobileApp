@@ -40,7 +40,7 @@ export async function fetchLatestMetrics(
   if (metricKeys.length === 0) return {};
 
   try {
-    const backendKeys = metricKeys.map(toBackendMetricKey);
+    const backendKeys = (metricKeys as Parameters<typeof toBackendMetricKey>[0][]).map(toBackendMetricKey);
     const metricsParam = backendKeys.map(encodeURIComponent).join(',');
 
     const results = await apiCall<MetricLatestResponse[]>(

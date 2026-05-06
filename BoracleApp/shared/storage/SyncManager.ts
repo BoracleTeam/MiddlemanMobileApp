@@ -109,6 +109,13 @@ export class SyncManager {
       return false;
     }
 
+    const credentials = await getAuthCredentials();
+    const userId = credentials?.userId?.trim();
+    if (!userId) {
+      this.logSyncEvent('SKIP_UNAUTHENTICATED', { networkType: network.networkType });
+      return true;
+    }
+
     const batch = await this.store.drainForSync(this.batchSize);
     if (batch.length === 0) {
       this.logSyncEvent('NO_DATA', { batchSize: 0 });
@@ -117,15 +124,18 @@ export class SyncManager {
 
     const bleBatch = batch.filter(item =>
       !item.device_id.startsWith('healthkit:') &&
-      !item.device_id.startsWith('healthconnect:')
+      !item.device_id.startsWith('healthconnect:') &&
+      item.device_id !== 'MANUAL_ENTRY'
     );
     const hkBatch = batch.filter(item => item.device_id.startsWith('healthkit:'));
     const hcBatch = batch.filter(item => item.device_id.startsWith('healthconnect:'));
+    const manualBatch = batch.filter(item => item.device_id === 'MANUAL_ENTRY');
 
     const groups = [];
     if (bleBatch.length > 0) groups.push({ source: 'BLE', data: bleBatch });
     if (hkBatch.length > 0) groups.push({ source: 'HEALTH_KIT', data: hkBatch });
     if (hcBatch.length > 0) groups.push({ source: 'HEALTH_CONNECT', data: hcBatch });
+    if (manualBatch.length > 0) groups.push({ source: 'MANUAL', data: manualBatch });
 
     let anySuccess = false;
 
@@ -133,17 +143,101 @@ export class SyncManager {
       const dbIds = group.data.map((it) => it.db_id).filter((v): v is number => typeof v === 'number');
 
       try {
-        if (group.source === 'HEALTH_KIT' || group.source === 'HEALTH_CONNECT') {
-          const credentials = await getAuthCredentials();
-          const userId = credentials?.userId?.trim();
-          if (!userId) {
-            await this.store.markSyncedAndDelete(dbIds);
-            this.logSyncEvent('SKIP_UNAUTHENTICATED', {
-              source: group.source,
-              droppedCount: dbIds.length,
-            });
-            continue;
+        if (group.source === 'MANUAL') {
+          const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+          const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          const platform = resolvePlatform();
+
+          for (const item of group.data) {
+            const itemDbId = typeof item.db_id === 'number' ? item.db_id : null;
+            try {
+              if (item.timestamp > Date.now() + 10 * 60 * 1000) {
+                this.logSyncEvent('MANUAL_SYNC_SKIPPED_FUTURE', {
+                  metric: item.metric_type,
+                  capturedAt: formatLocalOffsetIso(item.timestamp),
+                });
+                continue;
+              }
+
+              const envelopeId = `manual-${item.timestamp}-${Math.random().toString(36).slice(2, 8)}`;
+              const capturedAt = formatLocalOffsetIso(item.timestamp);
+              const sentAt = formatLocalOffsetIso(Date.now());
+              const idemKey = item.idempotency_key ?? `manual:${item.metric_type}:${item.timestamp}`;
+
+              const observations = [{
+                observationId: item.idempotency_key ?? `obs-${item.timestamp}`,
+                metricKey: item.metric_type,
+                valueType: 'NUMBER',
+                value: typeof item.payload?.value === 'number' ? item.payload.value : 0,
+                unit: mapManualUnit(item.unit),
+                source: 'MANUAL',
+                valueSource: 'MANUAL_ENTRY',
+                measurementMethod: 'MANUAL_INPUT',
+                dataQuality: 'HIGH',
+                confidenceScore: 1.0,
+                capturedAt,
+                secondaryValues: item.payload?.secondary_values ?? {},
+              }];
+
+              const envelope = {
+                schemaVersion: 1,
+                envelopeId,
+                idempotencyKey: idemKey,
+                source: 'MANUAL',
+                sourceVersion: '1.0',
+                userId,
+                device: {
+                  deviceId: 'MANUAL_ENTRY',
+                  deviceType: 'PHONE',
+                  osName: platform,
+                  deviceName: 'Manual Entry',
+                  manufacturer: 'USER',
+                  model: 'USER',
+                },
+                syncContext: {
+                  appVersion: '1.0',
+                  platform,
+                  syncMode: this.consecutiveFailures > 0 ? 'RETRY' : 'BATCH',
+                  timezone,
+                  locale,
+                  syncedAt: sentAt,
+                  networkType: network.networkType,
+                  retryCount: this.consecutiveFailures,
+                },
+                observations,
+                capturedAt,
+                sentAt,
+              };
+
+              console.info('[SyncManager] MANUAL_SYNC_PAYLOAD', {
+                metric: item.metric_type,
+                timestampMs: item.timestamp,
+                capturedAt,
+                sentAt,
+                idempotencyKey: idemKey,
+              });
+
+              const response = await apiCall<IngestResponse>(this.endpoint, {
+                method: 'POST',
+                headers: { 'X-Idempotency-Key': idemKey },
+                body: JSON.stringify(envelope),
+              });
+
+              if (response?.status === 'ACCEPTED' || response?.status === 'PARTIAL') {
+                if (itemDbId != null) {
+                  await this.store.markSyncedAndDelete([itemDbId]);
+                }
+                await this.markSuccess('MANUAL_SYNC_SUCCESS', { count: 1 });
+                anySuccess = true;
+                continue;
+              }
+              await this.markFailure('MANUAL_SYNC_FAILED', { source: 'MANUAL', metric: item.metric_type });
+            } catch (e) {
+              console.error('[SyncManager] MANUAL sync failed:', e);
+              await this.markFailure('MANUAL_SYNC_FAILED', { source: 'MANUAL', metric: item.metric_type });
+            }
           }
+          continue;
         }
 
         const syncOptions = {
@@ -354,4 +448,55 @@ export class SyncManager {
       void this.flushOnce({ ignoreBackoff: true });
     }
   }
+}
+
+function resolvePlatform(): 'ANDROID' | 'IOS' | 'WEB' {
+  if (Platform.OS === 'ios') return 'IOS';
+  if (Platform.OS === 'android') return 'ANDROID';
+  return 'WEB';
+}
+
+function mapManualUnit(unit: unknown): string {
+  const raw = String(unit ?? '').trim();
+  const normalized = raw.toLowerCase();
+  const canonical: Record<string, string> = {
+    bpm: 'BPM',
+    'nhịp/phút': 'BPM',
+    'nhip/phut': 'BPM',
+    '%': 'PERCENT',
+    percent: 'PERCENT',
+    mmhg: 'MMHG',
+    kg: 'KG',
+    lbs: 'LBS',
+    celsius: 'CELSIUS',
+    fahrenheit: 'FAHRENHEIT',
+    'br/min': 'BR_PER_MIN',
+    'steps': 'STEPS',
+    'bước': 'STEPS',
+    'buoc': 'STEPS',
+    kcal: 'KCAL',
+    m: 'METER',
+    meter: 'METER',
+    km: 'KM',
+    ms: 'MS',
+    'mg/dl': 'MG_DL',
+    'mmol/l': 'MMOL_L',
+    w: 'WATT',
+    watt: 'WATT',
+  };
+
+  return canonical[raw] ?? canonical[normalized] ?? 'UNKNOWN';
+}
+
+function formatLocalOffsetIso(timestamp: number): string {
+  const date = new Date(timestamp);
+  const pad = (value: number, size = 2) => String(Math.abs(value)).padStart(size, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const offsetSign = offsetMinutes >= 0 ? '+' : '-';
+  const offsetHours = Math.floor(Math.abs(offsetMinutes) / 60);
+  const offsetRemainder = Math.abs(offsetMinutes) % 60;
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    + `.${pad(date.getMilliseconds(), 3)}${offsetSign}${pad(offsetHours)}:${pad(offsetRemainder)}`;
 }

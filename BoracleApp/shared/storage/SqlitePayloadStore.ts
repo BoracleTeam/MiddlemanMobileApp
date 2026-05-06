@@ -34,6 +34,24 @@ export type StoragePressureState = {
   lastAppliedAt: number;
 };
 
+function buildManualIdempotencyKey(payload: BoraclePayload): string {
+  const fingerprint = stableHash(JSON.stringify({
+    value: payload.payload?.value ?? null,
+    secondary_values: payload.payload?.secondary_values ?? {},
+    unit: payload.unit ?? null,
+  }));
+  return `manual:${payload.metric_type}:${payload.timestamp}:${fingerprint}`;
+}
+
+function stableHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 /**
  * SQLite-backed persistent storage for Boracle payloads.
  * Batch inserts from RAM buffer every 10s or 50 items.
@@ -86,9 +104,17 @@ export class SqlitePayloadStore {
       let insertedCount = 0;
 
       for (const p of payloads) {
+        // Generate idempotency key for this payload.
+        // - MANUAL_ENTRY: deterministic key from metric_type + timestamp + content.
+        //   Edits often keep the original timestamp, so content must be part of the key
+        //   or the backend will treat the replacement as a duplicate of the deleted row.
+        // - Others: random UUID (each payload is unique)
+        const isManual = p.device_id === 'MANUAL_ENTRY';
+        const idempotencyKey = isManual
+          ? buildManualIdempotencyKey(p)
+          : `${p.device_id}:${p.metric_type}:${p.timestamp}:${Math.random().toString(36).slice(2)}`;
+
         if (skipValidation) {
-          // HealthKit / HealthConnect payloads may use metric types not defined in
-          // BORACLE_PAYLOAD_CONTRACTS. Insert as-is without validation.
           await db.runAsync(QUERIES.INSERT_PAYLOAD, [
             p.device_id,
             p.device_name ?? 'Unknown',
@@ -96,6 +122,7 @@ export class SqlitePayloadStore {
             JSON.stringify(p.payload),
             p.unit ?? 'raw',
             p.timestamp,
+            idempotencyKey,
           ]);
           insertedCount++;
           continue;
@@ -126,6 +153,7 @@ export class SqlitePayloadStore {
           JSON.stringify(normalized.payload),
           normalized.unit,
           normalized.timestamp,
+          idempotencyKey,
         ]);
         insertedCount++;
       }
@@ -153,7 +181,7 @@ export class SqlitePayloadStore {
    * Drain unsynced payloads for backend upload.
    * Returns rows but does NOT delete yet (wait for HTTP 200).
    */
-  async drainForSync(limit: number = 100): Promise<(BoraclePayload & { db_id: number })[]> {
+  async drainForSync(limit: number = 100): Promise<(BoraclePayload & { db_id: number; idempotency_key?: string })[]> {
     try {
       const db = this.getDatabase();
       const stmt = db.prepareSync(QUERIES.SELECT_UNSYNCED);
@@ -176,6 +204,7 @@ export class SqlitePayloadStore {
         payload: JSON.parse(row.payload_json),
         unit: row.unit,
         timestamp: row.timestamp,
+        idempotency_key: row.idempotency_key,
       }));
     } catch (e) {
       console.error('[SqlitePayloadStore] drainForSync failed:', e);
@@ -618,21 +647,21 @@ export class SqlitePayloadStore {
         hasSince
           ? hasUntil
             ? `
-              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, idempotency_key
               FROM payloads
               WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ? AND timestamp < ?
               ORDER BY timestamp DESC
               LIMIT ?
             `
             : `
-              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+              SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, idempotency_key
               FROM payloads
               WHERE deleted_at IS NULL AND metric_type = ? AND timestamp >= ?
               ORDER BY timestamp DESC
               LIMIT ?
             `
           : `
-            SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp
+            SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, idempotency_key
             FROM payloads
             WHERE deleted_at IS NULL AND metric_type = ?
             ORDER BY timestamp DESC
@@ -649,6 +678,7 @@ export class SqlitePayloadStore {
               unit: string | null;
               timestamp: number;
               id?: number;
+              idempotency_key?: string;
             }>([metricType, sinceMs as number, untilMs as number, limit])
           : stmt.executeSync<{
               device_id: string;
@@ -658,6 +688,7 @@ export class SqlitePayloadStore {
               unit: string | null;
               timestamp: number;
               id?: number;
+              idempotency_key?: string;
             }>([metricType, sinceMs as number, limit])
         : stmt.executeSync<{
             device_id: string;
@@ -667,6 +698,7 @@ export class SqlitePayloadStore {
             unit: string | null;
             timestamp: number;
             id?: number;
+            idempotency_key?: string;
           }>([metricType, limit]);
 
       const rows = Array.isArray(result) ? result : Array.from(result);
@@ -678,6 +710,7 @@ export class SqlitePayloadStore {
         payload: JSON.parse(row.payload_json),
         unit: (row.unit ?? 'raw') as BoraclePayload['unit'],
         timestamp: row.timestamp,
+        idempotency_key: row.idempotency_key,
       }));
     } catch {
       return [];

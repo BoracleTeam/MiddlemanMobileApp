@@ -69,12 +69,12 @@ export const CREATE_INDEXES = [
 // Query constants
 export const QUERIES = {
   INSERT_PAYLOAD: `
-    INSERT INTO ${PAYLOADS_TABLE} (device_id, device_name, metric_type, payload_json, unit, timestamp)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO ${PAYLOADS_TABLE} (device_id, device_name, metric_type, payload_json, unit, timestamp, idempotency_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `,
 
   SELECT_UNSYNCED: `
-    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
+    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count, idempotency_key
     FROM ${PAYLOADS_TABLE}
     WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
     ORDER BY timestamp ASC

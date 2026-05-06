@@ -247,7 +247,7 @@ export async function fetchBatchChartSeries(
  *   toISOString()  → "2026-03-31T17:00:00.000Z"     (WRONG — shifts to 2026-03-31 UTC)
  *   formatLocalISO  → "2026-04-01T00:00:00.000+07:00" (CORRECT — preserves local date)
  */
-function formatLocalISO(date: Date): string {
+export function formatLocalISO(date: Date): string {
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   const yyyy = date.getFullYear();
   const MM = pad(date.getMonth() + 1);
