@@ -35,6 +35,24 @@ interface DrainedPayload extends BoraclePayload {
   db_id: number;
 }
 
+function buildManualIdempotencyKey(payload: BoraclePayload): string {
+  const fingerprint = stableHash(JSON.stringify({
+    value: payload.payload?.value ?? null,
+    secondary_values: payload.payload?.secondary_values ?? {},
+    unit: payload.unit ?? null,
+  }));
+  return `manual:${payload.metric_type}:${payload.timestamp}:${fingerprint}`;
+}
+
+function stableHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 /**
  * SQLite-backed persistent storage for Boracle payloads.
  * Uses ExpoSqliteService to write directly to SQLite database,
@@ -78,6 +96,16 @@ export class SqlitePayloadStore {
       const payloadsToInsert: BoraclePayload[] = [];
 
       for (const p of payloads) {
+        // Generate idempotency key for this payload.
+        // - MANUAL_ENTRY: deterministic key from metric_type + timestamp + content.
+        //   Edits often keep the original timestamp, so content must be part of the key
+        //   or the backend will treat the replacement as a duplicate of the deleted row.
+        // - Others: random UUID (each payload is unique)
+        const isManual = p.device_id === 'MANUAL_ENTRY';
+        const idempotencyKey = isManual
+          ? buildManualIdempotencyKey(p)
+          : `${p.device_id}:${p.metric_type}:${p.timestamp}:${Math.random().toString(36).slice(2)}`;
+
         if (skipValidation) {
           payloadsToInsert.push(p);
           continue;
@@ -93,7 +121,6 @@ export class SqlitePayloadStore {
         }
 
         payloadsToInsert.push(validation.normalizedPayload);
-      }
 
       if (payloadsToInsert.length === 0) return 0;
 
@@ -128,6 +155,7 @@ export class SqlitePayloadStore {
         unit: row.unit || 'raw',
         timestamp: row.timestamp,
         user_id: row.user_id,
+        idempotency_key: row.idempotency_key,
       }));
     } catch (e) {
       console.error('[SqlitePayloadStore] drainForSync failed:', e);

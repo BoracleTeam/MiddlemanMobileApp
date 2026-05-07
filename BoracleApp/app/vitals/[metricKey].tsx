@@ -8,6 +8,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Dimensions,
   KeyboardAvoidingView,
@@ -27,6 +28,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, ClipPath, Defs, G, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 import type { BoraclePayload, BoracleMetricType } from '@/domains/ble/adapters/GattRegistry';
@@ -44,6 +46,7 @@ import {
   fetchChartSeries,
   fetchBatchChartSeries,
   fetchChartSeriesPerSource,
+  formatLocalISO,
   fromBackendMetricKey,
   granularityForRange,
   resolveChartSourceColor,
@@ -54,6 +57,7 @@ import {
   type ChartSeriesPerSourceResponse,
 } from '@/services/chartService';
 import { fetchLatestMetrics, getLatestTimestamp, buildFromLatest, type MetricLatestMap } from '@/services/vitalsService';
+import { apiCall } from '@/services/apiClient';
 import {
   SOURCE_CONFIG,
   resolveSourceKey,
@@ -85,9 +89,10 @@ type SeriesPoint = {
   source: string;
   sourceKey: string;
   unit: string;
-  secondary?: string;
+  secondary?: string | number;
   note?: string;
   dbId?: number;
+  idempotencyKey?: string;
   // Range bar data (for bucket aggregations: 1w / 1m / 3m / 6m / 1y)
   min?: number;
   max?: number;
@@ -343,6 +348,20 @@ function formatValue(metric: MetricKey, value: number, secondary: string | null,
 
 function formatTime(ts: number, lang: 'vi' | 'en') {
   return new Date(ts).toLocaleTimeString(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+}
+
+function editSecondaryInputValue(point: SeriesPoint | null | undefined): string {
+  if (!point?.secondary) return '';
+  if (typeof point.secondary === 'number') return String(point.secondary);
+  const parts = point.secondary.split('/');
+  const candidate = parts.length > 1 ? parts[1] : point.secondary;
+  const parsed = parseFloat(candidate);
+  return Number.isFinite(parsed) ? String(parsed) : '';
+}
+
+function secondaryAsString(value: SeriesPoint['secondary']): string | undefined {
+  if (value == null) return undefined;
+  return String(value);
 }
 
 function formatDate(ts: number, lang: 'vi' | 'en') {
@@ -895,10 +914,28 @@ function VitalChart({
               const isSelected = selectedPoint != null &&
                 Math.abs(bucketDisplayTs - selectedPoint.ts) < 3600000;
 
+<<<<<<< HEAD
+=======
+              // In comparison mode, dim the ALL bar (shown in gray, semi-transparent)
+              // unless the user has focused it (focusedSource='ALL_COMBINED').
+              // When a specific source is focused: only show bar if bucket's topSource matches,
+              // using that source's color at full opacity. Non-matching buckets are hidden.
+              // When no specific source is focused (null): show ALL bars in ghost mode (0.18 opacity).
+>>>>>>> origin/feature/android
               const allFocused = focusedSource === 'ALL_COMBINED';
+              const hasFocusedSrc = focusedSource && focusedSource !== 'ALL_COMBINED';
+              const topSrcKey = toSourceKey(pt.topSource ?? 'DEFAULT');
+              const matchesFocused = hasFocusedSrc && topSrcKey === focusedSource;
+              // In ghost mode (no focused source): all bars at 0.18 with their actual source colors.
+              // In focused source mode: matching bars at 1.0, non-matching at 0.
               const allOpacity = nonComparison
                 ? (isSelected ? 0.95 : 0.88)
-                : (isSelected && allFocused ? 0.95 : (allFocused ? 0.88 : focusedSource ? 0.08 : 0.18));
+                : (isSelected && allFocused ? 0.95 : (allFocused ? 0.88 : hasFocusedSrc ? (matchesFocused ? 1.0 : 0) : 0.18));
+              // ALL bar color: use focused source color only when a specific source is selected and matches.
+              // Otherwise use the bucket's actual topSource color (or gray in ALL_COMBINED mode).
+              const allBarColor = hasFocusedSrc && matchesFocused
+                ? resolveChartSourceColor(focusedSource)
+                : (allFocused ? '#94a3b8' : (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent));
 
               const allSeriesPt: SeriesPoint = {
                 ts: bucketDisplayTs,
@@ -961,9 +998,10 @@ function VitalChart({
                   {isRange ? (
                     <Rect
                       x={barX} y={maxY} width={barW} height={Math.max(2, barH)}
-                      fill={nonComparison ? (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent) : '#94a3b8'}
+                      fill={allBarColor}
                       opacity={allOpacity}
                       rx={3}
+<<<<<<< HEAD
                     />
                   ) : (
                     <Circle
@@ -972,6 +1010,44 @@ function VitalChart({
                       fill={nonComparison ? (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent) : '#94a3b8'}
                       opacity={allOpacity}
                     />
+=======
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        if (isSelected) {
+                          onSelectPoint(null);
+                        } else {
+                          onSelectPoint(allSeriesPt);
+                          if (nonComparison) return;
+                          // Keep focused source when tapping a bar; only ALL_COMBINED mode switches to ALL
+                          if (!hasFocusedSrc) setFocusedSource?.('ALL_COMBINED');
+                        }
+                      }}
+                    />
+                  ) : (
+                    <G>
+                      <Circle
+                        cx={x + slotW / 2} cy={calcY(allMax)} r={slotW * 0.5}
+                        fill="transparent"
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          if (isSelected) {
+                            onSelectPoint(null);
+                          } else {
+                            onSelectPoint(allSeriesPt);
+                            if (nonComparison) return;
+                            if (!hasFocusedSrc) setFocusedSource?.('ALL_COMBINED');
+                          }
+                        }}
+                      />
+                      <Circle
+                        cx={x + slotW / 2}
+                        cy={calcY(allMax)}
+                        r={Math.max(2, Math.min(slotW * 0.22, 4))}
+                        fill={allBarColor}
+                        opacity={allOpacity}
+                      />
+                    </G>
+>>>>>>> origin/feature/android
                   )}
 
                   {/* Per-source overlay bars — comparison mode only.
@@ -1282,7 +1358,7 @@ function VitalChart({
           return (
             <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
               <Text style={[styles.tooltipValue, { color: srcColor }]}>
-                {formatValue(config.key, selectedPoint.value, selectedPoint.secondary ?? null, config, lang)}
+                {formatValue(config.key, selectedPoint.value, secondaryAsString(selectedPoint.secondary) ?? null, config, lang)}
               </Text>
               <Text style={styles.tooltipTime}>
                 {formatDate(selectedPoint.ts, lang)} · {formatTime(selectedPoint.ts, lang)}
@@ -1371,14 +1447,17 @@ function ManualEntrySheet({
   onClose,
   onSave,
   lang,
+  editPoint,
 }: {
   visible: boolean;
   config: MetricConfig;
   onClose: () => void;
   onSave: (value: number, secondary: number | null, timestamp: number, note: string) => void;
   lang: 'vi' | 'en';
+  editPoint?: SeriesPoint | null;
 }) {
   const isDark = useColorScheme() === 'dark';
+  const insets = useSafeAreaInsets();
   const [v, setV] = useState('');
   const [v2, setV2] = useState('');
   const [note, setNote] = useState('');
@@ -1396,15 +1475,23 @@ function ManualEntrySheet({
   const slideY = useRef(new Animated.Value(500)).current;
   const backdrop = useRef(new Animated.Value(0)).current;
 
-  // Reset form whenever sheet opens
+  // Reset form whenever sheet opens; pre-fill when editing
   useEffect(() => {
     if (visible) {
       const now = new Date();
       now.setSeconds(0, 0);
-      setV('');
-      setV2('');
-      setNote('');
-      setTs(now.getTime());
+      if (editPoint) {
+        // Pre-fill form with existing point values
+        setV(String(editPoint.value));
+        setV2(editSecondaryInputValue(editPoint));
+        setNote(editPoint.note ?? '');
+        setTs(editPoint.ts);
+      } else {
+        setV('');
+        setV2('');
+        setNote('');
+        setTs(now.getTime());
+      }
       setWarning(null);
       setSaving(false);
       setSaved(false);
@@ -1419,7 +1506,7 @@ function ManualEntrySheet({
         Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
       ]).start();
     }
-  }, [visible, slideY, backdrop]);
+  }, [visible, slideY, backdrop, editPoint]);
 
   const pickDate = (date: Date) => {
     const current = new Date(ts);
@@ -1439,6 +1526,11 @@ function ManualEntrySheet({
 
   const validate = (): boolean => {
     const num = parseFloat(v);
+    if (ts > Date.now() + 60 * 1000) {
+      setWarning(lang === 'vi' ? 'Thời điểm đo không được ở tương lai' : 'Measurement time cannot be in the future');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return false;
+    }
     if (isNaN(num) || v.trim() === '') {
       setWarning(lang === 'vi' ? 'Vui lòng nhập giá trị' : 'Please enter a value');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -1452,6 +1544,14 @@ function ManualEntrySheet({
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       return false;
+    }
+    if (config.hasSecondary) {
+      const num2 = parseFloat(v2);
+      if (isNaN(num2) || v2.trim() === '') {
+        setWarning(lang === 'vi' ? 'Vui lòng nhập tâm trương' : 'Please enter diastolic value');
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        return false;
+      }
     }
     setWarning(null);
     return true;
@@ -1530,7 +1630,9 @@ function ManualEntrySheet({
             </View>
             <View style={styles.sheetHeaderText}>
               <Text style={[styles.sheetTitle, { color: isDark ? '#f1f5f9' : '#0f172a' }]}>
-                {lang === 'vi' ? 'Ghi nhận chỉ số' : 'Record Measurement'}
+                {editPoint
+                  ? (lang === 'vi' ? 'Sửa chỉ số' : 'Edit Measurement')
+                  : (lang === 'vi' ? 'Ghi nhận chỉ số' : 'Record Measurement')}
               </Text>
               <Text style={[styles.sheetSubtitle, { color: isDark ? '#64748b' : '#64748b' }]}>
                 {lang === 'vi' ? config.labelVi : config.labelEn}
@@ -1732,7 +1834,15 @@ function ManualEntrySheet({
           </ScrollView>
 
           {/* Actions */}
-          <View style={[styles.sheetActions, { borderTopColor: isDark ? '#1e293b' : '#e2e8f0' }]}>
+          <View
+            style={[
+              styles.sheetActions,
+              {
+                borderTopColor: isDark ? '#1e293b' : '#e2e8f0',
+                paddingBottom: Math.max(insets.bottom + 28, 44),
+              },
+            ]}
+          >
             <Pressable
               style={[styles.btnCancel, { borderColor: isDark ? '#1e293b' : '#e2e8f0' }]}
               onPress={onClose}
@@ -2019,7 +2129,7 @@ const { width: SCREEN_W } = Dimensions.get('window');
 export default function VitalsScreen() {
   const { language } = useAppPreferences();
   const { isLoading: authLoading, isLoggedIn, user } = useAuth();
-  const { networkStatus } = useSyncHub();
+  const { networkStatus, forceSync } = useSyncHub();
   const params = useLocalSearchParams<{ metricKey?: string }>();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -2046,6 +2156,7 @@ export default function VitalsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [showManual, setShowManual] = useState(false);
+  const [editingPoint, setEditingPoint] = useState<SeriesPoint | null>(null);
   const [selectedPoint, setSelectedPoint] = useState<SeriesPoint | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
 
@@ -2167,6 +2278,7 @@ export default function VitalsScreen() {
                   secondary: ex.secondary ?? undefined,
                   note: typeof secondaryValues?.note === 'string' ? secondaryValues.note : undefined,
                   dbId: (p as any).db_id,
+                  idempotencyKey: (p as any).idempotency_key,
                 } as SeriesPoint;
               })
               .filter(Boolean) as SeriesPoint[],
@@ -2251,7 +2363,7 @@ export default function VitalsScreen() {
       try {
         const { since, until } = windowForRange(range, periodOffset);
         const granularity = granularityForRange(range);
-        console.log(`[loadApiChart] ${range} window: ${new Date(since).toISOString()} -> ${new Date(until).toISOString()}, granularity=${granularity}`);
+        console.log(`[loadApiChart] ${range} window: ${formatLocalISO(new Date(since))} -> ${formatLocalISO(new Date(until))}, granularity=${granularity}`);
 
         // Batch fetch all metric keys for efficiency
         const seriesResp = await fetchBatchChartSeries(
@@ -2468,6 +2580,7 @@ export default function VitalsScreen() {
                 secondary: ex.secondary as number | undefined,
                 note: typeof (ex as Record<string, unknown>).note === 'string' ? ((ex as Record<string, unknown>).note as string) : undefined,
                 dbId: (p as any).db_id,
+                idempotencyKey: (p as any).idempotency_key,
               } as SeriesPoint;
             })
             .filter(Boolean) as SeriesPoint[],
@@ -2605,6 +2718,7 @@ export default function VitalsScreen() {
                 secondary: ex.secondary ?? undefined,
                 note: typeof secondaryValues?.note === 'string' ? secondaryValues.note : undefined,
                 dbId: (p as any).db_id,
+                idempotencyKey: (p as any).idempotency_key,
               } as SeriesPoint;
             })
             .filter(Boolean) as SeriesPoint[],
@@ -2657,7 +2771,7 @@ export default function VitalsScreen() {
     setRefreshing(false);
   }, [load, loadLocalAggregatedChart, loadHistoryData, devForceSQLite]);
 
-  // Manual save
+  // Manual save — handles both create and edit
   const handleSave = useCallback(
     async (value: number, secondary: number | null, timestamp: number, note: string) => {
       const secVals: Record<string, unknown> = {};
@@ -2668,6 +2782,23 @@ export default function VitalsScreen() {
       if (note.trim()) {
         secVals.note = note.trim();
       }
+
+      // If editing, soft-delete the old entry first
+      if (editingPoint?.sourceKey === 'MANUAL_ENTRY' && editingPoint.dbId != null) {
+        await store.softDeletePayload(editingPoint.dbId);
+        if (editingPoint.idempotencyKey) {
+          try {
+            await apiCall('/processing/payloads/soft-delete', {
+              method: 'POST',
+              body: JSON.stringify({
+                idempotencyKeys: [editingPoint.idempotencyKey],
+              }),
+            });
+          } catch { /* best-effort */ }
+        }
+        setEditingPoint(null);
+      }
+
       const payload: BoraclePayload = {
         device_id: 'MANUAL_ENTRY',
         device_name: 'MANUAL_ENTRY',
@@ -2680,21 +2811,78 @@ export default function VitalsScreen() {
         timestamp,
       };
       await store.batchInsert([payload], { skipContractValidation: true });
+      const syncResult = await forceSync();
+      void load(false);
+      void loadHistoryData();
+      void loadLocalAggregatedChart(false);
+      if (syncResult === 'success') {
+        void loadApiChart(false);
+        void loadPerSourceChart(false);
+      }
+    },
+    [config, selectedKey, store, load, loadHistoryData, loadLocalAggregatedChart, loadApiChart, loadPerSourceChart, lang, editingPoint, forceSync]
+  );
+
+  const deleteManualPoint = useCallback(
+    async (point: SeriesPoint) => {
+      if (point.sourceKey !== 'MANUAL_ENTRY') return;
+      const idempotencyKey = point.idempotencyKey ?? `manual:${selectedKey}:${point.ts}`;
+      try {
+        await apiCall('/processing/payloads/soft-delete', {
+          method: 'POST',
+          body: JSON.stringify({
+            idempotencyKeys: [idempotencyKey],
+          }),
+        });
+      } catch {
+        // best-effort: still delete local even if BE call fails
+      }
+      if (point.dbId != null) {
+        await store.softDeletePayload(point.dbId);
+      }
       void load(false);
       void loadHistoryData();
       void loadLocalAggregatedChart(false);
     },
-    [config, selectedKey, store, load, loadHistoryData, loadLocalAggregatedChart, lang]
+    [store, load, loadHistoryData, loadLocalAggregatedChart, selectedKey]
   );
 
-  // Delete
+  // Delete — only for manual entries. Ask first, then delete both BE and local via idempotency key.
   const handleDelete = useCallback(
-    async (dbId: number) => {
-      await store.softDeletePayload(dbId);
-      void load(false);
-      void loadLocalAggregatedChart(false);
+    (point: SeriesPoint) => {
+      if (point.sourceKey !== 'MANUAL_ENTRY') return;
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      Alert.alert(
+        lang === 'vi' ? 'Xóa bản ghi này?' : 'Delete this entry?',
+        lang === 'vi'
+          ? 'Bản ghi nhập tay sẽ bị xóa khỏi máy và Boracle Platform nếu đã đồng bộ.'
+          : 'This manual entry will be removed from this device and Boracle Platform if synced.',
+        [
+          {
+            text: lang === 'vi' ? 'Hủy' : 'Cancel',
+            style: 'cancel',
+          },
+          {
+            text: lang === 'vi' ? 'Xóa' : 'Delete',
+            style: 'destructive',
+            onPress: () => {
+              void deleteManualPoint(point);
+            },
+          },
+        ]
+      );
     },
-    [store, load, loadLocalAggregatedChart]
+    [deleteManualPoint, lang]
+  );
+
+  // Edit — pre-fill form with existing manual entry values
+  const handleEdit = useCallback(
+    (point: SeriesPoint) => {
+      if (point.sourceKey !== 'MANUAL_ENTRY') return;
+      setEditingPoint(point);
+      setShowManual(true);
+    },
+    []
   );
 
   const activeSources = useMemo(() => {
@@ -2885,7 +3073,29 @@ export default function VitalsScreen() {
         const filled = fillApiWindow(perSourceForKey.points);
         if (hasRealData(filled)) return filled;
       }
+<<<<<<< HEAD
 
+=======
+      // Last resort: try raw series from SQLite filtered by focusedSource
+      if (series.length > 0) {
+        const sourceFiltered = focusedSource
+          ? series.filter((p) => p.sourceKey === focusedSource)
+          : series;
+        if (sourceFiltered.length > 0) {
+          const raw: RawSeriesPoint[] = sourceFiltered.map((p) => ({
+            ts: p.ts,
+            value: p.value,
+            sourceKey: p.sourceKey,
+            metricKey: selectedKey,
+            unit: p.unit,
+            secondary: secondaryAsString(p.secondary),
+            note: p.note,
+            dbId: p.dbId,
+          }));
+          return processRawSeriesForChart(raw, range, since, until);
+        }
+      }
+>>>>>>> origin/feature/android
       return null;
     }
 
@@ -2915,7 +3125,7 @@ export default function VitalsScreen() {
       sourceKey: p.sourceKey,
       metricKey: selectedKey,
       unit: p.unit,
-      secondary: p.secondary,
+      secondary: secondaryAsString(p.secondary),
       note: p.note,
       dbId: p.dbId,
     }));
@@ -2948,7 +3158,22 @@ export default function VitalsScreen() {
   }, [chartDisplayPoints, config.unitEn, config.unitVi, lang]);
 
   const historyDisplayData = useMemo(
-    () => chartHistoryData.length > 0 ? chartHistoryData : rawHistoryDisplayData,
+    () => {
+      if (chartHistoryData.length === 0) return rawHistoryDisplayData;
+
+      const editableManual = rawHistoryDisplayData.filter((point) =>
+        point.sourceKey === 'MANUAL_ENTRY' && point.dbId != null
+      );
+      if (editableManual.length === 0) return chartHistoryData;
+
+      return sortAsc(
+        [
+          ...chartHistoryData.filter((point) => point.sourceKey !== 'MANUAL_ENTRY'),
+          ...editableManual,
+        ],
+        (point) => point.ts
+      );
+    },
     [chartHistoryData, rawHistoryDisplayData]
   );
 
@@ -3502,7 +3727,13 @@ export default function VitalsScreen() {
                       Source: {chartDataMode === 'api' ? 'Backend Processed API' : chartDataMode === 'local' ? 'Local SQLite' : 'Pending'} · Granularity: {granularityForRange(range)}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      Chart pts: {chartDisplayPoints?.length ?? 0} · Raw series: {filteredSeries.length}
+                      Chart pts: {chartDisplayPoints?.length ?? 0} · focusedSrc: {focusedSource ?? 'null'}
+                    </Text>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      Sources in chart: {[...new Set((chartDisplayPoints ?? []).filter(p => !p.gap).map(p => p.topSource ?? '?'))].join(', ') || 'none'}
+                    </Text>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
+                      localAgg: {localAggForKey?.length ?? 0} · apiDisplay: {apiDisplayPointsForKey?.length ?? 0} · focusedSrc: {focusedSource ?? 'null'}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
                       Comparison: {comparisonMode ? 'ON' : 'OFF'} · Per-source cache: {perSourceForKey ? `${perSourceForKey.points.length} buckets` : 'null'}
@@ -3610,8 +3841,8 @@ export default function VitalsScreen() {
               <Text style={[styles.logCardCount, { color: historyTextSecondary }]}>
                 {historyDisplayData.length > 0
                   ? lang === 'vi'
-                    ? `${historyDisplayData.length} bản ghi · vuốt trái để xóa, phải để sửa`
-                    : `${historyDisplayData.length} records · swipe left to delete, right to edit`
+                    ? `${historyDisplayData.length} bản ghi · vuốt trái để xóa, phải để sửa (chỉ dữ liệu nhập tay mới được thay đổi)`
+                    : `${historyDisplayData.length} records · swipe left to delete, right to edit (only manual entries can be updated)`
                   : ''}
               </Text>
             </View>
@@ -3653,6 +3884,9 @@ export default function VitalsScreen() {
                         point={pt}
                         lang={lang}
                         onDelete={handleDelete}
+                        onEdit={handleEdit}
+                        deletable={pt.sourceKey === 'MANUAL_ENTRY'}
+                        editable={pt.sourceKey === 'MANUAL_ENTRY'}
                       />
                     ))}
                   </View>
@@ -3687,9 +3921,10 @@ export default function VitalsScreen() {
       <ManualEntrySheet
         visible={showManual}
         config={config}
-        onClose={() => setShowManual(false)}
+        onClose={() => { setShowManual(false); setEditingPoint(null); }}
         onSave={handleSave}
         lang={lang}
+        editPoint={editingPoint}
       />
     </View>
   );

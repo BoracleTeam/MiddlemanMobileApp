@@ -27,18 +27,16 @@ function formatDate(ts: number, lang: 'vi' | 'en'): string {
   return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
-function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletable = true }: {
+function SwipeableRow({ point, lang, onDelete, onEdit, deletable = true, editable = false }: {
   point: any;
   lang: 'vi' | 'en';
-  onDelete: (dbId: number) => void;
+  onDelete: (point: any) => void;
   onEdit?: (point: any) => void;
-  editable?: boolean;
   deletable?: boolean;
+  editable?: boolean;
 }) {
   const isDark = useColorScheme() === 'dark';
   const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
-  const dbId = point.dbId;
-
   const SWIPE_MAX = 90;
 
   const translateX = useRef(new Animated.Value(0)).current;
@@ -54,46 +52,50 @@ function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletabl
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_evt, { dx, dy }) => Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy),
       onPanResponderGrant: () => {
         translateX.stopAnimation((val: number) => {
           startX.current = val;
           currentX.current = val;
         });
-        translateX.setOffset(startX.current);
-        translateX.setValue(0);
       },
       onPanResponderMove: (_evt, { dx }: { dx: number }) => {
-        // dx > 0: swipe right, reveal delete (left action)
-        // dx < 0: swipe left, reveal edit (right action)
-        const clamped = Math.max(-SWIPE_MAX - 10, Math.min(SWIPE_MAX + 10, dx));
+        const min = deletable ? -SWIPE_MAX - 10 : 0;
+        const max = editable ? SWIPE_MAX + 10 : 0;
+        const clamped = Math.max(min, Math.min(max, startX.current + dx));
         translateX.setValue(clamped);
         currentX.current = clamped;
       },
-      onPanResponderRelease: (_evt, { dx }: { dx: number }) => {
-        translateX.flattenOffset();
-        // Snap back — don't auto-trigger actions, let user tap the revealed button
+      onPanResponderRelease: () => {
+        const nextX =
+          editable && currentX.current > SWIPE_MAX * 0.45
+            ? SWIPE_MAX
+            : deletable && currentX.current < -SWIPE_MAX * 0.45
+              ? -SWIPE_MAX
+              : 0;
         Animated.spring(translateX, {
-          toValue: 0,
+          toValue: nextX,
           friction: 9,
           tension: 65,
           useNativeDriver: true,
-        }).start();
-        currentX.current = 0;
+        }).start(() => {
+          currentX.current = nextX;
+          startX.current = nextX;
+        });
       },
     })
   ).current;
 
   const handleDelete = useCallback(() => {
-    if (!deletable || dbId == null) return;
+    if (!deletable) return;
     Animated.timing(translateX, {
       toValue: 0,
       duration: 200,
       useNativeDriver: true,
     }).start(() => {
-      if (dbId != null) onDelete(dbId);
+      onDelete(point);
     });
-  }, [translateX, dbId, onDelete, deletable]);
+  }, [translateX, point, onDelete, deletable]);
 
   const handleEdit = useCallback(() => {
     if (!editable || !onEdit) return;
@@ -104,16 +106,13 @@ function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletabl
     }).start(() => {
       onEdit(point);
     });
-  }, [translateX, point, onEdit, editable]);
+  }, [translateX, point, editable, onEdit]);
 
   return (
     <View style={styles.logRow}>
-      {/* Buttons are absolutely positioned behind the swipeable content */}
-
-      {/* Edit — swipe RIGHT to reveal (button pinned to left edge) */}
       {editable && (
         <Pressable
-          style={[styles.logAction, styles.logEditBtn, { backgroundColor: '#3b82f6' }]}
+          style={[styles.logAction, styles.logEditActionBtn, { backgroundColor: '#0ea5e9' }]}
           onPress={handleEdit}
         >
           <MaterialIcons name="edit" size={18} color="#fff" />
@@ -121,7 +120,6 @@ function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletabl
         </Pressable>
       )}
 
-      {/* Delete — swipe LEFT to reveal (button pinned to right edge) */}
       {deletable && (
         <Pressable
           style={[styles.logAction, styles.logDeleteBtn, { backgroundColor: '#ef4444' }]}
@@ -132,7 +130,6 @@ function SwipeableRow({ point, lang, onDelete, onEdit, editable = true, deletabl
         </Pressable>
       )}
 
-      {/* Swipeable content — on top, covers the action buttons */}
       <Animated.View
         style={[styles.logContent, { backgroundColor: rowBg, borderColor }, { transform: [{ translateX }] }]}
         {...panResponder.panHandlers}
@@ -201,17 +198,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 12,
   },
-  logEditBtn: {
-    left: 0,
-    backgroundColor: '#3b82f6',
-    borderTopLeftRadius: 12,
-    borderBottomLeftRadius: 12,
-  },
   logDeleteBtn: {
     right: 0,
     backgroundColor: '#ef4444',
     borderTopRightRadius: 12,
     borderBottomRightRadius: 12,
+  },
+  logEditActionBtn: {
+    left: 0,
+    backgroundColor: '#0ea5e9',
+    borderTopLeftRadius: 12,
+    borderBottomLeftRadius: 12,
   },
   logActionText: {
     color: '#fff',

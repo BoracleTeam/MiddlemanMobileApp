@@ -182,7 +182,7 @@ export const QUERIES = {
   `,
 
   SELECT_UNSYNCED: `
-    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count
+    SELECT id, device_id, device_name, metric_type, payload_json, unit, timestamp, retry_count, idempotency_key
     FROM ${PAYLOADS_TABLE}
     WHERE synced_at IS NULL AND deleted_at IS NULL AND quarantined_at IS NULL
       AND (user_id IS NULL OR user_id = ?)

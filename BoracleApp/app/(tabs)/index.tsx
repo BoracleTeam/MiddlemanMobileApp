@@ -227,7 +227,7 @@ function numberValue(payload: BoraclePayload | null): number | null {
 function detectSource(deviceId: string): DataSource {
   if (deviceId.startsWith('healthkit:')) return 'healthkit';
   if (deviceId.startsWith('healthconnect:')) return 'healthconnect';
-  if (deviceId.startsWith('manual:')) return 'manual';
+  if (deviceId.startsWith('manual:') || deviceId === 'MANUAL_ENTRY') return 'manual';
   if (deviceId.startsWith('ble:')) return 'ble';
   return 'ble';
 }
@@ -273,6 +273,151 @@ function metricKindToType(kind: MetricKind): string {
   return map[kind] ?? kind.toUpperCase();
 }
 
+const HOME_TODAY_CHART_METRIC_KEYS = [
+  'HEART_RATE',
+  'BLOOD_PRESSURE',
+  'BLOOD_PRESSURE_SYSTOLIC',
+  'BLOOD_PRESSURE_DIASTOLIC',
+  'SPO2',
+  'TEMPERATURE',
+  'STEP_COUNT',
+  'ACTIVE_ENERGY_BURNED',
+  'HEART_RATE_VARIABILITY_SDNN',
+  'RESPIRATION_RATE',
+  'BODY_MASS_INDEX',
+  'BODY_FAT_PERCENTAGE',
+] as const;
+
+const HOME_METRIC_UNITS: Partial<Record<MetricKind, string>> = {
+  heartRate: 'bpm',
+  bloodPressure: 'mmHg',
+  spo2: '%',
+  temperature: '°C',
+  steps: 'steps',
+  calories: 'kcal',
+  hrv: 'ms',
+  respiratoryRate: '/min',
+  bmi: '',
+  bodyFat: '%',
+};
+
+function latestTodayPoint(series: ChartSeriesResponse | null | undefined): ChartDataPoint | null {
+  const points = series?.points ?? [];
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const point = points[i];
+    if (!point.gap && point.avg != null && Number.isFinite(point.avg)) {
+      return point;
+    }
+  }
+  return null;
+}
+
+function backendTodayPointToResolved(
+  point: ChartDataPoint | null | undefined,
+  kind: MetricKind,
+): ResolvedMetric | null {
+  if (!point || point.avg == null) return null;
+  const ts = new Date(point.bucket).getTime();
+  const src = detectBackendSource(point.topSource);
+  return {
+    value: point.avg,
+    unit: HOME_METRIC_UNITS[kind] ?? 'raw',
+    timestamp: ts,
+    source: src.source,
+    sourceLabel: src.sourceLabel,
+  };
+}
+
+function newerMetric(local: ResolvedMetric | null, remote: ResolvedMetric | null): ResolvedMetric | null {
+  if (!remote) return local;
+  if (!local) return remote;
+  const remoteTs = remote.timestamp ?? 0;
+  const localTs = local.timestamp ?? 0;
+  return remoteTs > localTs ? remote : local;
+}
+
+function mergeBackendTodayChartIntoHome(
+  local: Record<MetricKind, ResolvedMetric | null>,
+  seriesByKey: Partial<Record<string, ChartSeriesResponse>>,
+): Record<MetricKind, ResolvedMetric | null> {
+  const next = { ...local };
+  next.heartRate = newerMetric(next.heartRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE), 'heartRate'));
+  next.spo2 = newerMetric(next.spo2, backendTodayPointToResolved(latestTodayPoint(seriesByKey.SPO2), 'spo2'));
+  next.temperature = newerMetric(next.temperature, backendTodayPointToResolved(latestTodayPoint(seriesByKey.TEMPERATURE), 'temperature'));
+  next.steps = newerMetric(next.steps, backendTodayPointToResolved(latestTodayPoint(seriesByKey.STEP_COUNT), 'steps'));
+  next.calories = newerMetric(next.calories, backendTodayPointToResolved(latestTodayPoint(seriesByKey.ACTIVE_ENERGY_BURNED), 'calories'));
+  next.hrv = newerMetric(next.hrv, backendTodayPointToResolved(latestTodayPoint(seriesByKey.HEART_RATE_VARIABILITY_SDNN), 'hrv'));
+  next.respiratoryRate = newerMetric(next.respiratoryRate, backendTodayPointToResolved(latestTodayPoint(seriesByKey.RESPIRATION_RATE), 'respiratoryRate'));
+  next.bmi = newerMetric(next.bmi, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_MASS_INDEX), 'bmi'));
+  next.bodyFat = newerMetric(next.bodyFat, backendTodayPointToResolved(latestTodayPoint(seriesByKey.BODY_FAT_PERCENTAGE), 'bodyFat'));
+
+  const bp = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE), 'bloodPressure');
+  const sys = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_SYSTOLIC), 'bloodPressure');
+  const dia = backendTodayPointToResolved(latestTodayPoint(seriesByKey.BLOOD_PRESSURE_DIASTOLIC), 'bloodPressure');
+  let remoteBp = bp;
+  if (sys?.value != null && dia?.value != null) {
+    remoteBp = {
+      value: `${Math.round(Number(sys.value))}/${Math.round(Number(dia.value))}`,
+      unit: 'mmHg',
+      timestamp: Math.max(sys.timestamp ?? 0, dia.timestamp ?? 0),
+      source: sys.source,
+      sourceLabel: sys.sourceLabel,
+    };
+  }
+  next.bloodPressure = newerMetric(next.bloodPressure, remoteBp);
+
+  return next;
+}
+
+async function fetchTodayChartSeriesByKey(): Promise<Partial<Record<string, ChartSeriesResponse>>> {
+  const since = todayStart();
+  const until = since + 24 * 60 * 60 * 1000;
+  try {
+    const responses = await fetchBatchChartSeries([...HOME_TODAY_CHART_METRIC_KEYS], since, until, 'HOURLY');
+    const map: Partial<Record<string, ChartSeriesResponse>> = {};
+    for (const response of responses) {
+      const appKey = fromBackendMetricKey(response.metricKey);
+      if (appKey) {
+        map[appKey] = response;
+      }
+    }
+    return map;
+  } catch (error) {
+    console.warn('[HomeScreen] Today snapshot API unavailable, using local data:', error);
+    return {};
+  }
+}
+
+async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
+  const local = await getCurrentUserProfile();
+  if (!isLoggedIn || !token) {
+    return local;
+  }
+
+  try {
+    const remote = await getRemoteProfile();
+    const updated: any = {
+      ...(local || {}),
+      fullName: remote.fullName || local?.fullName,
+      email: remote.email || local?.email,
+      phoneNumber: remote.phoneNumber || local?.phoneNumber,
+      avatarUri: remote.avatarUrl || local?.avatarUri,
+      gender: remote.gender as any,
+      birthDate: remote.birthDate,
+      height: remote.height,
+      weight: remote.weight,
+      goal: remote.goal,
+      role: local?.role || 'USER',
+    };
+    await setCurrentUserProfile(updated);
+    return updated;
+  } catch (error) {
+    console.debug('[HomeScreen] Fallback to local profile', error);
+    return local;
+  }
+}
+
+>>>>>>> origin/feature/android
 function getGreetingKey():
   | 'home.greeting.morning'
   | 'home.greeting.afternoon'
@@ -1270,12 +1415,22 @@ export default function HomeScreen() {
      Main refresh function
      ================================================================ */
   const refreshHome = useCallback(async () => {
+<<<<<<< HEAD
     await store.init();
+=======
+    try {
+      if (authLoading) {
+        return;
+      }
 
-    // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
-    // even before BLE stream arrives (Cold Start scenario).
-    await syncFromSqliteStore(store);
+      await store.init();
+>>>>>>> origin/feature/android
 
+      // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
+      // even before BLE stream arrives (Cold Start scenario).
+      await syncFromSqliteStore(store);
+
+<<<<<<< HEAD
     const [
       currentUser,
       latestPayload,
@@ -1285,6 +1440,19 @@ export default function HomeScreen() {
       store.latestPayload(),
       store.getDatabaseSizeBytes(),
     ]);
+=======
+      const [
+        currentUser,
+        dbSizeBytes,
+        backendTodaySeries,
+      ] = await Promise.all([
+        loadHomeProfile(isLoggedIn, user?.token),
+        store.getDatabaseSizeBytes().catch(() => 0),
+        isLoggedIn && user?.token
+          ? fetchTodayChartSeriesByKey()
+          : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
+      ]);
+>>>>>>> origin/feature/android
 
     // User profile.
     if (currentUser) {
@@ -1434,8 +1602,16 @@ export default function HomeScreen() {
     }
 
     // Replace alerts with the new set (don't accumulate).
+<<<<<<< HEAD
     setAlerts(generatedAlerts);
   }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
+=======
+      setAlerts(generatedAlerts);
+    } catch (error) {
+      console.warn('[HomeScreen] refresh failed, keeping previous snapshot:', error);
+    }
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
+>>>>>>> origin/feature/android
 
   /* ================================================================
      Reactive UI: 2 triggers for refreshing data

@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { Buffer } from 'buffer';
 
 export interface StoredAuthCredentials {
   token: string;
@@ -67,23 +68,52 @@ export async function getAuthCredentials(): Promise<StoredAuthCredentials | null
     const token = await SecureStore.getItemAsync(TOKEN_KEY);
     const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
     const type = await SecureStore.getItemAsync(TOKEN_TYPE_KEY);
-    const userId = await SecureStore.getItemAsync(USER_ID_KEY);
+    const storedUserId = await SecureStore.getItemAsync(USER_ID_KEY);
     const email = await SecureStore.getItemAsync(USER_EMAIL_KEY);
 
     if (!token || !refreshToken || !type) {
       return null;
     }
 
+    const userId = storedUserId || deriveUserIdFromJwt(token);
+    if (userId && !storedUserId) {
+      await SecureStore.setItemAsync(USER_ID_KEY, userId);
+    }
+
     return {
       token,
       refreshToken,
       type,
-      userId: userId || '',
+      userId,
       email: email || '',
     };
   } catch (error) {
     console.error('Failed to retrieve auth credentials:', error);
     return null;
+  }
+}
+
+export function deriveUserIdFromJwt(token: string): string {
+  try {
+    const payloadPart = token.split('.')[1];
+    if (!payloadPart) return '';
+    const normalized = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as {
+      userId?: string | number;
+      sub?: string;
+    };
+
+    if (payload.userId != null && String(payload.userId).trim()) {
+      return String(payload.userId).trim();
+    }
+
+    const subject = payload.sub?.trim();
+    if (!subject) return '';
+    const digitsOnly = subject.replace(/\D/g, '');
+    return digitsOnly || subject;
+  } catch {
+    return '';
   }
 }
 

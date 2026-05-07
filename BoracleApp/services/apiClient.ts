@@ -1,5 +1,5 @@
 import { getApiBaseUrl } from '../config/api';
-import { getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
+import { deriveUserIdFromJwt, getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
 import { refreshAccessToken } from './authService';
 
 /**
@@ -56,7 +56,11 @@ export async function apiCall<T = any>(
 
   // Thêm access token nếu không skip
   if (!skipAuth) {
-    const token = await getAccessToken();
+    let token = await getAccessToken();
+    if (token && !deriveUserIdFromJwt(token)) {
+      const refreshedToken = await refreshAccessTokenOnce();
+      token = refreshedToken || token;
+    }
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
