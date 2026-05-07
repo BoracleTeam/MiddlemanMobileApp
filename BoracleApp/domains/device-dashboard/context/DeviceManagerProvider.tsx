@@ -6,19 +6,187 @@
  */
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, AppStateStatus, Platform } from 'react-native';
+import {
+  AppState,
+  AppStateStatus,
+  Platform,
+  PermissionsAndroid,
+  Animated,
+  Dimensions,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  Linking,
+} from 'react-native';
 
 import { useHealthConnectStream } from '@/domains/healthconnect/hooks/useHealthConnectStream';
 import { BackgroundTaskManager, type BackgroundTaskStatus } from '@/shared/background/BackgroundTaskManager';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
+import { blePermissionGuard } from '@/services/BlePermissionGuard';
+import { expoSqliteService } from '@/services/ExpoSqliteService';
+import { devicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
 import {
   NativeBleService,
   onBleStateChanged,
   onBleDataReceived,
   onBleDeviceDiscovered,
+  onBluetoothStateChanged,
   type BleDevice,
 } from '@/domains/ble/core/NativeBleService';
+import { Ionicons } from '@expo/vector-icons';
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Global BLE Status Banner Component
+// Hiển thị ở tất cả các tab khi Bluetooth tắt và có thiết bị đăng ký
+// ─────────────────────────────────────────────────────────────────────────────
+function BleStatusGlobalBanner({
+  isVisible,
+  onDismiss,
+  onEnableBluetooth,
+}: {
+  isVisible: boolean;
+  onDismiss: () => void;
+  onEnableBluetooth: () => void;
+}) {
+  const translateY = useRef(new Animated.Value(-100)).current;
+  const opacity = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (isVisible) {
+      Animated.parallel([
+        Animated.spring(translateY, {
+          toValue: 0,
+          useNativeDriver: true,
+          tension: 100,
+          friction: 10,
+        }),
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(translateY, {
+          toValue: -100,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 0,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+  }, [isVisible, translateY, opacity]);
+
+  if (!isVisible) return null;
+
+  return (
+    <Animated.View
+      style={[
+        styles.globalBanner,
+        {
+          transform: [{ translateY }],
+          opacity,
+        },
+      ]}
+    >
+      <View style={styles.globalBannerContent}>
+        <View style={styles.globalBannerLeft}>
+          <Ionicons name="bluetooth-outline" size={22} color="#fff" />
+          <View style={styles.globalBannerText}>
+            <Text style={styles.globalBannerTitle}>Bluetooth đang tắt</Text>
+            <Text style={styles.globalBannerSubtitle}>
+              Bật Bluetooth để kết nối thiết bị
+            </Text>
+          </View>
+        </View>
+        <View style={styles.globalBannerActions}>
+          <Pressable
+            style={styles.globalBannerBtn}
+            onPress={onEnableBluetooth}
+          >
+            <Text style={styles.globalBannerBtnText}>Bật</Text>
+          </Pressable>
+          <Pressable
+            style={styles.globalBannerDismiss}
+            onPress={onDismiss}
+          >
+            <Ionicons name="close" size={20} color="rgba(255,255,255,0.7)" />
+          </Pressable>
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
+const styles = StyleSheet.create({
+  globalBanner: {
+    position: 'absolute',
+    top: 50, // Below status bar
+    left: 12,
+    right: 12,
+    backgroundColor: '#f97316', // Orange warning
+    borderRadius: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    elevation: 8,
+    zIndex: 9999,
+  },
+  globalBannerContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+  },
+  globalBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+  },
+  globalBannerText: {
+    marginLeft: 10,
+    flex: 1,
+  },
+  globalBannerTitle: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 15,
+  },
+  globalBannerSubtitle: {
+    color: 'rgba(255,255,255,0.85)',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  globalBannerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  globalBannerBtn: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    marginRight: 8,
+  },
+  globalBannerBtnText: {
+    color: '#f97316',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  globalBannerDismiss: {
+    padding: 4,
+  },
+});
 
 export type BleServiceState = {
   // Core state
@@ -34,7 +202,7 @@ export type BleServiceState = {
     timestamp: number;
   }>;
 
-  // Legacy/discovery properties
+  // Legacy/discovery properties - extended with BLE status
   bleRadioState?: 'unknown' | 'off' | 'on' | 'unauthorized';
   scanList: Array<{
     id: string;
@@ -43,6 +211,14 @@ export type BleServiceState = {
     rssi: number;
     serviceUUIDs?: string[];
     manufacturerData?: string[];
+    // BLE Native state machine properties
+    isConnected?: boolean;
+    isConnecting?: boolean;
+    status?: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error';
+    lastHeartRate?: number;
+    lastBattery?: number;
+    lastSpo2?: number;
+    lastSeen?: number;
   }>;
 
   // Event subscription (for compatibility)
@@ -74,6 +250,35 @@ export type DeviceManagerContextValue = {
 
 const DeviceManagerContext = createContext<DeviceManagerContextValue | null>(null);
 
+// Helper function to get unit for metric type
+function getUnitForMetricType(metricType: string): string {
+  switch (metricType.toLowerCase()) {
+    case 'heart_rate':
+    case 'heartrate':
+      return 'bpm';
+    case 'spo2':
+    case 'spo_2':
+    case 'sp02':
+      return '%';
+    case 'temperature':
+    case 'temp':
+      return 'Celsius';
+    case 'blood_pressure':
+    case 'bloodpressure':
+      return 'mmHg';
+    case 'step_count':
+    case 'steps':
+      return 'steps';
+    case 'active_energy_burned':
+    case 'calories':
+      return 'kcal';
+    case 'battery':
+      return '%';
+    default:
+      return 'raw';
+  }
+}
+
 export function useDeviceManagerGlobal(): DeviceManagerContextValue {
   const context = useContext(DeviceManagerContext);
   if (!context) {
@@ -91,6 +296,10 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [payloadLog, setPayloadLog] = useState<BleServiceState['payloadLog']>([]);
   const [bleRadioState, setBleRadioState] = useState<BleServiceState['bleRadioState']>('unknown');
+
+  // Global BLE Banner state - hiện khi Bluetooth tắt và có thiết bị đăng ký
+  const [showGlobalBleBanner, setShowGlobalBleBanner] = useState(false);
+  const [hasRegisteredDevices, setHasRegisteredDevices] = useState(false);
 
   // Health Connect
   const healthConnectService = useHealthConnectStream({ enabled: true });
@@ -112,8 +321,9 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
   const prevConnectedRef = useRef<Set<string>>(new Set());
   const discoveryLogThrottleRef = useRef<number>(0); // Throttle discovery log
-  const discoveryUpdateTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Debounce discovery UI updates
+  const discoveryUpdateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // Debounce discovery UI updates
   const pendingDiscoveryRef = useRef<Map<string, { id: string; name: string; rssi: number }>>(new Map());
+  const bluetoothDisabledRef = useRef(false); // Track if Bluetooth is disabled
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Subscribe to Native BLE events
@@ -123,38 +333,72 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     console.log('[DeviceManagerProvider] Subscribing to Native BLE events');
 
     const unsubState = onBleStateChanged((devices: BleDevice[]) => {
-      // Only log when debugging to reduce console spam
-      // console.log('[DeviceManagerProvider] BLE state changed:', devices);
+      // If Bluetooth is disabled, ignore native events (they're stale/cached)
+      if (bluetoothDisabledRef.current) {
+        console.log('[DeviceManagerProvider] Ignoring BLE state change - Bluetooth disabled');
+        return;
+      }
+
+      console.log('[DeviceManagerProvider] BLE state changed, device count:', devices.length);
+      devices.forEach(d => console.log(`  - ${d.id}: status=${d.status}, isConnected=${d.isConnected}`));
 
       const nowConnected: string[] = [];
+      const nowConnecting: string[] = [];
 
       for (const device of devices) {
-        if (device.connectionState === 'CONNECTED') {
+        // Map native status to connection states
+        // Use isConnected flag for immediate feedback during auto-reconnect
+        if (device.status === 'stable' || device.isConnected) {
           nowConnected.push(device.id);
+        } else if (device.status === 'pending' || device.status === 'stabilizing' || device.status === 'reconnecting' || device.isConnecting) {
+          nowConnecting.push(device.id);
         }
 
         // Push to LiveMetricsContext for Home screen display
-        if (liveMetrics && device.connectionState) {
-          // Only update LiveMetrics if connected/disconnected (skip CONNECTING to reduce UI spam)
-          if (device.connectionState !== 'CONNECTING') {
-            const status = device.connectionState === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED';
-            liveMetrics.setDeviceStatus(device.id, status, device.name, 'ble');
-          }
+        if (liveMetrics && device.status) {
+          const status = (device.status === 'stable' || device.isConnected) ? 'CONNECTED' : 'DISCONNECTED';
+          liveMetrics.setDeviceStatus(device.id, status, device.name, 'ble');
         }
       }
 
       setConnectedDeviceIds(nowConnected);
+      setConnectingDeviceIds(nowConnecting);
       prevConnectedRef.current = new Set(nowConnected);
+
+      // Update scanList with full device info
+      setScanList(devices.map(d => ({
+        id: d.id,
+        name: d.name || d.id,
+        rssi: -100,
+        isConnected: d.status === 'stable' || d.isConnected,
+        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
+        status: d.status,
+        isEnabled: d.isEnabled,
+        lastHeartRate: d.lastHeartRate,
+        lastBattery: d.lastBattery,
+        lastSpo2: d.lastSpo2,
+        lastSeen: d.lastSeen,
+        connectedAt: d.connectedAt,
+        stabilizedAt: d.stabilizedAt,
+      })));
 
       // Update status based on connections
       if (nowConnected.length > 0) {
         setStatus('on');
+      } else if (nowConnecting.length > 0) {
+        setStatus('scanning');
       } else {
         setStatus('idle');
       }
     });
 
-    const unsubData = onBleDataReceived((data) => {
+    const unsubData = onBleDataReceived(async (data) => {
+      // If Bluetooth is disabled, ignore data events
+      if (bluetoothDisabledRef.current) {
+        console.log('[DeviceManagerProvider] Ignoring BLE data - Bluetooth disabled');
+        return;
+      }
+
       console.log('[DeviceManagerProvider] BLE data received:', data);
       setPayloadLog(prev => [
         ...prev,
@@ -166,6 +410,25 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
           timestamp: data.timestamp,
         },
       ].slice(-100));
+
+      // FIX: Insert BLE data into expo-sqlite so SyncManager can sync it
+      try {
+        const payload = {
+          device_id: data.deviceId,
+          device_name: data.deviceName || 'BLE Device',
+          metric_type: data.metricType,
+          payload: {
+            value: data.value,
+            unit: getUnitForMetricType(data.metricType),
+          },
+          unit: getUnitForMetricType(data.metricType),
+          timestamp: data.timestamp,
+        };
+        await expoSqliteService.batchInsert([payload], '');
+        console.log('[DeviceManagerProvider] Inserted BLE data to expo-sqlite:', data.metricType, data.value);
+      } catch (err) {
+        console.warn('[DeviceManagerProvider] Failed to insert BLE data to expo-sqlite:', err);
+      }
 
       // Push to LiveMetricsContext for real-time Home screen display
       if (liveMetrics) {
@@ -198,10 +461,17 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       metricEventEmitter.emitNewPayloads({
         metricType: data.metricType.toUpperCase(),
         source: 'ble',
+        count: 1,
+        timestamp: data.timestamp,
       });
     });
 
     const unsubDiscovery = onBleDeviceDiscovered((device) => {
+      // If Bluetooth is disabled, ignore discovery events
+      if (bluetoothDisabledRef.current) {
+        return;
+      }
+
       // Only log every 5 seconds to avoid spam
       const now = Date.now();
       if (!discoveryLogThrottleRef.current || now - discoveryLogThrottleRef.current > 5000) {
@@ -246,11 +516,28 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     // Initial pull
     const pullInitial = async () => {
       const devices = await NativeBleService.getDevices();
+      console.log('[DeviceManagerProvider] Initial pull, devices:', devices.length);
       if (devices.length > 0) {
-        const connected = devices.filter(d => d.connectionState === 'CONNECTED').map(d => d.id);
+        const connected = devices.filter(d => d.status === 'stable' || d.isConnected).map(d => d.id);
+        const connecting = devices.filter(d => d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting).map(d => d.id);
         setConnectedDeviceIds(connected);
+        setConnectingDeviceIds(connecting);
+        setScanList(devices.map(d => ({
+          id: d.id,
+          name: d.name || d.id,
+        rssi: d.rssi ?? -100,
+        isConnected: d.status === 'stable' || d.isConnected,
+        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
+          status: d.status,
+          isEnabled: d.isEnabled,
+          lastHeartRate: d.lastHeartRate,
+          lastBattery: d.lastBattery,
+          lastSpo2: d.lastSpo2,
+          lastSeen: d.lastSeen,
+          connectedAt: d.connectedAt,
+          stabilizedAt: d.stabilizedAt,
+        })));
         prevConnectedRef.current = new Set(connected);
-        setScanList(devices.map(d => ({ id: d.id, name: d.name, rssi: d.rssi ?? -100 })));
       }
     };
     void pullInitial();
@@ -274,12 +561,54 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       if (nextState === 'active' && (prevState === 'background' || prevState === 'inactive')) {
         console.log('[DeviceManagerProvider] App resumed');
         const devices = await NativeBleService.getDevices();
-        setConnectedDeviceIds(devices.filter(d => d.connectionState === 'CONNECTED').map(d => d.id));
-        setScanList(devices.map(d => ({ id: d.id, name: d.name, rssi: d.rssi ?? -100 })));
+        const connected = devices.filter(d => d.status === 'stable' || d.isConnected).map(d => d.id);
+        const connecting = devices.filter(d => d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting).map(d => d.id);
+        setConnectedDeviceIds(connected);
+        setConnectingDeviceIds(connecting);
+        setScanList(devices.map(d => ({
+          id: d.id,
+          name: d.name || d.id,
+        rssi: d.rssi ?? -100,
+        isConnected: d.status === 'stable' || d.isConnected,
+        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
+          status: d.status,
+          isEnabled: d.isEnabled,
+          lastHeartRate: d.lastHeartRate,
+          lastBattery: d.lastBattery,
+          lastSpo2: d.lastSpo2,
+          lastSeen: d.lastSeen,
+          connectedAt: d.connectedAt,
+          stabilizedAt: d.stabilizedAt,
+        })));
       }
     });
 
     return () => subscription.remove();
+  }, []);
+
+  // Bluetooth state change listener (system-wide)
+  useEffect(() => {
+    const unsubscribe = onBluetoothStateChanged((event) => {
+      console.log('[DeviceManagerProvider] Bluetooth state changed:', event.state, 'isEnabled:', event.isEnabled);
+
+      // Update bleRadioState
+      setBleRadioState(event.isEnabled ? 'on' : 'off');
+
+      if (!event.isEnabled) {
+        // Mark Bluetooth as disabled - ignore subsequent native events
+        bluetoothDisabledRef.current = true;
+        setStatus('off');
+        // Clear connected/connecting devices when Bluetooth is turned off
+        setConnectedDeviceIds([]);
+        setConnectingDeviceIds([]);
+        setScanList([]);
+      } else {
+        // Bluetooth enabled - re-enable native event processing
+        bluetoothDisabledRef.current = false;
+      }
+    });
+
+    return unsubscribe;
   }, []);
 
   // Background task status
@@ -294,16 +623,58 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     return () => clearInterval(interval);
   }, []);
 
+  // Auto-start BLE service on app launch if devices are registered
+  useEffect(() => {
+    const initBleService = async () => {
+      const registered = await devicePersistenceService.getRegisteredDevices();
+      // CRITICAL: Only start service for ENABLED devices to prevent auto-reconnect
+      const enabledDevices = registered.filter(d => d.enabled);
+      if (enabledDevices.length > 0) {
+        console.log('[DeviceManagerProvider] Auto-starting BLE service with', enabledDevices.length, 'devices');
+        await NativeBleService.startService(
+          enabledDevices.map(d => ({ id: d.id, name: d.name }))
+        );
+      } else {
+        console.log('[DeviceManagerProvider] No enabled devices, skipping BLE service start');
+      }
+    };
+
+    void initBleService();
+  }, []);
+
   // ─────────────────────────────────────────────────────────────────────────────
   // BLE Methods (compatibility layer)
   // ─────────────────────────────────────────────────────────────────────────────
 
   const startScan = useCallback(async (): Promise<void> => {
+    console.log('[DeviceManagerProvider] startScan - checking permissions first');
+    
+    // Check BLE permissions
+    const permResult = await blePermissionGuard.checkAll();
+    console.log('[DeviceManagerProvider] Permission check result:', permResult);
+    
+    if (!permResult.canUseBluetooth) {
+      // Request permissions if missing
+      if (permResult.status === 'missing_permissions') {
+        console.log('[DeviceManagerProvider] Requesting permissions...');
+        const reqResult = await blePermissionGuard.requestAllPermissions();
+        console.log('[DeviceManagerProvider] Permission request result:', reqResult);
+        
+        if (!reqResult.granted) {
+          console.log('[DeviceManagerProvider] Permissions denied');
+          setStatus('unauthorized');
+          return;
+        }
+      } else {
+        console.log('[DeviceManagerProvider] No BLE permissions');
+        setStatus('unauthorized');
+        return;
+      }
+    }
+    
     console.log('[DeviceManagerProvider] startScan - calling Native');
     setStatus('scanning');
-    // Clear scan list when starting new scan
     setScanList([]);
-    // Start native discovery
     await NativeBleService.startScan();
   }, []);
 
@@ -315,7 +686,8 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
   const connectById = useCallback(async (deviceId: string): Promise<boolean> => {
     console.log('[DeviceManagerProvider] connectById:', deviceId);
-    const result = await NativeBleService.addDevice(deviceId, deviceId);
+    // Use connect() instead of addDevice() to actually initiate connection
+    const result = await NativeBleService.connect(deviceId, deviceId);
     return result;
   }, []);
 
@@ -335,7 +707,7 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   }, []);
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // Native BLE Methods (NEW)
+  // Native BLE Methods (NEW) - using NativeBleService directly
   // ─────────────────────────────────────────────────────────────────────────────
 
   const addDevice = useCallback(async (deviceId: string, deviceName: string): Promise<boolean> => {
@@ -345,6 +717,14 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
   const removeDevice = useCallback(async (deviceId: string): Promise<boolean> => {
     console.log('[DeviceManagerProvider] removeDevice:', deviceId);
+    
+    // 1. Disable device first (stops auto-reconnect)
+    await NativeBleService.enableDevice(deviceId, false);
+    
+    // 2. Disconnect if connected
+    await NativeBleService.disconnect(deviceId);
+    
+    // 3. Remove from native layer
     return await NativeBleService.removeDevice(deviceId);
   }, []);
 
@@ -355,20 +735,38 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
   const startMonitoring = useCallback(async (): Promise<void> => {
     console.log('[DeviceManagerProvider] startMonitoring');
+    // Start foreground service with registered devices
+    const registered = await devicePersistenceService.getRegisteredDevices();
+    await NativeBleService.startService(
+      registered.map(d => ({ id: d.id, name: d.name }))
+    );
   }, []);
 
   const stopMonitoring = useCallback(async (): Promise<void> => {
     console.log('[DeviceManagerProvider] stopMonitoring');
+    await NativeBleService.stopService();
   }, []);
 
   const refreshDevices = useCallback(async (): Promise<void> => {
     console.log('[DeviceManagerProvider] refreshDevices');
-    const devices = await NativeBleService.getDevices();
-    const connected = devices.filter(d => d.connectionState === 'CONNECTED').map(d => d.id);
-    const connecting = devices.filter(d => d.connectionState === 'CONNECTING').map(d => d.id);
+    const status = await NativeBleService.getServiceStatus();
+    const connected = status.devices.filter(d => d.status === 'stable').map(d => d.id);
+    const connecting = status.devices.filter(d => 
+      d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting'
+    ).map(d => d.id);
+    
     setConnectedDeviceIds(connected);
     setConnectingDeviceIds(connecting);
-    setScanList(devices.map(d => ({ id: d.id, name: d.name, rssi: d.rssi ?? -100 })));
+    
+    // Update scan list with full device info
+    setScanList(status.devices.map(d => ({
+      id: d.id,
+      name: d.name,
+      rssi: -100,
+      isConnected: d.isConnected,
+      isConnecting: d.isConnecting,
+      status: d.status,
+    })));
   }, []);
 
   const triggerSync = useCallback(async (): Promise<boolean> => {
@@ -460,8 +858,58 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     triggerSync,
   }), [bleService, healthConnectService, backgroundTaskStatus]);
 
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Global BLE Banner Logic - hiện khi Bluetooth tắt và có thiết bị đăng ký
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  // Check for registered devices on mount
+  useEffect(() => {
+    const checkRegisteredDevices = async () => {
+      try {
+        const devices = await devicePersistenceService.getRegisteredDevices();
+        setHasRegisteredDevices(devices.length > 0);
+      } catch (e) {
+        console.warn('[DeviceManagerProvider] checkRegisteredDevices failed:', e);
+      }
+    };
+    checkRegisteredDevices();
+  }, []);
+
+  // Show banner when Bluetooth is off and there are registered devices
+  useEffect(() => {
+    if (bleRadioState === 'off' && hasRegisteredDevices) {
+      setShowGlobalBleBanner(true);
+    } else {
+      setShowGlobalBleBanner(false);
+    }
+  }, [bleRadioState, hasRegisteredDevices]);
+
+  // Handle enable Bluetooth - try to enable directly on Android, fallback to settings
+  const handleEnableBluetooth = useCallback(async () => {
+    try {
+      const result = await NativeBleService.enableBluetooth();
+      console.log('[DeviceManagerProvider] enableBluetooth result:', result);
+      if (result === 'error') {
+        // Fallback: open system settings
+        Linking.openSettings();
+      }
+    } catch (e) {
+      console.warn('[DeviceManagerProvider] enableBluetooth failed:', e);
+      Linking.openSettings();
+    }
+  }, []);
+
+  const handleDismissGlobalBanner = useCallback(() => {
+    setShowGlobalBleBanner(false);
+  }, []);
+
   return (
     <DeviceManagerContext.Provider value={value}>
+      <BleStatusGlobalBanner
+        isVisible={showGlobalBleBanner}
+        onDismiss={handleDismissGlobalBanner}
+        onEnableBluetooth={handleEnableBluetooth}
+      />
       {children}
     </DeviceManagerContext.Provider>
   );

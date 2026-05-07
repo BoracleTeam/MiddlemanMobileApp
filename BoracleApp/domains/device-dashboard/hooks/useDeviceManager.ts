@@ -5,15 +5,54 @@
  * All BLE logic is handled by Native layer.
  *
  * Maintains backward compatibility with existing UI components.
+ * 
+ * State Machine Mapping (Native -> UI):
+ * - pending/stabilizing/reconnecting -> 'connecting'
+ * - stable -> 'connected'
+ * - disconnected -> 'disconnected' (enabled=true) or 'off' (enabled=false)
+ * - error -> 'disconnected' (với retry indicator)
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useDeviceManagerGlobal } from '../context/DeviceManagerProvider';
-import { NativeBleService } from '@/domains/ble/core/NativeBleService';
+import { NativeBleService, type BleDevice, type BleConnectionStatus } from '@/domains/ble/core/NativeBleService';
 import { devicePersistenceService } from '../services/DevicePersistenceService';
 import { deviceStateService } from '../services/DeviceStateService';
 import type { DeviceMetricKind } from '../models';
+
+/**
+ * Map BLE connection status from Native to UI connection state
+ */
+function mapNativeStatusToUIState(device: BleDevice): 'connected' | 'connecting' | 'disconnected' | 'off' {
+  // Map Native states to UI states
+  // Priority: use isConnected flag first for immediate feedback
+  if (device.isConnected) {
+    return 'connected';
+  }
+
+  switch (device.status) {
+    case 'stable':
+      return 'connected';
+    case 'pending':
+    case 'stabilizing':
+      // Device is connecting/discovering services
+      return 'connecting';
+    case 'reconnecting':
+      return 'connecting';
+    case 'disconnecting':
+      return 'connecting';
+    case 'disconnected':
+      return device.isEnabled ? 'disconnected' : 'off';
+    case 'error':
+      // Error devices show as disconnected but with retry indicator
+      return device.isEnabled ? 'disconnected' : 'off';
+    default:
+      if (device.isConnecting) return 'connecting';
+      return device.isEnabled ? 'disconnected' : 'off';
+  }
+}
 
 export type { BleServiceState } from '../context/DeviceManagerProvider';
 
@@ -93,17 +132,35 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   // Track previous connected devices for haptic feedback
   const prevConnectedRef = useRef<Set<string>>(new Set());
 
-  // Load registered devices from SQLite on mount
-  useEffect(() => {
-    devicePersistenceService.getRegisteredDevices().then(devices => {
+  // Load registered devices from SQLite on mount and when app resumes
+  const loadRegisteredDevices = useCallback(async () => {
+    try {
+      const devices = await devicePersistenceService.getRegisteredDevices();
       setRegisteredDevices(devices.map(d => ({
         id: d.id,
         name: d.name,
         lastConnectedAt: d.lastConnectedAt,
         enabled: d.enabled,
       })));
-    }).catch(console.warn);
+    } catch (e) {
+      console.warn('[useDeviceManager] Failed to load registered devices:', e);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadRegisteredDevices();
+  }, [loadRegisteredDevices]);
+
+  // Reload registered devices when app resumes (in case device was deleted on another session)
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', async (nextState) => {
+      if (nextState === 'active') {
+        console.log('[useDeviceManager] App resumed - reloading registered devices from SQLite');
+        void loadRegisteredDevices();
+      }
+    });
+    return () => subscription.remove();
+  }, [loadRegisteredDevices]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Computed: discoveredDevices
@@ -132,80 +189,70 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   }, [bleService.scanList]);
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // Computed: managedDevices (với 3 trạng thái)
+  // Computed: managedDevices (với 3 trạng thái + state machine)
   // ─────────────────────────────────────────────────────────────────────────────
+
+  // Native devices from BleService (with full state machine info)
+  const nativeDevices = useMemo<BleDevice[]>(() => {
+    return bleService.scanList.map(d => ({
+      id: d.id,
+      name: d.name || d.id,
+      status: d.status || (d.isConnected ? 'stable' : d.isConnecting ? 'pending' : 'disconnected'),
+      isEnabled: d.isEnabled ?? true,
+      isConnected: d.isConnected ?? false,
+      isConnecting: d.isConnecting ?? false,
+      lastHeartRate: d.lastHeartRate ?? 0,
+      lastBattery: d.lastBattery ?? 0,
+      lastSpo2: d.lastSpo2 ?? 0,
+      lastSeen: d.lastSeen ?? 0,
+      connectedAt: d.connectedAt ?? 0,
+      stabilizedAt: d.stabilizedAt ?? 0,
+      retryCount: d.retryCount ?? 0,
+      lastErrorTime: d.lastErrorTime ?? 0,
+    }));
+  }, [bleService.scanList]);
 
   const managedDevices = useMemo<ManagedDevice[]>(() => {
     const devices: ManagedDevice[] = [];
     const now = Date.now();
     const seenIds = new Set<string>();
 
-    // Native is the source of truth - only show devices that exist in native
-    // Use registeredDevices for metadata (name, battery, etc)
-
-    // 1. Connected devices from native
-    for (const deviceId of bleService.connectedDeviceIds) {
-      if (seenIds.has(deviceId)) continue;
-      seenIds.add(deviceId);
-
-      const reg = registeredDevices.find(d => d.id === deviceId);
-      // Get metadata from scan list if available
-      const scannedDevice = bleService.scanList.find(d => d.id === deviceId);
-      devices.push({
-        id: deviceId,
-        name: reg?.name || scannedDevice?.name || deviceId,
-        connectionState: 'connected',
-        enabled: reg?.enabled ?? true,
-        lastSeenAt: now,
-        isKnown: true,
-        signalStrength: scannedDevice?.rssi ?? null,
-        connectedAt: reg?.lastConnectedAt ?? now,
-      });
-    }
-
-    // 2. Connecting devices from native (show as connecting)
-    for (const deviceId of bleService.connectingDeviceIds) {
-      if (seenIds.has(deviceId)) continue;
-      seenIds.add(deviceId);
-
-      const reg = registeredDevices.find(d => d.id === deviceId);
-      const scannedDevice = bleService.scanList.find(d => d.id === deviceId);
-      devices.push({
-        id: deviceId,
-        name: reg?.name || scannedDevice?.name || deviceId,
-        connectionState: 'connecting' as const,
-        enabled: reg?.enabled ?? true,
-        lastSeenAt: now,
-        isKnown: true,
-        signalStrength: scannedDevice?.rssi ?? null,
-        connectedAt: reg?.lastConnectedAt ?? now,
-      });
-    }
-
-    // 3. Known devices that were connected but now disconnected (show as disconnected)
-    // These are devices that were previously registered
+    // 1. Only show devices that are in registeredDevices (already paired/connected before)
+    // Skip any device that's only in scanList but not registered
     for (const reg of registeredDevices) {
-      if (seenIds.has(reg.id)) continue;
+      seenIds.add(reg.id);
 
-      // Show as disconnected if it's a known device that existed in native before
-      const wasInNative = bleService.connectedDeviceIds.includes(reg.id) ||
-                          bleService.connectingDeviceIds.includes(reg.id);
-      if (wasInNative || reg.lastConnectedAt) {
-        // Phân biệt: enabled=true (ngoài tầm), enabled=false (user tự tắt)
-        devices.push({
-          id: reg.id,
-          name: reg.name || reg.id,
-          connectionState: reg.enabled ? 'disconnected' as const : 'off' as const,
-          enabled: reg.enabled,
-          lastSeenAt: reg.lastConnectedAt ?? now,
-          isKnown: true,
-          connectedAt: reg.lastConnectedAt ?? undefined,
-        });
+      // Find matching native device
+      const nativeDevice = nativeDevices.find(d => d.id === reg.id);
+
+      // Determine UI state based on native status if available
+      let uiState: ManagedDevice['connectionState'];
+      if (nativeDevice) {
+        uiState = mapNativeStatusToUIState(nativeDevice);
+      } else if (reg.enabled) {
+        // Not in native list but registered and enabled -> out of range
+        uiState = 'disconnected';
+      } else {
+        // Not in native list and disabled -> paused
+        uiState = 'off';
       }
+
+      devices.push({
+        id: reg.id,
+        name: nativeDevice?.name || reg.name || reg.id,
+        connectionState: uiState,
+        enabled: nativeDevice?.isEnabled ?? reg.enabled,
+        batteryPct: nativeDevice?.lastBattery > 0 ? nativeDevice.lastBattery : undefined,
+        lastSeenAt: nativeDevice?.lastSeen > 0 ? nativeDevice.lastSeen : (reg.lastConnectedAt ?? now),
+        isKnown: true,
+        signalStrength: null,
+        connectedAt: nativeDevice?.connectedAt > 0 ? nativeDevice.connectedAt : (reg.lastConnectedAt ?? undefined),
+        metricKinds: [],
+      });
     }
 
     return devices;
-  }, [bleService.connectedDeviceIds, bleService.connectingDeviceIds, bleService.scanList, registeredDevices]);
+  }, [nativeDevices, registeredDevices]);
 
   // Track connection stability before registering to SQLite
   const connectionStabilityRef = useRef<Map<string, {
@@ -429,27 +476,34 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   const removeDevice = useCallback(async (deviceId: string) => {
     console.log('[useDeviceManager] removeDevice:', deviceId);
 
-    // 1. Disconnect first
+    // 1. Disable device first (stops auto-reconnect in native layer)
+    try {
+      await bleService.enableDevice(deviceId, false);
+    } catch (e) {
+      console.warn('[useDeviceManager] enableDevice(false) failed:', e);
+    }
+
+    // 2. Disconnect if connected
     try {
       await bleService.disconnect(deviceId);
     } catch (e) {
       console.warn('[useDeviceManager] disconnect failed:', e);
     }
 
-    // 2. Remove from native layer
+    // 3. Remove from SQLite persistence (deleteDevice)
     try {
-      await bleService.removeDevice(deviceId);
+      await devicePersistenceService.deleteDevice(deviceId);
     } catch (e) {
-      console.warn('[useDeviceManager] native remove failed:', e);
+      console.warn('[useDeviceManager] SQLite deleteDevice failed:', e);
     }
 
-    // 3. Remove from registered devices (SQLite) for cleanup
+    // 4. Remove from registered devices state (for UI)
     setRegisteredDevices(prev => prev.filter(d => d.id !== deviceId));
 
-    // 4. Refresh native state to update UI
+    // 5. Refresh native state to update UI
     await bleService.refreshDevices();
 
-    // 5. Refresh deviceStateService to sync knownDeviceIds (for BackgroundMonitor)
+    // 6. Refresh deviceStateService to sync knownDeviceIds (for BackgroundMonitor)
     await deviceStateService.initialize();
   }, [bleService]);
 

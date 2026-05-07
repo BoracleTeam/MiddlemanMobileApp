@@ -1,17 +1,18 @@
 /**
- * Database migration and initialization logic using Native SQLite.
+ * Database migration and initialization logic using Expo SQLite.
  * Handles schema versioning, table creation, and index setup.
  */
 
-import { NativeModules, Platform } from 'react-native';
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 import {
-  CREATE_INDEXES,
-  CREATE_PAYLOADS_TABLE,
-  CREATE_SYNC_RUNTIME_STATE_TABLE,
-  CREATE_USER_PROFILES_TABLE,
+  CREATE_OFFLINE_QUEUE_TABLE,
+  CREATE_SYNC_CONFLICTS_TABLE,
+  CREATE_ACTION_LOGS_TABLE,
+  CREATE_HEALTH_ANALYTICS_TABLE,
+  CREATE_ANALYTICS_DOWNSAMPLE_STATE_TABLE,
+  HEALTH_ANALYTICS_TABLE,
+  ANALYTICS_DOWNSAMPLE_STATE_TABLE,
 } from './DatabaseSchema';
-
-const { NativeSqliteModule } = NativeModules;
 
 export class DatabaseMigration {
   private static sharedInitialized = false;
@@ -34,19 +35,17 @@ export class DatabaseMigration {
 
   private async initInternal(): Promise<void> {
     try {
-      if (Platform.OS !== 'android') {
-        console.warn('[DatabaseMigration] Native SQLite only supports Android');
-        return;
-      }
+      // Initialize expo-sqlite (creates tables if not exist)
+      await expoSqliteService.init();
 
-      // Call native to create tables
-      await NativeSqliteModule.ensureTable();
+      // Create additional system service tables
+      await this.createSystemServiceTables();
 
       // Seed demo data if empty
       await this.seedDemoPayloadsIfEmpty();
 
       DatabaseMigration.sharedInitialized = true;
-      console.log('[DatabaseMigration] Schema initialized successfully via Native SQLite');
+      console.log('[DatabaseMigration] Schema initialized successfully via Expo SQLite');
     } catch (e) {
       DatabaseMigration.sharedInitialized = false;
       console.error('[DatabaseMigration] Failed to initialize schema:', e);
@@ -57,23 +56,74 @@ export class DatabaseMigration {
   }
 
   /**
-   * Get database instance - returns null as we're using native module
+   * Create system service tables (offline_queue, sync_conflicts, action_logs)
    */
-  getDatabase(): null {
-    return null;
+  private async createSystemServiceTables(): Promise<void> {
+    try {
+      // Create offline_queue table
+      await expoSqliteService.executeSql(CREATE_OFFLINE_QUEUE_TABLE);
+      console.log('[DatabaseMigration] Created offline_queue table');
+
+      // Create sync_conflicts table
+      await expoSqliteService.executeSql(CREATE_SYNC_CONFLICTS_TABLE);
+      console.log('[DatabaseMigration] Created sync_conflicts table');
+
+      // Create action_logs table
+      await expoSqliteService.executeSql(CREATE_ACTION_LOGS_TABLE);
+      console.log('[DatabaseMigration] Created action_logs table');
+
+      // Create health_analytics table
+      await expoSqliteService.executeSql(CREATE_HEALTH_ANALYTICS_TABLE);
+      console.log('[DatabaseMigration] Created health_analytics table');
+
+      // Create analytics_downsample_state table
+      await expoSqliteService.executeSql(CREATE_ANALYTICS_DOWNSAMPLE_STATE_TABLE);
+      console.log('[DatabaseMigration] Created analytics_downsample_state table');
+
+      // Create indexes
+      const indexes = [
+        'CREATE INDEX IF NOT EXISTS idx_queue_status ON offline_queue(status)',
+        'CREATE INDEX IF NOT EXISTS idx_queue_timestamp ON offline_queue(timestamp)',
+        'CREATE INDEX IF NOT EXISTS idx_conflicts_status ON sync_conflicts(status)',
+        'CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON action_logs(timestamp)',
+        'CREATE INDEX IF NOT EXISTS idx_logs_level ON action_logs(level)',
+        'CREATE INDEX IF NOT EXISTS idx_logs_session ON action_logs(session_id)',
+        // Health Analytics Indexes
+        `CREATE INDEX IF NOT EXISTS idx_analytics_lookup ON ${HEALTH_ANALYTICS_TABLE}(metric_key, period_type, period_start)`,
+        `CREATE INDEX IF NOT EXISTS idx_analytics_period ON ${HEALTH_ANALYTICS_TABLE}(period_type, period_start)`,
+        `CREATE INDEX IF NOT EXISTS idx_analytics_metric_period ON ${HEALTH_ANALYTICS_TABLE}(metric_key, period_start)`,
+        `CREATE INDEX IF NOT EXISTS idx_downsample_state ON ${ANALYTICS_DOWNSAMPLE_STATE_TABLE}(metric_key, period_type)`,
+      ];
+
+      for (const indexSql of indexes) {
+        await expoSqliteService.executeSql(indexSql);
+      }
+
+      console.log('[DatabaseMigration] Created system service indexes');
+    } catch (e) {
+      console.error('[DatabaseMigration] Failed to create system service tables:', e);
+      // Don't throw - tables might already exist
+    }
+  }
+
+  /**
+   * Get database instance - returns expo-sqlite service
+   */
+  getDatabase() {
+    return expoSqliteService;
   }
 
   /**
    * Check if database is initialized.
    */
   isInitialized(): boolean {
-    return DatabaseMigration.sharedInitialized;
+    return DatabaseMigration.sharedInitialized || expoSqliteService.isReady();
   }
 
   private async seedDemoPayloadsIfEmpty(): Promise<void> {
     try {
       // Check if we have data
-      const count = await NativeSqliteModule.getUnsyncedCount(null);
+      const count = await expoSqliteService.getUnsyncedCount(undefined);
       if (count > 0) {
         console.log('[DatabaseMigration] Database already has data, skipping seed');
         return;
@@ -188,8 +238,8 @@ export class DatabaseMigration {
         });
       });
 
-      // Batch insert via native
-      await NativeSqliteModule.batchInsert(JSON.stringify(payloads), '');
+      // Batch insert via expo-sqlite
+      await expoSqliteService.batchInsert(payloads, '');
 
       console.log(`[DatabaseMigration] Seeded ${payloads.length} demo payloads`);
     } catch (e) {

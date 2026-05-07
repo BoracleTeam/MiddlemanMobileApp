@@ -1,146 +1,201 @@
 /**
  * HealthConnectBridge.ts
  *
- * TypeScript wrapper for HealthConnectModule (Android).
- * Chỉ dùng để check permissions và availability.
- * Sync data được thực hiện qua WorkManager (HealthConnectWorkManagerBridge).
+ * JS-only bridge using react-native-health-connect v3 API.
  */
+import { Platform, AppState } from 'react-native';
+import {
+  initialize,
+  isAvailable,
+  requestPermission,
+  getGrantedPermissions,
+  revokeAllPermissions,
+} from 'react-native-health-connect';
+import { getSdkStatus, SdkAvailabilityStatus } from 'react-native-health-connect';
+import { isHealthConnectInstalled } from './HealthConnectSettingsModule';
 
-import { NativeModules, Platform } from "react-native";
-
-export type HealthConnectStatus = "AVAILABLE" | "NOT_INSTALLED" | "UPDATE_REQUIRED" | "UNKNOWN" | "ERROR";
-
+export type HealthConnectStatus = 'available' | 'unavailable' | 'update_required' | 'unknown';
+export type SyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'permission_required';
 export type HealthConnectSdkStatus = {
-  status: HealthConnectStatus;
+  status: 'AVAILABLE' | 'NOT_AVAILABLE' | 'NOT_INSTALLED' | 'NOT_SUPPORTED' | 'UNKNOWN';
   installed: boolean;
 };
 
-export type HealthConnectPermissionResult = {
-  grantedPermissions: string[];
-  hasAllPermissions: boolean;
-};
-
-const { HealthConnectModule } = NativeModules as {
-  HealthConnectModule?: HealthConnectModuleNative;
-};
-
-const isAndroid = Platform.OS === "android";
-
-// ─── Native Module Interface ──────────────────────────────────────────────────
-
-interface HealthConnectModuleNative {
-  isAvailable(): Promise<boolean>;
-  getSdkStatus(): Promise<HealthConnectSdkStatus>;
-  checkPermissions(): Promise<HealthConnectPermissionResult>;
-  requestPermissions(permissions: string[]): Promise<{ needsRequest: boolean; requiredPermissions: string[] }>;
-  getPermissionsRequired(): Promise<string[]>;
-  startService(): Promise<boolean>;
-  stopService(): Promise<boolean>;
-  isRunning(): Promise<boolean>;
-  triggerImmediateRead(): Promise<boolean>;
-  setConfig(readIntervalMs: number, lookbackMinutes: number): Promise<boolean>;
+export interface HealthConnectState {
+  isEnabled: boolean;
+  lastSyncTime: number;
+  state: SyncState;
+  recordsToday: number;
 }
 
-// ─── Health Connect Availability ─────────────────────────────────────────────
+export interface HealthConnectPermissionResult {
+  hasAllPermissions: boolean;
+  grantedPermissions: string[];
+  requiredPermissions: string[];
+}
 
-/**
- * Check if Health Connect is available on this device.
- */
+const REQUIRED_PERMISSIONS = [
+  { accessType: 'read' as const, recordType: 'ActiveCaloriesBurned' },
+  { accessType: 'read' as const, recordType: 'Steps' },
+  { accessType: 'read' as const, recordType: 'HeartRate' },
+  { accessType: 'read' as const, recordType: 'SleepSession' },
+  { accessType: 'read' as const, recordType: 'BodyTemperature' },
+  { accessType: 'read' as const, recordType: 'BloodPressure' },
+  { accessType: 'read' as const, recordType: 'BloodGlucose' },
+  { accessType: 'read' as const, recordType: 'OxygenSaturation' },
+  { accessType: 'read' as const, recordType: 'Height' },
+  { accessType: 'read' as const, recordType: 'Weight' },
+];
+
+const isAndroid = Platform.OS === 'android';
+
+// ─── Availability ─────────────────────────────────────────────────────────────
+
 export async function isHealthConnectAvailable(): Promise<boolean> {
-  if (!isAndroid || !HealthConnectModule) return false;
+  if (!isAndroid) return false;
   try {
-    return await HealthConnectModule.isAvailable();
+    return await isAvailable();
   } catch (err) {
-    console.warn("[HealthConnectBridge] isAvailable failed:", err);
+    console.warn('[HealthConnectBridge] isAvailable failed:', err);
     return false;
   }
 }
 
-/**
- * Get detailed Health Connect SDK status.
- */
-export async function getHealthConnectSdkStatus(): Promise<HealthConnectSdkStatus | null> {
-  if (!isAndroid || !HealthConnectModule) return null;
+export async function getHealthConnectSdkStatus(): Promise<HealthConnectSdkStatus> {
+  if (!isAndroid) {
+    return { status: 'NOT_AVAILABLE', installed: false };
+  }
   try {
-    return await HealthConnectModule.getSdkStatus();
+    // Initialize first
+    await ensureInitialized();
+    const status = await getSdkStatus();
+    const installed = await isHealthConnectInstalled();
+
+    // getSdkStatus returns a NUMBER: 1=SDK_UNAVAILABLE, 2=SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED, 3=SDK_AVAILABLE
+    let sdkStatus: HealthConnectSdkStatus['status'] = 'UNKNOWN';
+    const statusNum = Number(status);
+    if (statusNum === SdkAvailabilityStatus.SDK_AVAILABLE) {
+      sdkStatus = 'AVAILABLE';
+    } else if (statusNum === SdkAvailabilityStatus.SDK_UNAVAILABLE) {
+      sdkStatus = 'NOT_AVAILABLE';
+    } else if (statusNum === SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) {
+      sdkStatus = 'UPDATE_REQUIRED';
+    } else {
+      console.log('[HealthConnectBridge] Unknown SDK status number:', statusNum);
+    }
+
+    return {
+      status: sdkStatus,
+      installed,
+    };
   } catch (err) {
-    console.warn("[HealthConnectBridge] getSdkStatus failed:", err);
-    return null;
+    console.warn('[HealthConnectBridge] getSdkStatus failed:', err);
+    return { status: 'UNKNOWN', installed: false };
   }
 }
 
-// ─── Permissions ────────────────────────────────────────────────────────────
+// ─── Permissions ─────────────────────────────────────────────────────────────
 
-/**
- * Check which Health Connect permissions are currently granted.
- */
 export async function checkHealthConnectPermissions(): Promise<HealthConnectPermissionResult | null> {
-  if (!isAndroid || !HealthConnectModule) return null;
+  if (!isAndroid) return null;
   try {
-    return await HealthConnectModule.checkPermissions();
+    const granted = await getGrantedPermissions();
+    const grantedSet = new Set(granted.map(p => `${p.accessType}:${p.recordType}`));
+
+    // Check core permissions - if these are granted, we can sync
+    const corePermissions = REQUIRED_PERMISSIONS.filter(p =>
+      ['Steps', 'HeartRate', 'SleepSession', 'ActiveCaloriesBurned'].includes(p.recordType)
+    );
+
+    const allGranted = corePermissions.every(
+      p => grantedSet.has(`${p.accessType}:${p.recordType}`)
+    );
+
+    return {
+      hasAllPermissions: allGranted,
+      grantedPermissions: granted.map(p => `${p.accessType}:${p.recordType}`),
+      requiredPermissions: REQUIRED_PERMISSIONS.map(p => `${p.accessType}:${p.recordType}`),
+    };
   } catch (err) {
-    console.warn("[HealthConnectBridge] checkPermissions failed:", err);
+    console.warn('[HealthConnectBridge] checkPermissions failed:', err);
     return null;
   }
 }
 
-/**
- * Get the list of required Health Connect permissions.
- */
-export async function getHealthConnectRequiredPermissions(): Promise<string[]> {
-  if (!isAndroid || !HealthConnectModule) return [];
-  try {
-    return await HealthConnectModule.getPermissionsRequired();
-  } catch (err) {
-    console.warn("[HealthConnectBridge] getPermissionsRequired failed:", err);
-    return [];
-  }
-}
-
-/**
- * Request Health Connect permissions.
- */
-export async function requestHealthConnectPermissions(): Promise<{ needsRequest: boolean; requiredPermissions: string[] } | null> {
-  if (!isAndroid || !HealthConnectModule) return null;
-  try {
-    return await HealthConnectModule.requestPermissions([]);
-  } catch (err) {
-    console.warn("[HealthConnectBridge] requestPermissions failed:", err);
-    return null;
-  }
-}
-
-// ─── Utility Functions ───────────────────────────────────────────────────────
-
-/**
- * Check if all required permissions are granted.
- */
 export async function hasAllHealthConnectPermissions(): Promise<boolean> {
   const result = await checkHealthConnectPermissions();
   return result?.hasAllPermissions ?? false;
 }
 
-/**
- * Full setup check - returns everything needed to decide next steps.
- */
-export async function getHealthConnectSetupStatus(): Promise<{
-  available: boolean;
-  installed: boolean;
-  hasPermissions: boolean;
-  serviceRunning: boolean;
-  status: HealthConnectStatus | null;
-}> {
-  const [available, sdkStatus, permissions] = await Promise.all([
-    isHealthConnectAvailable(),
-    getHealthConnectSdkStatus(),
-    checkHealthConnectPermissions(),
-  ]);
+export async function requestHealthConnectPermissions(): Promise<boolean> {
+  if (!isAndroid) return false;
+  try {
+    const granted = await requestPermission(REQUIRED_PERMISSIONS);
+    console.log('[HealthConnectBridge] Granted permissions:', granted);
+    return granted.length > 0;
+  } catch (err) {
+    console.warn('[HealthConnectBridge] requestPermission failed:', err);
+    return false;
+  }
+}
+
+// ─── State ──────────────────────────────────────────────────────────────────
+
+export async function getHealthConnectState(): Promise<HealthConnectState | null> {
+  if (!isAndroid) return null;
+  const available = await isHealthConnectAvailable();
+  const perms = await checkHealthConnectPermissions();
 
   return {
-    available,
-    installed: sdkStatus?.installed ?? false,
-    hasPermissions: permissions?.hasAllPermissions ?? false,
-    serviceRunning: false, // Foreground service deprecated - use WorkManager instead
-    status: sdkStatus?.status ?? null,
+    isEnabled: available && (perms?.hasAllPermissions ?? false),
+    lastSyncTime: 0,
+    state: perms?.hasAllPermissions ? 'idle' : 'permission_required',
+    recordsToday: 0,
+  };
+}
+
+// ─── Events ─────────────────────────────────────────────────────────────────
+
+type StateCallback = (state: HealthConnectState) => void;
+const stateChangeListeners = new Set<StateCallback>();
+let initialized = false;
+
+async function ensureInitialized() {
+  if (initialized) return;
+  try {
+    await initialize();
+    initialized = true;
+  } catch (err) {
+    console.warn('[HealthConnectBridge] init failed:', err);
+  }
+}
+
+export { ensureInitialized };
+
+export function onHealthConnectStateChanged(callback: StateCallback): () => void {
+  ensureInitialized();
+  stateChangeListeners.add(callback);
+  return () => stateChangeListeners.delete(callback);
+}
+
+export function useHealthConnectStateSync(onStateChange: StateCallback): () => void {
+  ensureInitialized();
+
+  const unsubscribe = onHealthConnectStateChanged(onStateChange);
+
+  const subscription = AppState.addEventListener('change', async (state) => {
+    if (state === 'active') {
+      const hcState = await getHealthConnectState();
+      if (hcState) onStateChange(hcState);
+    }
+  });
+
+  getHealthConnectState().then((hcState) => {
+    if (hcState) onStateChange(hcState);
+  });
+
+  return () => {
+    unsubscribe();
+    subscription.remove();
   };
 }

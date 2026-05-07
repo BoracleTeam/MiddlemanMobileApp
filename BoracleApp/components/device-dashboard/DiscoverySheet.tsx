@@ -1,8 +1,9 @@
 /**
- * DiscoverySheet - Modal for scanning and pairing BLE devices.
+ * DiscoverySheet - Bottom sheet for scanning and pairing BLE devices.
+ * Auto-scans for 5 seconds when opened, then stops.
  */
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
   FlatList,
@@ -12,7 +13,6 @@ import {
   Text,
   View,
 } from "react-native";
-
 import type { DiscoveryDevice } from "@/domains/device-dashboard/models";
 import { dashboardStyles as s } from "./DashboardStyles";
 import type { DashboardTheme } from "./DashboardTheme";
@@ -29,7 +29,10 @@ type DiscoverySheetProps = {
   onClose: () => void;
   onPair: (deviceId: string) => void;
   onScan: () => void;
+  onStopScan: () => void; // Callback to stop scanning
 };
+
+const SCAN_DURATION_SECONDS = 5;
 
 export function DiscoverySheet({
   visible,
@@ -43,10 +46,58 @@ export function DiscoverySheet({
   onClose,
   onPair,
   onScan,
+  onStopScan,
 }: DiscoverySheetProps) {
   const pulse = useRef(new Animated.Value(1)).current;
+  const [countdown, setCountdown] = useState(SCAN_DURATION_SECONDS);
+  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const vi = language === "vi";
 
+  // Start auto-scan when sheet opens
+  const startAutoScan = useCallback(() => {
+    setCountdown(SCAN_DURATION_SECONDS);
+    onScan();
+
+    // Clear any existing interval
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+    }
+
+    // Start countdown
+    countdownIntervalRef.current = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) {
+          // Stop scanning when countdown reaches 0
+          if (countdownIntervalRef.current) {
+            clearInterval(countdownIntervalRef.current);
+            countdownIntervalRef.current = null;
+          }
+          // Call the stop scan callback
+          onStopScan();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  }, [onScan, onStopScan]);
+
+  // Stop countdown when scanning stops or sheet closes
+  const stopCountdown = useCallback(() => {
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (visible && !scanning) {
+      // Auto-start scan when sheet opens
+      startAutoScan();
+    }
+    return () => stopCountdown();
+  }, [visible, scanning, startAutoScan, stopCountdown]);
+
+  // Pulse animation
   useEffect(() => {
     if (!visible || !scanning) return;
     const animation = Animated.loop(
@@ -66,6 +117,11 @@ export function DiscoverySheet({
     animation.start();
     return () => animation.stop();
   }, [pulse, scanning, visible]);
+
+  // Handle manual scan (tap countdown)
+  const handleScanMore = () => {
+    startAutoScan();
+  };
 
   const renderDevice = (device: DiscoveryDevice) => {
     const isConnecting = connectingDeviceIds?.includes(device.id) ?? false;
@@ -161,46 +217,81 @@ export function DiscoverySheet({
                 style={[s.sheetTitle, { color: ui.textPrimary }]}
               >
                 {vi
-                  ? "Thiết bị phát hiện được"
-                  : "Discovered Devices"}
+                  ? "Thiết bị Bluetooth"
+                  : "Bluetooth Devices"}
               </Text>
               <Pressable
                 onPress={onClose}
                 style={s.sheetClose}
               >
                 <MaterialIcons
-                  name="close"
-                  size={24}
+                  name="keyboard-arrow-down"
+                  size={28}
                   color={ui.textSecondary}
                 />
               </Pressable>
             </View>
+
+            {/* Scanning Status with Countdown */}
             <Pressable
-              style={s.scanIndicator}
-              onPress={scanning ? undefined : onScan}
-              disabled={scanning}
+              style={[s.scanStatusContainer, { backgroundColor: scanning ? `${ui.accent}15` : `${ui.neutral}10` }]}
+              onPress={scanning ? undefined : handleScanMore}
             >
-              <Animated.View style={{ transform: [{ scale: scanning ? pulse : 1 }] }}>
-                <View
-                  style={[
-                    s.scanDot,
-                    {
-                      backgroundColor: scanning
-                        ? ui.accent
-                        : ui.neutral,
-                    },
-                  ]}
-                />
-              </Animated.View>
-              <Text style={[s.scanText, { color: ui.textSecondary }]}>
-                {scanning
-                  ? vi
-                    ? "Đang quét..."
-                    : "Scanning..."
-                  : vi
-                    ? "Quét lại thiết bị"
-                    : "Tap to retry scan"}
-              </Text>
+              <View style={s.scanStatusLeft}>
+                <Animated.View style={{ transform: [{ scale: scanning ? pulse : 1 }] }}>
+                  <View
+                    style={[
+                      s.scanDot,
+                      {
+                        backgroundColor: scanning
+                          ? ui.accent
+                          : ui.neutral,
+                      },
+                    ]}
+                  />
+                </Animated.View>
+                <View style={s.scanStatusText}>
+                  <Text style={[s.scanStatusTitle, { color: ui.textPrimary }]}>
+                    {scanning
+                      ? vi
+                        ? "Đang dò thiết bị..."
+                        : "Scanning..."
+                      : countdown > 0 && devices.length === 0
+                        ? vi
+                          ? "Dò tiếp"
+                          : "Scan more"
+                        : vi
+                          ? "Hoàn tất"
+                          : "Done"}
+                  </Text>
+                  <Text style={[s.scanStatusSub, { color: ui.textSecondary }]}>
+                    {scanning
+                      ? vi
+                        ? `Đang tìm... ${countdown}s`
+                        : `Searching... ${countdown}s`
+                      : devices.length > 0
+                        ? vi
+                          ? `${devices.length} thiết bị tìm thấy`
+                          : `${devices.length} devices found`
+                        : vi
+                          ? "Nhấn để dò thêm"
+                          : "Tap to scan more"}
+                  </Text>
+                </View>
+              </View>
+              <View style={s.scanCountdown}>
+                {scanning ? (
+                  <Text style={[s.countdownText, { color: ui.accent }]}>
+                    {countdown}
+                  </Text>
+                ) : (
+                  <MaterialIcons
+                    name="refresh"
+                    size={24}
+                    color={ui.accent}
+                  />
+                )}
+              </View>
             </Pressable>
           </View>
 

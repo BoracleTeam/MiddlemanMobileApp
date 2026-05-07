@@ -17,6 +17,9 @@ const PERM_KEYS = {
 // BLE app-level enable flag — controls whether BLE scanning runs in this app
 const BLE_ENABLED_KEY = 'boracle.pref.ble.enabled';
 
+// Health Connect app-level enable flag — controls whether HC sync is allowed
+const HC_ENABLED_KEY = 'boracle.pref.healthconnect.enabled';
+
 export type PermissionKey = keyof typeof PERM_KEYS;
 
 export async function getLanguagePreference(): Promise<AppLanguage> {
@@ -92,4 +95,13 @@ export async function getBleAppEnabled(): Promise<boolean> {
 
 export async function setBleAppEnabled(enabled: boolean): Promise<void> {
   await AsyncStorage.setItem(BLE_ENABLED_KEY, String(enabled));
+}
+
+export async function getHealthConnectEnabled(): Promise<boolean> {
+  const value = await AsyncStorage.getItem(HC_ENABLED_KEY);
+  return value !== 'false'; // defaults to true
+}
+
+export async function setHealthConnectEnabled(enabled: boolean): Promise<void> {
+  await AsyncStorage.setItem(HC_ENABLED_KEY, String(enabled));
 }

@@ -7,15 +7,13 @@
  * 3. Loading cached known devices on app start for auto-reconnect
  * 4. Marking last_connected_at on successful connection events
  *
- * Uses NativeSqliteModule for SQLite access (no expo-sqlite dependency).
+ * Uses ExpoSqliteService for SQLite access.
  */
 
-import { NativeModules } from 'react-native';
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 import { apiCall } from '@/services/apiClient';
 import { deviceEventEmitter } from '@/shared/events/DeviceEventEmitter';
 import { getAuthCredentials } from '@/services/tokenManager';
-
-const { NativeSqliteModule } = NativeModules;
 
 export type RegisteredDeviceSourceType = 'ble' | 'healthkit' | 'healthconnect';
 
@@ -69,18 +67,8 @@ type ApiUserSourceResponse = {
   updatedAt: string;
 };
 
-const TABLE = 'registered_devices';
-const HEALTH_TABLE = 'health_platforms';
-
-// Type for NativeSqliteModule
-interface NativeSqliteModuleType {
-  runAsync(query: string, args: (string | number | null)[]): Promise<unknown[] | boolean>;
-  getFirstAsync(query: string, args: (string | number | null)[]): Promise<Record<string, unknown> | null>;
-  getAllAsync(query: string, args: (string | number | null)[]): Promise<Record<string, unknown>[]>;
-  databaseExists(): Promise<boolean>;
-}
-
-const sqlite = NativeSqliteModule as NativeSqliteModuleType | undefined;
+const REGISTERED_DEVICES_TABLE = 'registered_devices';
+const HEALTH_PLATFORMS_TABLE = 'health_platforms';
 
 export class DevicePersistenceService {
   private static sharedInstance: DevicePersistenceService | null = null;
@@ -102,15 +90,13 @@ export class DevicePersistenceService {
     }
 
     this.initPromise = (async () => {
-      if (!sqlite) {
-        console.warn('[DevicePersistence] NativeSqliteModule not available');
-        return;
-      }
-
       try {
+        // Initialize expo-sqlite database
+        await expoSqliteService.init();
+
         // Create BLE devices table
-        await sqlite.runAsync(`
-          CREATE TABLE IF NOT EXISTS ${TABLE} (
+        await expoSqliteService.executeSql(`
+          CREATE TABLE IF NOT EXISTS ${REGISTERED_DEVICES_TABLE} (
             id TEXT PRIMARY KEY,
             last_known_ble_id TEXT,
             serial_number TEXT,
@@ -125,8 +111,8 @@ export class DevicePersistenceService {
         `, []);
 
         // Create health platforms table
-        await sqlite.runAsync(`
-          CREATE TABLE IF NOT EXISTS ${HEALTH_TABLE} (
+        await expoSqliteService.executeSql(`
+          CREATE TABLE IF NOT EXISTS ${HEALTH_PLATFORMS_TABLE} (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             source_type TEXT NOT NULL,
@@ -137,15 +123,8 @@ export class DevicePersistenceService {
           )
         `, []);
 
-        // Migration: add user_id column to health_platforms if it doesn't exist
-        try {
-          await sqlite.getFirstAsync(`SELECT user_id FROM ${HEALTH_TABLE} LIMIT 0`, []);
-        } catch {
-          await sqlite.runAsync(`ALTER TABLE ${HEALTH_TABLE} ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`, []);
-        }
-
         this.initialized = true;
-        console.log('[DevicePersistence] Initialized with Native SQLite');
+        console.log('[DevicePersistence] Initialized with Expo SQLite');
       } catch (e) {
         console.error('[DevicePersistence] Init failed:', e);
       }
@@ -169,29 +148,28 @@ export class DevicePersistenceService {
     const credentials = await getAuthCredentials();
     const userId = credentials?.userId?.toString() ?? '';
 
-    const existing = await sqlite?.getFirstAsync(
-      `SELECT id, enabled, user_id FROM ${HEALTH_TABLE} WHERE id = ?`,
-      [platform.id]
-    );
+    // Check if platform exists
+    const existing = await this.getHealthPlatformById(platform.id);
 
     if (existing) {
-      if (existing.user_id === userId) {
-        await sqlite?.runAsync(
-          `UPDATE ${HEALTH_TABLE} SET name = ?, source_type = ?, enabled = ?, last_sync_at = ? WHERE id = ? AND user_id = ?`,
-          [platform.name, platform.sourceType, isEnabled ? 1 : 0, null, platform.id, userId]
-        );
-      } else {
-        await sqlite?.runAsync(
-          `UPDATE ${HEALTH_TABLE} SET name = ?, source_type = ?, user_id = ?, enabled = ?, last_sync_at = ? WHERE id = ?`,
-          [platform.name, platform.sourceType, userId, isEnabled ? 1 : 0, null, platform.id]
-        );
-      }
+      await expoSqliteService.executeSql(
+        `UPDATE ${HEALTH_PLATFORMS_TABLE} SET name = ?, source_type = ?, enabled = ?, last_sync_at = ? WHERE id = ?`,
+        [platform.name, platform.sourceType, isEnabled ? 1 : 0, null, platform.id]
+      );
     } else {
-      await sqlite?.runAsync(
-        `INSERT INTO ${HEALTH_TABLE} (id, name, source_type, enabled, last_sync_at, registered_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      await expoSqliteService.executeSql(
+        `INSERT INTO ${HEALTH_PLATFORMS_TABLE} (id, name, source_type, enabled, last_sync_at, registered_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [platform.id, platform.name, platform.sourceType, isEnabled ? 1 : 0, null, now, userId]
       );
     }
+  }
+
+  private async getHealthPlatformById(platformId: string): Promise<any> {
+    const rows = await expoSqliteService.executeSql(
+      `SELECT * FROM ${HEALTH_PLATFORMS_TABLE} WHERE id = ?`,
+      [platformId]
+    ) as any[];
+    return rows?.[0] ?? null;
   }
 
   async getHealthPlatforms(): Promise<HealthPlatform[]> {
@@ -199,12 +177,12 @@ export class DevicePersistenceService {
     const credentials = await getAuthCredentials();
     const userId = credentials?.userId?.toString() ?? '';
 
-    const rows = await sqlite?.getAllAsync(
-      `SELECT * FROM ${HEALTH_TABLE} WHERE user_id = ? OR user_id = '' OR user_id = '__LEGACY__' OR user_id = 'anonymous'`,
+    const rows = await expoSqliteService.executeSql(
+      `SELECT * FROM ${HEALTH_PLATFORMS_TABLE} WHERE user_id = ? OR user_id = '' OR user_id = '__LEGACY__' OR user_id = 'anonymous'`,
       [userId]
-    ) ?? [];
+    ) as any[];
 
-    return rows.map((r) => ({
+    return (rows || []).map((r) => ({
       id: String(r.id),
       name: String(r.name),
       sourceType: String(r.source_type) as HealthPlatformSourceType,
@@ -219,53 +197,44 @@ export class DevicePersistenceService {
     const credentials = await getAuthCredentials();
     const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `UPDATE ${HEALTH_TABLE} SET enabled = ? WHERE id = ? AND user_id = ?`,
-      [enabled ? 1 : 0, platformId, userId]
+    await expoSqliteService.executeSql(
+      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET enabled = ? WHERE id = ?`,
+      [enabled ? 1 : 0, platformId]
     );
   }
 
   async unlinkHealthPlatform(platformId: string): Promise<void> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `UPDATE ${HEALTH_TABLE} SET enabled = 0, last_sync_at = NULL WHERE id = ? AND user_id = ?`,
-      [platformId, userId]
+    await expoSqliteService.executeSql(
+      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET enabled = 0, last_sync_at = NULL WHERE id = ?`,
+      [platformId]
     );
   }
 
   async updateHealthPlatformSync(platformId: string): Promise<void> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `UPDATE ${HEALTH_TABLE} SET last_sync_at = ? WHERE id = ? AND user_id = ?`,
-      [Date.now(), platformId, userId]
+    await expoSqliteService.executeSql(
+      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET last_sync_at = ? WHERE id = ?`,
+      [Date.now(), platformId]
     );
   }
 
   async unregisterHealthPlatform(platformId: string): Promise<void> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `DELETE FROM ${HEALTH_TABLE} WHERE id = ? AND user_id = ?`,
-      [platformId, userId]
+    await expoSqliteService.executeSql(
+      `DELETE FROM ${HEALTH_PLATFORMS_TABLE} WHERE id = ?`,
+      [platformId]
     );
   }
 
   async clearAllHealthPlatforms(): Promise<void> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `DELETE FROM ${HEALTH_TABLE} WHERE user_id = ?`,
-      [userId]
+    await expoSqliteService.executeSql(
+      `DELETE FROM ${HEALTH_PLATFORMS_TABLE}`
     );
   }
 
@@ -273,12 +242,10 @@ export class DevicePersistenceService {
 
   async deleteDevice(deviceId: string): Promise<void> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
 
-    await sqlite?.runAsync(
-      `DELETE FROM ${TABLE} WHERE id = ? AND user_id = ?`,
-      [deviceId, userId]
+    await expoSqliteService.executeSql(
+      `DELETE FROM ${REGISTERED_DEVICES_TABLE} WHERE id = ?`,
+      [deviceId]
     );
     console.log('[DevicePersistenceService] Device deleted:', deviceId);
   }
@@ -295,8 +262,8 @@ export class DevicePersistenceService {
     const now = Date.now();
     const enabled = device.enabled !== false ? 1 : 0;
 
-    await sqlite?.runAsync(
-      `INSERT OR REPLACE INTO ${TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    await expoSqliteService.executeSql(
+      `INSERT OR REPLACE INTO ${REGISTERED_DEVICES_TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [device.id, device.lastKnownBleId ?? null, device.serialNumber ?? null, device.name, 'ble', now, now, enabled]
     );
 
@@ -305,16 +272,16 @@ export class DevicePersistenceService {
 
   async touchLastConnected(deviceId: string): Promise<void> {
     await this.init();
-    await sqlite?.runAsync(
-      `UPDATE ${TABLE} SET last_connected_at = ? WHERE id = ?`,
+    await expoSqliteService.executeSql(
+      `UPDATE ${REGISTERED_DEVICES_TABLE} SET last_connected_at = ? WHERE id = ?`,
       [Date.now(), deviceId]
     );
   }
 
   async updateLastKnownBleId(deviceId: string, lastKnownBleId: string): Promise<void> {
     await this.init();
-    await sqlite?.runAsync(
-      `UPDATE ${TABLE} SET last_known_ble_id = ?, last_connected_at = ? WHERE id = ?`,
+    await expoSqliteService.executeSql(
+      `UPDATE ${REGISTERED_DEVICES_TABLE} SET last_known_ble_id = ?, last_connected_at = ? WHERE id = ?`,
       [lastKnownBleId, Date.now(), deviceId]
     );
 
@@ -323,8 +290,8 @@ export class DevicePersistenceService {
 
   async setDeviceEnabled(deviceId: string, enabled: boolean): Promise<void> {
     await this.init();
-    await sqlite?.runAsync(
-      `UPDATE ${TABLE} SET enabled = ? WHERE id = ?`,
+    await expoSqliteService.executeSql(
+      `UPDATE ${REGISTERED_DEVICES_TABLE} SET enabled = ? WHERE id = ?`,
       [enabled ? 1 : 0, deviceId]
     );
 
@@ -342,7 +309,10 @@ export class DevicePersistenceService {
 
   async unregisterDevice(deviceId: string): Promise<void> {
     await this.init();
-    await sqlite?.runAsync(`DELETE FROM ${TABLE} WHERE id = ?`, [deviceId]);
+    await expoSqliteService.executeSql(
+      `DELETE FROM ${REGISTERED_DEVICES_TABLE} WHERE id = ?`,
+      [deviceId]
+    );
 
     deviceEventEmitter.emitDeviceBlocked({ deviceId });
 
@@ -357,12 +327,12 @@ export class DevicePersistenceService {
 
   async getRegisteredDevices(): Promise<RegisteredDevice[]> {
     await this.init();
-    const rows = await sqlite?.getAllAsync(
-      `SELECT * FROM ${TABLE} WHERE source_type = 'ble' ORDER BY last_connected_at DESC LIMIT 20`,
+    const rows = await expoSqliteService.executeSql(
+      `SELECT * FROM ${REGISTERED_DEVICES_TABLE} WHERE source_type = 'ble' ORDER BY last_connected_at DESC LIMIT 20`,
       []
-    ) ?? [];
+    ) as any[];
 
-    return rows.map((r) => ({
+    return (rows || []).map((r) => ({
       id: String(r.id),
       lastKnownBleId: r.last_known_ble_id ? String(r.last_known_ble_id) : null,
       serialNumber: r.serial_number ? String(r.serial_number) : null,
@@ -397,8 +367,8 @@ export class DevicePersistenceService {
         const lastKnownBleId = remote.settings?.lastKnownBleId as string | null ?? null;
         const serialNumber = remote.settings?.serialNumber as string | null ?? remote.internalId;
 
-        await sqlite?.runAsync(
-          `INSERT INTO ${TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, server_id, synced_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET last_known_ble_id = COALESCE(excluded.last_known_ble_id, last_known_ble_id), serial_number = COALESCE(excluded.serial_number, serial_number), name = excluded.name, server_id = excluded.server_id, synced_at = excluded.synced_at, last_connected_at = excluded.last_connected_at, enabled = CASE WHEN enabled = -1 THEN 1 ELSE enabled END`,
+        await expoSqliteService.executeSql(
+          `INSERT OR REPLACE INTO ${REGISTERED_DEVICES_TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, server_id, synced_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             remote.internalId,
             lastKnownBleId,
@@ -452,8 +422,8 @@ export class DevicePersistenceService {
         }),
       });
 
-      await sqlite?.runAsync(
-        `UPDATE ${TABLE} SET server_id = ?, synced_at = ? WHERE id = ?`,
+      await expoSqliteService.executeSql(
+        `UPDATE ${REGISTERED_DEVICES_TABLE} SET server_id = ?, synced_at = ? WHERE id = ?`,
         [String(response.id), Date.now(), deviceId]
       );
     } catch (err) {
@@ -463,3 +433,4 @@ export class DevicePersistenceService {
 }
 
 export const devicePersistenceService = DevicePersistenceService.getInstance();
+export default devicePersistenceService;

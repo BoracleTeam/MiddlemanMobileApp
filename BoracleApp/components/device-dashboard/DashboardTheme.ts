@@ -15,6 +15,7 @@ export type DashboardTheme = {
   accent: string;
   success: string;
   danger: string;
+  warning: string;
   neutral: string;
   shadow: string;
   chipBg: string;
@@ -39,6 +40,7 @@ export function useDashboardTheme(): DashboardTheme {
       accent: "#0ea5e9",
       success: "#22c55e",
       danger: "#ef4444",
+      warning: "#FF9800",
       neutral: "#94a3b8",
       shadow: "#0a1929",
       chipBg: isDark ? "#1e3a5f" : "#f1f5f9",

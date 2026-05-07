@@ -4,13 +4,13 @@
  * =============================================================================
  *
  * Purpose:
- *   Debug/Test screen for Health Connect integration via WorkManager.
+ *   Debug/Test screen for Health Connect integration via Background Tasks.
  *   Allows testing permissions, sync status, and triggering manual sync.
  *
  * Features:
- *   1. Check Health Connect availability
+ *   1. Check Health Connect SDK status
  *   2. Check permissions
- *   3. View sync status (WorkManager)
+ *   3. View background task status
  *   4. Trigger manual sync
  *
  * =============================================================================
@@ -32,31 +32,22 @@ import { router } from 'expo-router';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import {
-  useNativeHealthConnect,
-} from '@/domains/healthconnect/hooks/useNativeHealthConnect';
-import {
-  hasAllHealthConnectPermissions,
   getHealthConnectSdkStatus,
-  getHealthConnectRequiredPermissions,
+  checkHealthConnectPermissions,
+  type HealthConnectSdkStatus,
 } from '@/domains/healthconnect/core/HealthConnectBridge';
 import {
-  getHCSyncStatus,
   scheduleHCSync,
   cancelHCSync,
   triggerHCImmediateSync,
-} from '@/domains/healthconnect/core/HealthConnectWorkManagerBridge';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-type SyncStatus = {
-  scheduled: boolean;
-  state: string;
-  isDev: boolean;
-  devIntervalSeconds: number;
-  prodIntervalMinutes: number;
-};
+  triggerImmediateSyncWorkTest,
+} from '@/domains/healthconnect/core/UnifiedSyncBridge';
+import {
+  getLastSyncResult,
+  isBackgroundFetchAvailable,
+  isBackgroundTaskRegistered,
+  getNativeSyncStatus,
+} from '@/shared/background/BackgroundTaskManager';
 
 // ---------------------------------------------------------------------------
 // Main Screen
@@ -66,21 +57,24 @@ export default function HealthConnectDebugScreen() {
   const { language } = useAppPreferences();
   const ui = useProfileTheme();
 
-  // Native HC hook
-  const {
-    available,
-    installed,
-    hasPermissions,
-    syncScheduled,
-    refreshStatus,
-  } = useNativeHealthConnect();
-
-  // Local state
-  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-  const [requiredPerms, setRequiredPerms] = useState<string[]>([]);
-  const [grantedPerms, setGrantedPerms] = useState<string[]>([]);
+  // State
   const [loadingSync, setLoadingSync] = useState(false);
-  const [loadingService, setLoadingService] = useState(false);
+  const [loadingFlow, setLoadingFlow] = useState(false);
+  const [bgFetchAvailable, setBgFetchAvailable] = useState<boolean | null>(null);
+  const [bgTaskRegistered, setBgTaskRegistered] = useState<boolean | null>(null);
+  const [nativeSyncStatus, setNativeSyncStatus] = useState<{scheduled: boolean; state: string; runAttemptCount?: number} | null>(null);
+  const [sdkStatusDetail, setSdkStatusDetail] = useState<HealthConnectSdkStatus | null>(null);
+  const [grantedPermsCount, setGrantedPermsCount] = useState<number>(0);
+  const [requiredPermsCount, setRequiredPermsCount] = useState<number>(0);
+  const [grantedPermsRaw, setGrantedPermsRaw] = useState<string[]>([]);
+  const [lastSyncResult, setLastSyncResult] = useState<{
+    success: boolean;
+    recordsCount: number;
+    insertedCount: number;
+    error?: string;
+    timestamp: number;
+    isManualSync?: boolean;
+  } | null>(null);
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -88,82 +82,135 @@ export default function HealthConnectDebugScreen() {
 
   const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
-  const getAvailabilityLabel = (avail: boolean): { text: string; color: string } => {
-    if (avail) {
-      return { text: tr('Duoc ho tro', 'Supported'), color: '#22c55e' };
-    }
-    return { text: tr('Khong ho tro', 'Not Supported'), color: '#ef4444' };
-  };
-
-  const getStatusLabel = (has: boolean): { text: string; color: string } => {
-    if (has) {
-      return { text: tr('Da cap quyen', 'Granted'), color: '#22c55e' };
-    }
-    return { text: tr('Chua cap quyen', 'Not Granted'), color: '#ef4444' };
-  };
-
   // ---------------------------------------------------------------------------
   // Handlers
   // ---------------------------------------------------------------------------
 
-  const handleRefreshPermissions = useCallback(async () => {
+  const handleCheckFlowStatus = useCallback(async () => {
+    setLoadingFlow(true);
     try {
-      const [req, granted] = await Promise.all([
-        getHealthConnectRequiredPermissions(),
-        hasAllHealthConnectPermissions().then(h => h ? req : []),
-      ]);
-      const sdkStatus = await getHealthConnectSdkStatus();
-      setRequiredPerms(req);
-      // granted perms would need checkPermissions
-    } catch (e) {
-      console.error('Failed to check permissions:', e);
-    }
-  }, []);
+      // Check 1: Background Fetch Availability
+      const fetchAvailable = await isBackgroundFetchAvailable();
+      setBgFetchAvailable(fetchAvailable);
 
-  const handleGetSyncStatus = useCallback(async () => {
-    try {
-      const result = await getHCSyncStatus();
-      if (result) {
-        setSyncStatus(result);
+      // Check 2: Background Task Registration
+      const taskRegistered = await isBackgroundTaskRegistered();
+      setBgTaskRegistered(taskRegistered);
+
+      // Check 3: Native WorkManager Status (Android only)
+      const nativeStatus = await getNativeSyncStatus();
+      setNativeSyncStatus(nativeStatus);
+
+      // Check 4: Last Sync Result
+      const syncResult = getLastSyncResult();
+      setLastSyncResult(syncResult);
+
+      // Check 5: SDK Status
+      const sdkStatus = await getHealthConnectSdkStatus();
+      setSdkStatusDetail(sdkStatus);
+
+      // Check 6: Permission details - log raw permissions for debugging
+      const permResult = await checkHealthConnectPermissions();
+      if (permResult) {
+        setGrantedPermsCount(permResult.grantedPermissions.length);
+        setRequiredPermsCount(permResult.requiredPermissions.length);
+        setGrantedPermsRaw(permResult.grantedPermissions);
+        console.log('[HC Debug] Granted permissions (raw):', permResult.grantedPermissions);
+        console.log('[HC Debug] Required permissions:', permResult.requiredPermissions);
       }
     } catch (e) {
-      console.error('Sync status error:', e);
-      Alert.alert(tr('Loi', 'Error'), tr('Khong the lay trang thai dong bo', 'Cannot get sync status'));
+      console.error('Flow status error:', e);
+    } finally {
+      setLoadingFlow(false);
     }
   }, []);
 
   const handleTriggerSync = useCallback(async () => {
     setLoadingSync(true);
     try {
-      await triggerHCImmediateSync();
-      Alert.alert(tr('Thanh cong', 'Success'), tr('Dong bo ngay lap tuc duoc kich hoat', 'Immediate sync triggered'));
-      setTimeout(handleGetSyncStatus, 2000);
+      const result = await triggerHCImmediateSync();
+
+      setLastSyncResult({
+        success: result.success,
+        recordsCount: result.recordsCount,
+        insertedCount: result.insertedCount,
+        timestamp: Date.now(),
+        isManualSync: true,
+        error: result.error,
+      });
+
+      if (result.success) {
+        if (result.recordsCount > 0) {
+          Alert.alert(
+            tr('Thanh cong', 'Success'),
+            tr(`Doc ${result.recordsCount} records, chen ${result.insertedCount} vao SQLite`, `Read ${result.recordsCount} records, inserted ${result.insertedCount} to SQLite`),
+          );
+        } else {
+          Alert.alert(tr('Thanh cong', 'Success'), tr('Khong co du lieu moi', 'No new data'));
+        }
+      } else {
+        Alert.alert(tr('Loi', 'Error'), result.error || tr('Sync that bai', 'Sync failed'));
+      }
+
+      setTimeout(() => {
+        void handleCheckFlowStatus();
+      }, 1000);
     } catch (e) {
       console.error('Trigger sync error:', e);
+      setLastSyncResult({
+        success: false,
+        recordsCount: 0,
+        insertedCount: 0,
+        error: e instanceof Error ? e.message : 'Unknown error',
+        timestamp: Date.now(),
+        isManualSync: true,
+      });
       Alert.alert(tr('Loi', 'Error'), tr('Khong the kich hoat dong bo', 'Cannot trigger sync'));
     } finally {
       setLoadingSync(false);
     }
-  }, [handleGetSyncStatus]);
+  }, [handleCheckFlowStatus]);
+
+  const handleTriggerWorkManagerNow = useCallback(async () => {
+    setLoadingSync(true);
+    try {
+      const result = await triggerImmediateSyncWorkTest();
+      if (result) {
+        Alert.alert(
+          tr('Thanh cong', 'Success'),
+          tr('WorkManager da duoc trigger. Kiem tra log de xem ket qua.', 'WorkManager triggered. Check logs for result.'),
+        );
+      } else {
+        Alert.alert(tr('Loi', 'Error'), tr('Khong the trigger WorkManager', 'Cannot trigger WorkManager'));
+      }
+    } catch (e) {
+      console.error('Trigger WorkManager error:', e);
+      Alert.alert(tr('Loi', 'Error'), tr('WorkManager trigger failed', 'WorkManager trigger failed'));
+    } finally {
+      setLoadingSync(false);
+    }
+  }, []);
 
   const handleScheduleSync = useCallback(async () => {
     setLoadingSync(true);
     try {
       await scheduleHCSync();
       Alert.alert(tr('Thanh cong', 'Success'), tr('Dong bo deu duoc lich', 'Periodic sync scheduled'));
-      setTimeout(handleGetSyncStatus, 1000);
+      setTimeout(() => {
+        void handleCheckFlowStatus();
+      }, 1000);
     } catch (e) {
       console.error('Schedule sync error:', e);
       Alert.alert(tr('Loi', 'Error'), tr('Khong the lich hoa dong bo', 'Cannot schedule sync'));
     } finally {
       setLoadingSync(false);
     }
-  }, [handleGetSyncStatus]);
+  }, [handleCheckFlowStatus]);
 
   const handleCancelSync = useCallback(async () => {
     Alert.alert(
       tr('Huy dong bo', 'Cancel Sync'),
-      tr('Ban co chan muon huy dong bo Health Connect WorkManager khong?', 'Are you sure you want to cancel Health Connect WorkManager sync?'),
+      tr('Ban co chan muon huy dong bo Health Connect?', 'Are you sure you want to cancel Health Connect sync?'),
       [
         { text: tr('Khong', 'No'), style: 'cancel' },
         {
@@ -172,7 +219,7 @@ export default function HealthConnectDebugScreen() {
           onPress: async () => {
             try {
               await cancelHCSync();
-              setSyncStatus(null);
+              await handleCheckFlowStatus();
               Alert.alert(tr('Thanh cong', 'Success'), tr('Da huy dong bo', 'Sync cancelled'));
             } catch (e) {
               Alert.alert(tr('Loi', 'Error'), tr('Khong the huy dong bo', 'Cannot cancel sync'));
@@ -181,62 +228,19 @@ export default function HealthConnectDebugScreen() {
         },
       ],
     );
-  }, []);
-
-  const handleStartService = useCallback(async () => {
-    setLoadingService(true);
-    try {
-      await scheduleHCSync();
-      Alert.alert(tr('Thanh cong', 'Success'), tr('WorkManager sync da duoc lich', 'WorkManager sync scheduled'));
-      refreshStatus();
-    } catch (e) {
-      console.error('Start service error:', e);
-      Alert.alert(tr('Loi', 'Error'), tr('Khong the bat service', 'Cannot start service'));
-    } finally {
-      setLoadingService(false);
-    }
-  }, [refreshStatus]);
-
-  const handleStopService = useCallback(async () => {
-    Alert.alert(
-      tr('Dung service', 'Stop Service'),
-      tr('Ban co chan muon dung WorkManager sync cho Health Connect?', 'Are you sure you want to stop Health Connect WorkManager sync?'),
-      [
-        { text: tr('Khong', 'No'), style: 'cancel' },
-        {
-          text: tr('Co, dung', 'Yes, stop'),
-          style: 'destructive',
-          onPress: async () => {
-            setLoadingService(true);
-            try {
-              await cancelHCSync();
-              Alert.alert(tr('Thanh cong', 'Success'), tr('Da dung service', 'Service stopped'));
-              refreshStatus();
-            } catch (e) {
-              Alert.alert(tr('Loi', 'Error'), tr('Khong the dung service', 'Cannot stop service'));
-            } finally {
-              setLoadingService(false);
-            }
-          },
-        },
-      ],
-    );
-  }, [refreshStatus]);
+  }, [handleCheckFlowStatus]);
 
   // ---------------------------------------------------------------------------
   // Effects
   // ---------------------------------------------------------------------------
 
   useEffect(() => {
-    void handleGetSyncStatus();
+    void handleCheckFlowStatus();
   }, []);
 
   // ---------------------------------------------------------------------------
   // Render helpers
   // ---------------------------------------------------------------------------
-
-  const availLabel = getAvailabilityLabel(available);
-  const statusLabel = getStatusLabel(hasPermissions);
 
   const renderCard = (title: string, children: React.ReactNode) => (
     <View style={[styles.card, { backgroundColor: ui.cardBackground, borderColor: ui.cardBorder }]}>
@@ -273,6 +277,32 @@ export default function HealthConnectDebugScreen() {
     </Pressable>
   );
 
+  const getSdkStatusColor = () => {
+    if (!sdkStatusDetail) return '#64748b';
+    switch (sdkStatusDetail.status) {
+      case 'AVAILABLE':
+        return '#22c55e';
+      case 'NOT_AVAILABLE':
+      case 'NOT_INSTALLED':
+        return '#f59e0b';
+      default:
+        return '#ef4444';
+    }
+  };
+
+  const getSdkStatusBgColor = () => {
+    if (!sdkStatusDetail) return '#64748b20';
+    switch (sdkStatusDetail.status) {
+      case 'AVAILABLE':
+        return '#22c55e20';
+      case 'NOT_AVAILABLE':
+      case 'NOT_INSTALLED':
+        return '#f59e0b20';
+      default:
+        return '#ef444420';
+    }
+  };
+
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
@@ -296,133 +326,233 @@ export default function HealthConnectDebugScreen() {
           <MaterialIcons name="info" size={18} color={ui.primaryButton} />
           <Text style={[styles.infoBannerText, { color: ui.textSecondary }]}>
             {tr(
-              'Su dung WorkManager cho dong bo Health Connect (khong con Foreground Service).',
-              'Using WorkManager for Health Connect sync (no Foreground Service).',
+              'Su dung Background Tasks cho dong bo Health Connect.',
+              'Using Background Tasks for Health Connect sync.',
             )}
           </Text>
         </View>
 
-        {/* Availability Card */}
+        {/* Flow Status Card */}
         {renderCard(
-          tr('Kha nang ho tro', 'Availability'),
+          tr('Trang thai', 'Status'),
           <View style={styles.section}>
+            {/* SDK Status */}
             <View style={styles.row}>
               <Text style={[styles.label, { color: ui.textSecondary }]}>
-                {tr('Ho tro:', 'Available:')}
+                {tr('SDK Status:', 'SDK Status:')}
               </Text>
-              <View style={[styles.statusBadge, { backgroundColor: availLabel.color + '20' }]}>
-                <Text style={[styles.statusBadgeText, { color: availLabel.color }]}>
-                  {availLabel.text}
+              <View style={[styles.statusBadge, { backgroundColor: getSdkStatusBgColor() }]}>
+                <Text style={[styles.statusBadgeText, { color: getSdkStatusColor() }]}>
+                  {sdkStatusDetail?.status ?? '?'}
                 </Text>
               </View>
             </View>
+
+            {/* Installed */}
             <View style={styles.row}>
               <Text style={[styles.label, { color: ui.textSecondary }]}>
                 {tr('Da cai dat:', 'Installed:')}
               </Text>
               <Text style={[styles.value, { color: ui.textPrimary }]}>
-                {installed ? tr('Co', 'Yes') : tr('Khong', 'No')}
+                {sdkStatusDetail?.installed ? tr('Co', 'Yes') : tr('Khong', 'No')}
               </Text>
             </View>
-            {renderButton(
-              tr('Lam moi', 'Refresh'),
-              'refresh',
-              refreshStatus,
-              ui.primaryButton,
-            )}
-          </View>,
-        )}
 
-        {/* Permissions Card */}
-        {renderCard(
-          tr('Quyen truy cap', 'Permissions'),
-          <View style={styles.section}>
+            {/* Permissions */}
             <View style={styles.row}>
               <Text style={[styles.label, { color: ui.textSecondary }]}>
-                {tr('Da cap quyen:', 'Granted:')}
+                {tr('Quyen:', 'Permissions:')}
               </Text>
-              <View style={[styles.statusBadge, { backgroundColor: statusLabel.color + '20' }]}>
-                <Text style={[styles.statusBadgeText, { color: statusLabel.color }]}>
-                  {statusLabel.text}
+              <Text style={[styles.value, { color: ui.textPrimary }]}>
+                {grantedPermsCount} granted
+              </Text>
+            </View>
+
+            {/* Core permissions status */}
+            <View style={styles.row}>
+              <Text style={[styles.label, { color: ui.textSecondary }]}>
+                {tr('Core perms:', 'Core perms:')}
+              </Text>
+              <View style={[
+                styles.statusBadge,
+                {
+                  backgroundColor: grantedPermsCount >= 3 ? '#22c55e20' : '#ef444420',
+                },
+              ]}>
+                <Text style={[
+                  styles.statusBadgeText,
+                  {
+                    color: grantedPermsCount >= 3 ? '#22c55e' : '#ef4444',
+                  },
+                ]}>
+                  {grantedPermsCount >= 3 ? 'OK' : 'MISSING'}
                 </Text>
               </View>
             </View>
-          </View>,
-        )}
 
-        {/* Sync Status Card */}
-        {renderCard(
-          tr('Trang thai dong bo (WorkManager)', 'Sync Status (WorkManager)'),
-          <View style={styles.section}>
-            {syncStatus ? (
+            {/* Raw Permissions (for debugging) */}
+            {grantedPermsRaw.length > 0 && (
+              <View style={[styles.debugPermsContainer, { backgroundColor: ui.divider }]}>
+                <Text style={[styles.debugPermsText, { color: ui.textMuted }]}>
+                  {grantedPermsRaw.slice(0, 5).join(', ')}
+                  {grantedPermsRaw.length > 5 ? '...' : ''}
+                </Text>
+              </View>
+            )}
+
+            <View style={[styles.divider, { backgroundColor: ui.divider }]} />
+
+            {/* Background Fetch */}
+            <View style={styles.row}>
+              <Text style={[styles.label, { color: ui.textSecondary }]}>
+                {tr('Background Fetch:', 'Background Fetch:')}
+              </Text>
+              <View style={[
+                styles.statusBadge,
+                {
+                  backgroundColor: bgFetchAvailable === null
+                    ? '#64748b20'
+                    : bgFetchAvailable
+                      ? '#22c55e20'
+                      : '#ef444420',
+                },
+              ]}>
+                <Text style={[
+                  styles.statusBadgeText,
+                  {
+                    color: bgFetchAvailable === null
+                      ? '#64748b'
+                      : bgFetchAvailable
+                        ? '#22c55e'
+                        : '#ef4444',
+                  },
+                ]}>
+                  {bgFetchAvailable === null ? '?' : bgFetchAvailable ? 'AVAILABLE' : 'NOT AVAILABLE'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Task Registered */}
+            <View style={styles.row}>
+              <Text style={[styles.label, { color: ui.textSecondary }]}>
+                {tr('Task:', 'Task:')}
+              </Text>
+              <View style={[
+                styles.statusBadge,
+                {
+                  backgroundColor: bgTaskRegistered === null
+                    ? '#64748b20'
+                    : bgTaskRegistered
+                      ? '#22c55e20'
+                      : '#ef444420',
+                },
+              ]}>
+                <Text style={[
+                  styles.statusBadgeText,
+                  {
+                    color: bgTaskRegistered === null
+                      ? '#64748b'
+                      : bgTaskRegistered
+                        ? '#22c55e'
+                        : '#ef4444',
+                  },
+                ]}>
+                  {bgTaskRegistered === null ? '?' : bgTaskRegistered ? 'REGISTERED' : 'NOT REGISTERED'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Native WorkManager Status (Android only) */}
+            {nativeSyncStatus && (
+              <View style={styles.row}>
+                <Text style={[styles.label, { color: ui.textSecondary }]}>
+                  {tr('WorkManager:', 'WorkManager:')}
+                </Text>
+                <View style={[
+                  styles.statusBadge,
+                  {
+                    backgroundColor: nativeSyncStatus.scheduled
+                      ? '#22c55e20'
+                      : '#64748b20',
+                  },
+                ]}>
+                  <Text style={[
+                    styles.statusBadgeText,
+                    {
+                      color: nativeSyncStatus.scheduled
+                        ? '#22c55e'
+                        : '#64748b',
+                    },
+                  ]}>
+                    {nativeSyncStatus.scheduled ? `SCHEDULED (${nativeSyncStatus.state})` : nativeSyncStatus.state}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {/* Last Sync Result */}
+            {lastSyncResult && (
               <>
+                <View style={[styles.divider, { backgroundColor: ui.divider }]} />
+                <Text style={[styles.subCardTitle, { color: ui.textPrimary }]}>
+                  {lastSyncResult.isManualSync
+                    ? tr('Ket qua sync thu cong:', 'Manual Sync Result:')
+                    : tr('Ket qua sync gan nhat:', 'Last Sync Result:')}
+                </Text>
                 <View style={styles.row}>
                   <Text style={[styles.label, { color: ui.textSecondary }]}>
-                    {tr('Da lich:', 'Scheduled:')}
+                    {tr('Thanh cong:', 'Success:')}
                   </Text>
-                  <Text style={[styles.value, { color: ui.textPrimary }]}>
-                    {syncStatus.scheduled ? tr('Co', 'Yes') : tr('Khong', 'No')}
+                  <Text style={[styles.value, { color: lastSyncResult.success ? '#22c55e' : '#ef4444' }]}>
+                    {lastSyncResult.success ? 'YES' : 'NO'}
                   </Text>
                 </View>
-
                 <View style={styles.row}>
                   <Text style={[styles.label, { color: ui.textSecondary }]}>
-                    {tr('Trang thai:', 'State:')}
+                    {tr('Doc duoc:', 'Read:')}
                   </Text>
                   <Text style={[styles.value, { color: ui.textPrimary }]}>
-                    {syncStatus.state}
+                    {lastSyncResult.recordsCount}
                   </Text>
                 </View>
-
                 <View style={styles.row}>
                   <Text style={[styles.label, { color: ui.textSecondary }]}>
-                    {tr('Che do:', 'Mode:')}
+                    {tr('Da chen:', 'Inserted:')}
                   </Text>
-                  <View style={[styles.statusBadge, { backgroundColor: syncStatus.isDev ? '#f59e0b20' : '#22c55e20' }]}>
-                    <Text style={[styles.statusBadgeText, { color: syncStatus.isDev ? '#f59e0b' : '#22c55e' }]}>
-                      {syncStatus.isDev ? 'DEV' : 'PROD'}
+                  <Text style={[styles.value, { color: ui.textPrimary }]}>
+                    {lastSyncResult.insertedCount}
+                  </Text>
+                </View>
+                <View style={styles.row}>
+                  <Text style={[styles.label, { color: ui.textSecondary }]}>
+                    {tr('Thoi gian:', 'Time:')}
+                  </Text>
+                  <Text style={[styles.value, { color: ui.textMuted, fontSize: 11 }]}>
+                    {lastSyncResult.timestamp > 0
+                      ? new Date(lastSyncResult.timestamp).toLocaleString()
+                      : '-'}
+                  </Text>
+                </View>
+                {lastSyncResult.error && (
+                  <View style={styles.row}>
+                    <Text style={[styles.label, { color: ui.textSecondary }]}>
+                      {tr('Loi:', 'Error:')}
+                    </Text>
+                    <Text style={[styles.value, { color: '#ef4444', fontSize: 11 }]}>
+                      {lastSyncResult.error}
                     </Text>
                   </View>
-                </View>
-
-                <View style={styles.row}>
-                  <Text style={[styles.label, { color: ui.textSecondary }]}>
-                    {tr('Khoang thoi gian:', 'Interval:')}
-                  </Text>
-                  <Text style={[styles.value, { color: ui.textPrimary }]}>
-                    {syncStatus.isDev
-                      ? `${syncStatus.devIntervalSeconds}s`
-                      : `${syncStatus.prodIntervalMinutes} phut`}
-                  </Text>
-                </View>
+                )}
               </>
-            ) : (
-              <Text style={[styles.emptyText, { color: ui.textMuted }]}>
-                {tr('Chua kiem tra. Nhan nut ben duoi.', 'Not checked. Tap button below.')}
-              </Text>
             )}
 
             <View style={styles.buttonRow}>
               {renderButton(
                 tr('Kiem tra', 'Check'),
                 'refresh',
-                handleGetSyncStatus,
-                ui.primaryButton,
-              )}
-              {!syncStatus?.scheduled && (
-                <Pressable
-                  onPress={handleScheduleSync}
-                  style={({ pressed }) => [
-                    styles.button,
-                    { backgroundColor: '#22c55e' },
-                    pressed && { opacity: 0.8 },
-                  ]}
-                >
-                  <MaterialIcons name="play-arrow" size={18} color="#fff" />
-                  <Text style={styles.buttonText}>
-                    {tr('Lich ngay', 'Auto Schedule')}
-                  </Text>
-                </Pressable>
+                handleCheckFlowStatus,
+                '#38bdf8',
+                loadingFlow,
               )}
             </View>
           </View>,
@@ -430,12 +560,12 @@ export default function HealthConnectDebugScreen() {
 
         {/* Sync Actions Card */}
         {renderCard(
-          tr('Hanh dong dong bo (WorkManager)', 'Sync Actions (WorkManager)'),
+          tr('Hanh dong', 'Actions'),
           <View style={styles.section}>
             <Text style={[styles.description, { color: ui.textSecondary }]}>
               {tr(
-                'Dong bo ngay: Doc du lieu HC mot lan ngay lap tuc.',
-                'Immediate sync: Read HC data once immediately.',
+                'Dong bo ngay: Doc du lieu HC mot lan.',
+                'Immediate sync: Read HC data once.',
               )}
             </Text>
             {renderButton(
@@ -450,47 +580,45 @@ export default function HealthConnectDebugScreen() {
 
             <Text style={[styles.description, { color: ui.textSecondary }]}>
               {tr(
-                'Lich dong bo: Dat lich dong bo deu (30s dev, 15p prod).',
-                'Schedule sync: Set up periodic sync (30s dev, 15p prod).',
+                'Lich dong bo: Dat lich dong bo deu (1min dev, 15min prod).',
+                'Schedule sync: Set up periodic sync (1min dev, 15min prod).',
               )}
             </Text>
             {renderButton(
-              tr('Lich hoa dong bo', 'Schedule Sync'),
+              tr('Lich hoa', 'Schedule'),
               'schedule',
               handleScheduleSync,
               '#22c55e',
+              loadingSync,
+              !bgTaskRegistered,
+            )}
+
+            <View style={[styles.divider, { backgroundColor: ui.divider }]} />
+
+            <Text style={[styles.description, { color: ui.textSecondary }]}>
+              {tr(
+                'Test WorkManager: Trigger sync qua native WorkManager ngay (khong cho phep app chet).',
+                'Test WorkManager: Trigger sync via native WorkManager now (allows app to be killed).',
+              )}
+            </Text>
+            {renderButton(
+              tr('Test WorkManager', 'Test WorkManager'),
+              'bolt',
+              handleTriggerWorkManagerNow,
+              '#a855f7',
               loadingSync,
             )}
 
             <View style={[styles.divider, { backgroundColor: ui.divider }]} />
 
             {renderButton(
-              tr('Huy dong bo', 'Cancel Sync'),
+              tr('Huy dong bo', 'Cancel'),
               'cancel',
               handleCancelSync,
               '#ef4444',
               false,
-              !syncStatus?.scheduled,
+              !bgTaskRegistered,
             )}
-          </View>,
-        )}
-
-        {/* Notes Card */}
-        {renderCard(
-          tr('Ghi chu', 'Notes'),
-          <View style={styles.section}>
-            <Text style={[styles.noteText, { color: ui.textSecondary }]}>
-              {'\u2022 '}{tr('HC ho tro Android 9+ (API 28+)', 'HC requires Android 9+ (API 28+)')}
-            </Text>
-            <Text style={[styles.noteText, { color: ui.textSecondary }]}>
-              {'\u2022 '}{tr('Can cai dat Health Connect tu Play Store', 'Need to install Health Connect from Play Store')}
-            </Text>
-            <Text style={[styles.noteText, { color: ui.textSecondary }]}>
-              {'\u2022 '}{tr('WorkManager chay nhieu nhat 30s trong dev', 'WorkManager runs max 30s in dev')}
-            </Text>
-            <Text style={[styles.noteText, { color: ui.textSecondary }]}>
-              {'\u2022 '}{tr('Khong con su dung Foreground Service', 'No longer using Foreground Service')}
-            </Text>
           </View>,
         )}
       </ScrollView>
@@ -605,16 +733,18 @@ const styles = StyleSheet.create({
     height: 1,
     marginVertical: 4,
   },
-  emptyText: {
+  subCardTitle: {
     fontSize: 13,
-    fontWeight: '500',
-    fontStyle: 'italic',
-    textAlign: 'center',
-    paddingVertical: 8,
+    fontWeight: '700',
+    marginBottom: 4,
   },
-  noteText: {
-    fontSize: 12,
-    fontWeight: '500',
-    lineHeight: 20,
+  debugPermsContainer: {
+    padding: 8,
+    borderRadius: 8,
+    marginTop: 4,
+  },
+  debugPermsText: {
+    fontSize: 10,
+    fontFamily: 'monospace',
   },
 });

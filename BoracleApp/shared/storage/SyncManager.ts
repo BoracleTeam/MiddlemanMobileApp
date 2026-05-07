@@ -7,6 +7,7 @@ import { getAuthCredentials } from '@/services/tokenManager';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 import { updateNativeSyncCache } from '@/domains/ble/core/BleServiceBridge';
+import { getDownsamplingScheduler } from '@/shared/storage/DownsamplingScheduler';
 
 type SyncManagerOptions = {
   endpoint: string;
@@ -297,6 +298,8 @@ export class SyncManager {
           await this.store.markSyncedAndDelete(dbIds);
           await this.markSuccess('ACCEPTED', { batchSize: dbIds.length, deletedCount: dbIds.length, networkType: network.networkType, source: group.source });
           anySuccess = true;
+          // Trigger downsampling after successful sync
+          void getDownsamplingScheduler().triggerNow('post-sync');
           continue;
         }
 
@@ -340,6 +343,8 @@ export class SyncManager {
               errorCode: response.errors?.[0]?.code,
             });
           }
+          // Trigger downsampling after partial success
+          void getDownsamplingScheduler().triggerNow('post-sync');
           anySuccess = true;
           continue;
         }

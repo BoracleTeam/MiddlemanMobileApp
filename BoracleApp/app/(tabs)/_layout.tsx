@@ -13,6 +13,7 @@ import {
   getSharedPayloadStore,
   getSharedSyncManagerAsync,
 } from "@/shared/storage/syncRuntime";
+import { getDownsamplingScheduler } from "@/shared/storage/DownsamplingScheduler";
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
@@ -29,11 +30,12 @@ export default function TabLayout() {
     let isMounted = true;
     let syncManagerInstance: import('@/shared/storage/SyncManager').SyncManager | null = null;
 
-    const startAutoSync = async () => {
+    const startServices = async () => {
       try {
         await store.init();
         if (!isMounted) return;
 
+        // Start SyncManager
         const manager = await getSharedSyncManagerAsync();
         syncManagerInstance = manager;
         if (!isMounted) return;
@@ -43,16 +45,22 @@ export default function TabLayout() {
         if (!isMounted) return;
 
         manager.start();
+
+        // Start Downsampling Scheduler
+        const scheduler = getDownsamplingScheduler();
+        await scheduler.start();
       } catch (error) {
-        console.error("[TabLayout] Failed to start auto sync:", error);
+        console.error("[TabLayout] Failed to start services:", error);
       }
     };
 
-    void startAutoSync();
+    void startServices();
 
     return () => {
       isMounted = false;
       syncManagerInstance?.stop();
+      // Note: Don't stop the downsampling scheduler on unmount
+      // It should keep running in the background
     };
   }, [authLoading, isLoggedIn, store, user?.token, user?.userId]);
 

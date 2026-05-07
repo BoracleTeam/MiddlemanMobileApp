@@ -37,13 +37,33 @@
         "android.permission.BLUETOOTH_ADMIN",
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.health.READ_HEART_RATE",
         "android.permission.health.READ_STEPS",
         "android.permission.health.READ_BLOOD_PRESSURE",
         "android.permission.health.READ_OXYGEN_SATURATION",
         "android.permission.health.READ_EXERCISE",
         "android.permission.health.READ_DISTANCE",
-        "android.permission.health.READ_CALORIES_BURNED"
+        "android.permission.health.READ_CALORIES_BURNED",
+        "android.permission.health.READ_RESTING_HEART_RATE",
+        "android.permission.health.READ_HEART_RATE_VARIABILITY",
+        "android.permission.health.READ_BODY_TEMPERATURE",
+        "android.permission.health.READ_RESPIRATORY_RATE",
+        "android.permission.health.READ_WEIGHT",
+        "android.permission.health.READ_HEIGHT",
+        "android.permission.health.READ_BODY_FAT",
+        "android.permission.health.READ_BODY_MASS_INDEX",
+        "android.permission.health.READ_LEAN_BODY_MASS",
+        "android.permission.health.READ_BASAL_METABOLIC_RATE",
+        "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
+        "android.permission.health.READ_BASAL_ENERGY_BURNED",
+        "android.permission.health.READ_FLOORS_CLIMBED",
+        "android.permission.health.READ_SLEEP",
+        "android.permission.health.READ_HYDRATION",
+        "android.permission.health.READ_BLOOD_GLUCOSE",
+        "android.permission.health.READ_SLEEP"
       ],
       "package": "com.sangquangnqs.BoracleApp"
     },
@@ -68,6 +88,12 @@
         }
       ],
       ["react-native-health-connect", {}],
+      [
+        "expo-background-fetch",
+        {
+          "minimumInterval": 1
+        }
+      ],
       [
         "expo-splash-screen",
         {

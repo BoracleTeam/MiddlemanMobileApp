@@ -1,20 +1,22 @@
 /**
- * HealthPlatformCard - Card for Health Connect / HealthKit when permissions are granted.
+ * HealthPlatformCard — Health Connect / HealthKit card for UnifiedDeviceDashboard.
+ * Shows: connection status, toggle, sync button, permission guide (if not authorized),
+ * and a metrics preview.
  */
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import React, { useState } from "react";
-import { Image, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 
 import type { DeviceMetricKind } from "@/domains/device-dashboard/models";
 import { formatAgo } from "@/domains/device-dashboard/usecases/deviceManagerUseCases";
 import { ConfirmModal } from "./ConfirmModal";
-import { METRIC_ICON, metricLabel } from "./DashboardHelpers";
 import { dashboardStyles as s } from "./DashboardStyles";
 import type { DashboardTheme } from "./DashboardTheme";
 
-// Platform logos
 const HC_LOGO = require("@/assets/images/health_connect_logo.png");
 const HK_LOGO = require("@/assets/images/health_kit_logo.png");
+
+// ─── Types ───────────────────────────────────────────────────────────────────
 
 type HealthPlatformCardProps = {
   platform: {
@@ -23,15 +25,83 @@ type HealthPlatformCardProps = {
     sourceType: "healthconnect" | "healthkit";
     enabled: boolean;
     lastSyncAt: number | null;
-    /** Metric kinds granted by the user. Falls back to defaults if empty. */
     grantedMetricKinds?: string[];
+    /** If true, show the full permission guide card inside this card */
+    showPermissionGuide?: boolean;
+    /** Metrics to show as preview tiles */
+    previewMetrics?: Array<{
+      type: string;
+      value: number;
+      timestamp: number;
+    }>;
+    /** Available but not yet authorized */
+    isAvailable?: boolean;
+    /** Permission status */
+    permissionStatus?: "granted" | "denied" | "undetermined";
   };
   ui: DashboardTheme;
   language: string;
   onSync?: () => void;
   onToggleEnabled?: (enabled: boolean) => void;
   onRevoke?: () => void;
+  onRequestPermission?: () => void;
 };
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const ALL_KINDS: DeviceMetricKind[] = [
+  "heart", "steps", "sleep", "spo2", "pressure",
+  "temperature", "calories", "battery",
+];
+
+const METRIC_LABELS: Record<DeviceMetricKind, { vi: string; en: string }> = {
+  heart: { vi: "Nhịp tim", en: "Heart Rate" },
+  steps: { vi: "Số bước", en: "Steps" },
+  sleep: { vi: "Giấc ngủ", en: "Sleep" },
+  spo2: { vi: "SpO₂", en: "SpO₂" },
+  pressure: { vi: "Huyết áp", en: "Blood Pressure" },
+  temperature: { vi: "Nhiệt độ", en: "Body Temp" },
+  calories: { vi: "Calo", en: "Calories" },
+  battery: { vi: "Pin", en: "Battery" },
+};
+
+const METRIC_ICONS: Record<DeviceMetricKind, string> = {
+  heart: "favorite",
+  steps: "directions-walk",
+  sleep: "bedtime",
+  spo2: "air",
+  pressure: "health-and-safety",
+  temperature: "thermostat",
+  calories: "local-fire-department",
+  battery: "battery-full",
+};
+
+const METRIC_COLORS: Record<DeviceMetricKind, string> = {
+  heart: "#E53935",
+  steps: "#2E7D32",
+  sleep: "#303F9F",
+  spo2: "#0288D1",
+  pressure: "#D81B60",
+  temperature: "#F57C00",
+  calories: "#E64A19",
+  battery: "#558B2F",
+};
+
+// ─── Sub-components ─────────────────────────────────────────────────────────────
+
+function MetricChip({ kind, lang, color }: { kind: DeviceMetricKind; lang: string; color: string }) {
+  const labels = METRIC_LABELS[kind];
+  return (
+    <View style={s.metricChip}>
+      <MaterialIcons name={METRIC_ICONS[kind] as any} size={12} color={color} />
+      <Text style={s.metricChipText}>
+        {lang === "vi" ? labels.vi : labels.en}
+      </Text>
+    </View>
+  );
+}
+
+// ─── Main Component ───────────────────────────────────────────────────────────
 
 export function HealthPlatformCard({
   platform,
@@ -40,6 +110,7 @@ export function HealthPlatformCard({
   onSync,
   onToggleEnabled,
   onRevoke,
+  onRequestPermission,
 }: HealthPlatformCardProps) {
   const vi = language === "vi";
   const isEnabled = platform.enabled;
@@ -47,36 +118,30 @@ export function HealthPlatformCard({
 
   const isHealthConnect = platform.sourceType === "healthconnect";
   const isHealthKit = platform.sourceType === "healthkit";
-  const platformName = isHealthConnect
-    ? "Health Connect"
-    : isHealthKit
-      ? "Apple Health"
-      : platform.name;
+  const platformName = isHealthConnect ? "Health Connect" : isHealthKit ? "Apple Health" : platform.name;
   const platformColor = isHealthConnect ? "#34a853" : "#ea4335";
-  const platformIcon = isHealthConnect ? "favorite" : "favorite-border";
 
-  // Metric kinds: use granted permissions if available, otherwise fall back to defaults
-  const DEFAULT_HC_KINDS: DeviceMetricKind[] = ["heart", "steps", "spo2"];
-  const DEFAULT_HK_KINDS: DeviceMetricKind[] = ["heart", "steps", "sleep"];
-  const defaultKinds = isHealthConnect ? DEFAULT_HC_KINDS : DEFAULT_HK_KINDS;
-  const _metricKinds =
-    (platform.grantedMetricKinds?.length ?? 0) > 0
-      ? platform.grantedMetricKinds!
-      : defaultKinds;
-  const ALL_KINDS: DeviceMetricKind[] = [
-    "heart",
-    "steps",
-    "sleep",
-    "spo2",
-    "pressure",
-    "temperature",
-    "calories",
-    "battery",
-  ];
-  const metricKinds = _metricKinds.filter(
-    (k): k is DeviceMetricKind =>
-      ALL_KINDS.includes(k as DeviceMetricKind),
-  );
+  const defaultKinds = isHealthConnect
+    ? (["heart", "steps", "spo2"] as DeviceMetricKind[])
+    : (["heart", "steps", "sleep"] as DeviceMetricKind[]);
+  const metricKinds = (platform.grantedMetricKinds?.length ?? 0) > 0
+    ? platform.grantedMetricKinds!.filter(k => ALL_KINDS.includes(k as DeviceMetricKind)) as DeviceMetricKind[]
+    : defaultKinds;
+
+  const isAuthorized = platform.permissionStatus === "granted";
+  // Chỉ hiện banner warning khi đã BẬT nhưng chưa cấp quyền
+  const needsPermission = isEnabled && !isAuthorized;
+
+  // Permission status text
+  const getPermissionStatusText = () => {
+    if (isAuthorized) return null;
+    if (platform.permissionStatus === "denied") {
+      return vi ? "Đã từ chối" : "Denied";
+    }
+    return vi ? "Chưa cấp quyền" : "Not Granted";
+  };
+
+  const permissionStatusText = getPermissionStatusText();
 
   return (
     <>
@@ -91,124 +156,47 @@ export function HealthPlatformCard({
           },
         ]}
       >
-        {/* Main Row: Icon + Info + Status */}
+        {/* ── Main Row: Icon + Info + Status ── */}
         <View style={s.deviceMainRow}>
           {/* Platform Icon */}
-          <View
-            style={[
-              s.deviceIconContainer,
-              {
-                backgroundColor: isEnabled
-                  ? `${platformColor}15`
-                  : `${ui.neutral}10`,
-              },
-            ]}
-          >
-            <Image
-              source={isHealthConnect ? HC_LOGO : HK_LOGO}
-              style={styles.platformLogo}
-              resizeMode="contain"
-            />
-            <View
-              style={[
-                s.deviceStatusDot,
-                {
-                  backgroundColor: isEnabled ? ui.success : ui.neutral,
-                  borderColor: ui.cardBackground,
-                },
-              ]}
-            />
+          <View style={[s.deviceIconContainer, { backgroundColor: isEnabled ? `${platformColor}15` : `${ui.neutral}10` }]}>
+            <Image source={isHealthConnect ? HC_LOGO : HK_LOGO} style={styles.platformLogo} resizeMode="contain" />
+            <View style={[s.deviceStatusDot, { backgroundColor: isEnabled ? ui.success : ui.neutral, borderColor: ui.cardBackground }]} />
           </View>
 
-          {/* Platform Info */}
+          {/* Info */}
           <View style={s.deviceInfoCol}>
-            <Text
-              style={[s.deviceName, { color: ui.textPrimary }]}
-              numberOfLines={1}
-            >
+            <Text style={[s.deviceName, { color: ui.textPrimary }]} numberOfLines={1}>
               {platformName}
             </Text>
-            <Text
-              style={[s.deviceId, { color: ui.textSecondary }]}
-              numberOfLines={1}
-            >
+            <Text style={[s.deviceId, { color: ui.textSecondary }]} numberOfLines={1}>
               {isEnabled
-                ? vi
-                  ? "Đã kết nối"
-                  : "Connected"
-                : vi
-                  ? "Tạm dừng đồng bộ"
-                  : "Sync paused"}
+                ? vi ? "Đã kết nối" : "Connected"
+                : vi ? "Tạm dừng đồng bộ" : "Sync paused"}
             </Text>
-
-            {/* Platform type badge + Sync info */}
             <View style={s.deviceMetaRow}>
-              <View
-                style={[
-                  s.metaChip,
-                  { backgroundColor: `${platformColor}15` },
-                ]}
-              >
-                <MaterialIcons
-                  name="verified"
-                  size={12}
-                  color={platformColor}
-                />
-                <Text
-                  style={[
-                    s.metaChipText,
-                    { color: platformColor },
-                  ]}
-                >
+              <View style={[s.metaChip, { backgroundColor: `${platformColor}15` }]}>
+                <MaterialIcons name="verified" size={11} color={platformColor} />
+                <Text style={[s.metaChipText, { color: platformColor }]}>
                   {isHealthConnect ? "Android" : "iOS"}
                 </Text>
               </View>
               {platform.lastSyncAt && (
                 <View style={s.metaChip}>
-                  <MaterialIcons
-                    name="schedule"
-                    size={12}
-                    color={ui.neutral}
-                  />
-                  <Text
-                    style={[s.metaChipText, { color: ui.neutral }]}
-                  >
-                    {vi ? "Sync: " : "Synced: "}
-                    {formatAgo(platform.lastSyncAt, language)}
+                  <MaterialIcons name="schedule" size={11} color={ui.neutral} />
+                  <Text style={[s.metaChipText, { color: ui.neutral }]}>
+                    {vi ? "Sync: " : "Synced: "}{formatAgo(platform.lastSyncAt, language)}
                   </Text>
                 </View>
               )}
             </View>
           </View>
 
-          {/* Status Badge + Toggle */}
+          {/* Status + Toggle */}
           <View style={s.statusToggleRow}>
-            <View
-              style={[
-                s.statusBadgeContainer,
-                {
-                  backgroundColor: isEnabled
-                    ? `${ui.success}15`
-                    : `${ui.neutral}10`,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  s.statusDotMini,
-                  {
-                    backgroundColor: isEnabled
-                      ? platformColor
-                      : ui.neutral,
-                  },
-                ]}
-              />
-              <Text
-                style={[
-                  s.statusBadgeText,
-                  { color: isEnabled ? platformColor : ui.neutral },
-                ]}
-              >
+            <View style={[s.statusBadgeContainer, { backgroundColor: isEnabled ? `${ui.success}15` : `${ui.neutral}10` }]}>
+              <View style={[s.statusDotMini, { backgroundColor: isEnabled ? platformColor : ui.neutral }]} />
+              <Text style={[s.statusBadgeText, { color: isEnabled ? platformColor : ui.neutral }]}>
                 {isEnabled ? "Active" : "Paused"}
               </Text>
             </View>
@@ -224,30 +212,65 @@ export function HealthPlatformCard({
           </View>
         </View>
 
-        {/* Metric Chips - Based on granted permissions */}
+        {/* ── Permission Required Banner (when not authorized) ── */}
+        {needsPermission && (
+          <View style={[s.permissionBanner, { backgroundColor: `${ui.warning ?? '#FF9800'}15`, borderColor: ui.warning ?? '#FF9800' }]}>
+            <View style={s.permissionBannerContent}>
+              <MaterialIcons name="warning" size={18} color={ui.warning ?? '#FF9800'} />
+              <Text style={[s.permissionBannerText, { color: ui.textPrimary }]}>
+                {permissionStatusText}
+              </Text>
+            </View>
+            {onRequestPermission && (
+              <Pressable
+                style={[s.permissionBannerBtn, { backgroundColor: ui.warning ?? '#FF9800' }]}
+                onPress={onRequestPermission}
+              >
+                <MaterialIcons name="lock-open" size={14} color="#ffffff" />
+                <Text style={s.permissionBannerBtnText}>
+                  {vi ? "Cấp quyền" : "Grant"}
+                </Text>
+                <MaterialIcons name="chevron-right" size={14} color="#ffffff" />
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {/* ── Metrics Preview (when authorized) ── */}
+        {isAuthorized && platform.previewMetrics && platform.previewMetrics.length > 0 && (
+          <View style={s.metricsPreviewRow}>
+            {platform.previewMetrics.slice(0, 4).map((m, i) => {
+              const kind = (m.type?.toLowerCase() ?? "") as DeviceMetricKind;
+              const color = METRIC_COLORS[kind] ?? "#0a7ea4";
+              return (
+                <View key={i} style={[s.metricPreviewTile, { borderColor: `${color}30` }]}>
+                  <MaterialIcons
+                    name={(METRIC_ICONS[kind] ?? "monitor-heart") as any}
+                    size={16}
+                    color={color}
+                  />
+                  <Text style={[s.metricPreviewVal, { color }]}>
+                    {m.value > 1000 ? `${(m.value / 1000).toFixed(1)}k` : String(Math.round(m.value))}
+                  </Text>
+                  <Text style={s.metricPreviewLabel}>
+                    {language === "vi" ? METRIC_LABELS[kind]?.vi ?? m.type : METRIC_LABELS[kind]?.en ?? m.type}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {/* ── Metric Chips ── */}
         {metricKinds.length > 0 && (
           <View style={s.chipRow}>
             {metricKinds.map((kind) => (
-              <View
-                key={kind}
-                style={[s.metricChip, { backgroundColor: ui.chipBg }]}
-              >
-                <MaterialIcons
-                  name={METRIC_ICON[kind]}
-                  size={13}
-                  color={isEnabled ? platformColor : ui.neutral}
-                />
-                <Text
-                  style={[s.metricChipText, { color: ui.textSecondary }]}
-                >
-                  {metricLabel(kind, language)}
-                </Text>
-              </View>
+              <MetricChip key={kind} kind={kind} lang={language} color={isEnabled ? platformColor : ui.neutral} />
             ))}
           </View>
         )}
 
-        {/* Action Buttons */}
+        {/* ── Action Buttons ── */}
         <View style={s.actionRow}>
           {onSync && isEnabled && (
             <Pressable
@@ -258,13 +281,8 @@ export function HealthPlatformCard({
                 pressed && { opacity: 0.8 },
               ]}
             >
-              <MaterialIcons name="sync" size={16} color="#ffffff" />
-              <Text
-                style={[
-                  s.healthActionButtonText,
-                  { color: "#ffffff" },
-                ]}
-              >
+              <MaterialIcons name="sync" size={15} color="#ffffff" />
+              <Text style={[s.healthActionButtonText, { color: "#ffffff" }]}>
                 {vi ? "Đồng bộ" : "Sync Now"}
               </Text>
             </Pressable>
@@ -279,14 +297,8 @@ export function HealthPlatformCard({
                 pressed && { opacity: 0.8 },
               ]}
             >
-              <MaterialIcons name="block" size={16} color={ui.danger} />
-              <Text
-                style={[
-                  s.healthActionButtonText,
-                  s.healthActionButtonTextDanger,
-                  { color: ui.danger },
-                ]}
-              >
+              <MaterialIcons name="block" size={15} color={ui.danger} />
+              <Text style={[s.healthActionButtonText, s.healthActionButtonTextDanger, { color: ui.danger }]}>
                 {vi ? "Hủy quyền" : "Revoke"}
               </Text>
             </Pressable>
@@ -294,7 +306,6 @@ export function HealthPlatformCard({
         </View>
       </View>
 
-      {/* Revoke Confirmation */}
       <ConfirmModal
         visible={showRevokeConfirm}
         ui={ui}
@@ -320,8 +331,5 @@ export function HealthPlatformCard({
 }
 
 const styles = StyleSheet.create({
-  platformLogo: {
-    width: 32,
-    height: 32,
-  },
+  platformLogo: { width: 32, height: 32 },
 });

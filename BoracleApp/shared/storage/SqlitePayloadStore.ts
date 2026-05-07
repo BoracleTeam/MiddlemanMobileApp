@@ -1,26 +1,16 @@
 /**
- * SQLite-backed persistent storage using Native SQLite for Boracle payloads.
+ * SQLite-backed persistent storage using Expo SQLite for Boracle payloads.
  * Batch inserts from RAM buffer every 10s or 50 items.
  * SyncManager drains payloads for backend upload.
  * Synced rows are soft-deleted (synced_at set) — never hard-deleted.
  * The device DB is the local source of truth; server is only a backup.
  *
- * Architecture: Uses NativeSqliteModule for direct native SQLite access.
+ * Architecture: Uses ExpoSqliteService for direct SQLite access.
  * This ensures data is shared between JS sync and native background sync.
  */
 
-import { NativeModules } from 'react-native';
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 import { validateAndNormalizeBoraclePayload, type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-
-const { NativeSqliteModule } = NativeModules;
-
-// Guard: NativeSqliteModule may not be available in all environments
-const sqliteModule = NativeSqliteModule ?? null;
-const isSqliteAvailable = sqliteModule != null;
-
-if (!isSqliteAvailable) {
-  console.warn('[SqlitePayloadStore] NativeSqliteModule not available - using in-memory fallback');
-}
 
 const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
 const STORAGE_PRESSURE_STATE_KEY = 'sync_storage_pressure_v1';
@@ -47,8 +37,8 @@ interface DrainedPayload extends BoraclePayload {
 
 /**
  * SQLite-backed persistent storage for Boracle payloads.
- * Uses NativeSqliteModule to write directly to native SQLite database,
- * ensuring data is accessible by both JS sync and native background sync.
+ * Uses ExpoSqliteService to write directly to SQLite database,
+ * ensuring data is accessible by both JS sync and native BLE service.
  */
 export class SqlitePayloadStore {
   private currentUserId: string | null = null;
@@ -57,15 +47,10 @@ export class SqlitePayloadStore {
   async init(): Promise<void> {
     if (this.initDone) return;
     try {
-      if (!isSqliteAvailable) {
-        console.warn('[SqlitePayloadStore] Native SQLite not available, skipping init');
-        this.initDone = true;
-        return;
-      }
-      // Ensure table exists
-      await sqliteModule.ensureTable();
+      // Initialize expo-sqlite (creates tables if not exist)
+      await expoSqliteService.init();
       this.initDone = true;
-      console.info('[SqlitePayloadStore] Initialized with Native SQLite');
+      console.info('[SqlitePayloadStore] Initialized with Expo SQLite');
     } catch (e) {
       console.error('[SqlitePayloadStore] Initialization failed:', e);
       throw e;
@@ -112,17 +97,8 @@ export class SqlitePayloadStore {
 
       if (payloadsToInsert.length === 0) return 0;
 
-      if (!isSqliteAvailable) {
-        console.warn('[SqlitePayloadStore] batchInsert skipped - SQLite not available');
-        return 0;
-      }
-
-      // Use insertBlePayloads which handles nested payload object correctly
-      // Note: raw NativeSqliteModule requires JSON string as first argument
-      const count = await sqliteModule.insertBlePayloads(
-        JSON.stringify(payloadsToInsert),
-        userId ?? ''
-      );
+      // Use expoSqliteService batchInsert
+      const count = await expoSqliteService.batchInsert(payloadsToInsert, userId ?? '');
 
       console.debug(`[SqlitePayloadStore] batchInsert: inserted ${count} records`);
       return count;
@@ -140,16 +116,10 @@ export class SqlitePayloadStore {
    * Drain unsynced payloads for backend upload.
    */
   async drainForSync(limit: number = 100, userId?: string | null): Promise<DrainedPayload[]> {
-    if (!isSqliteAvailable) return [];
-    
     try {
-      const result = await sqliteModule.getUnsyncedPayloads(
-        limit,
-        userId ?? null
-      );
+      const rows = await expoSqliteService.getUnsyncedPayloads(limit, userId ?? undefined);
 
-      const payloads = JSON.parse(result);
-      return payloads.map((row: any) => ({
+      return rows.map((row) => ({
         db_id: row.db_id,
         device_id: row.device_id,
         device_name: row.device_name || 'Unknown',
@@ -177,18 +147,23 @@ export class SqlitePayloadStore {
    */
   async markSyncedAndDelete(dbIds: number[]): Promise<void> {
     if (dbIds.length === 0) return;
-    if (!isSqliteAvailable) return;
-    
+
     try {
-      await sqliteModule.markSynced(JSON.stringify(dbIds));
+      await expoSqliteService.markSynced(dbIds);
     } catch (e) {
       console.error('[SqlitePayloadStore] markSyncedAndDelete failed:', e);
     }
   }
 
   async softDeletePayload(dbId: number): Promise<void> {
-    // Not implemented in native module yet
-    console.warn('[SqlitePayloadStore] softDeletePayload not implemented');
+    try {
+      await expoSqliteService.executeSql(
+        `UPDATE payloads SET deleted_at = ? WHERE id = ?`,
+        [Date.now(), dbId]
+      );
+    } catch (e) {
+      console.error('[SqlitePayloadStore] softDeletePayload failed:', e);
+    }
   }
 
   async markRejectedAndMaybeQuarantine(
@@ -208,10 +183,8 @@ export class SqlitePayloadStore {
   }
 
   async unsyncedCount(userId?: string | null): Promise<number> {
-    if (!isSqliteAvailable) return 0;
-    
     try {
-      return await sqliteModule.getUnsyncedCount(userId ?? null);
+      return await expoSqliteService.getUnsyncedCount(userId ?? undefined);
     } catch {
       return 0;
     }
@@ -262,11 +235,12 @@ export class SqlitePayloadStore {
   }
 
   async latestPayloadTimestamp(userId?: string | null): Promise<number | null> {
-    if (!isSqliteAvailable) return null;
-    
     try {
-      const result = await sqliteModule.getLatestTimestamp();
-      return result >= 0 ? result : null;
+      const rows = await expoSqliteService.executeSql(
+        `SELECT MAX(timestamp) as latest FROM payloads WHERE deleted_at IS NULL`,
+        []
+      ) as any[];
+      return rows[0]?.latest ?? null;
     } catch {
       return null;
     }
@@ -285,30 +259,25 @@ export class SqlitePayloadStore {
   }
 
   async latestPayload(): Promise<BoraclePayload | null> {
-    if (!isSqliteAvailable) return null;
-
     try {
-      // Get any latest payload (no metric filter)
-      const db = sqliteModule as any;
-      if (typeof db.getFirstAsync === 'function') {
-        const result = await db.getFirstAsync(
-          `SELECT * FROM payloads WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
-          []
-        );
-        if (!result) return null;
-        
-        return {
-          db_id: result.db_id,
-          device_id: result.device_id,
-          device_name: result.device_name || 'Unknown',
-          metric_type: result.metric_type,
-          payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
-          unit: result.unit || 'raw',
-          timestamp: result.timestamp,
-          user_id: result.user_id,
-        };
-      }
-      return null;
+      const rows = await expoSqliteService.executeSql(
+        `SELECT * FROM payloads WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
+        []
+      ) as any[];
+
+      if (!rows || rows.length === 0) return null;
+
+      const result = rows[0];
+      return {
+        db_id: result.id,
+        device_id: result.device_id,
+        device_name: result.device_name || 'Unknown',
+        metric_type: result.metric_type,
+        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
+        unit: result.unit || 'raw',
+        timestamp: result.timestamp,
+        user_id: result.user_id,
+      } as BoraclePayload & { db_id?: number };
     } catch (e) {
       console.error('[SqlitePayloadStore] latestPayload failed:', e);
       return null;
@@ -316,27 +285,25 @@ export class SqlitePayloadStore {
   }
 
   async latestByMetric(metricType: BoraclePayload['metric_type']): Promise<BoraclePayload | null> {
-    if (!isSqliteAvailable) return null;
-
     try {
-      const result = await sqliteModule.getLatestByMetric(
-        metricType,
-        this.currentUserId
-      );
-      
-      if (!result || Object.keys(result).length === 0) return null;
+      const rows = await expoSqliteService.executeSql(
+        `SELECT * FROM payloads WHERE metric_type = ? AND deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
+        [metricType]
+      ) as any[];
 
-      const row = typeof result === 'string' ? JSON.parse(result) : result;
+      if (!rows || rows.length === 0) return null;
+
+      const result = rows[0];
       return {
-        db_id: row.db_id,
-        device_id: row.device_id,
-        device_name: row.device_name || 'Unknown',
-        metric_type: row.metric_type,
-        payload: typeof row.payload_json === 'string' ? JSON.parse(row.payload_json) : row.payload_json,
-        unit: row.unit || 'raw',
-        timestamp: row.timestamp,
-        user_id: row.user_id,
-      };
+        db_id: result.id,
+        device_id: result.device_id,
+        device_name: result.device_name || 'Unknown',
+        metric_type: result.metric_type,
+        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
+        unit: result.unit || 'raw',
+        timestamp: result.timestamp,
+        user_id: result.user_id,
+      } as BoraclePayload & { db_id?: number };
     } catch (e) {
       console.error('[SqlitePayloadStore] latestByMetric failed:', e);
       return null;
@@ -348,29 +315,24 @@ export class SqlitePayloadStore {
     limit: number,
     sinceMs?: number
   ): Promise<(BoraclePayload & { db_id?: number })[]> {
-    if (!isSqliteAvailable) return [];
-
     try {
       const since = sinceMs ?? (Date.now() - 24 * 60 * 60 * 1000); // Default: last 24h
-      const result = await sqliteModule.getRecentByMetric(
-        metricType,
-        since,
-        limit,
-        this.currentUserId
-      );
+      const rows = await expoSqliteService.executeSql(
+        `SELECT * FROM payloads WHERE metric_type = ? AND timestamp >= ? AND deleted_at IS NULL ORDER BY timestamp ASC LIMIT ?`,
+        [metricType, since, limit]
+      ) as any[];
 
-      const rows = typeof result === 'string' ? JSON.parse(result) : result;
       if (!Array.isArray(rows)) return [];
 
-      return rows.map((row: any) => ({
-        db_id: row.db_id,
-        device_id: row.device_id,
-        device_name: row.device_name || 'Unknown',
-        metric_type: row.metric_type,
-        payload: typeof row.payload_json === 'string' ? JSON.parse(row.payload_json) : row.payload_json,
-        unit: row.unit || 'raw',
-        timestamp: row.timestamp,
-        user_id: row.user_id,
+      return rows.map((result) => ({
+        db_id: result.id,
+        device_id: result.device_id,
+        device_name: result.device_name || 'Unknown',
+        metric_type: result.metric_type,
+        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
+        unit: result.unit || 'raw',
+        timestamp: result.timestamp,
+        user_id: result.user_id,
       }));
     } catch (e) {
       console.error('[SqlitePayloadStore] recentByMetric failed:', e);
@@ -379,20 +341,16 @@ export class SqlitePayloadStore {
   }
 
   async cleanupOldSynced(olderThanDays: number = 7): Promise<void> {
-    if (!isSqliteAvailable) return;
-    
     try {
-      await sqliteModule.cleanupSynced(olderThanDays);
+      await expoSqliteService.cleanupSynced(olderThanDays);
     } catch (e) {
       console.error('[SqlitePayloadStore] cleanupOldSynced failed:', e);
     }
   }
 
   async deleteByDeviceId(deviceId: string): Promise<void> {
-    if (!isSqliteAvailable) return;
-
     try {
-      const deleted = await sqliteModule.deleteByDeviceId(deviceId);
+      const deleted = await expoSqliteService.deleteByDeviceId(deviceId);
       console.log(`[SqlitePayloadStore] deleteByDeviceId: deleted ${deleted} records for device: ${deviceId}`);
     } catch (e) {
       console.error('[SqlitePayloadStore] deleteByDeviceId failed:', e);
@@ -417,3 +375,6 @@ export class SqlitePayloadStore {
     return count > 0 || anonymousCount > 0;
   }
 }
+
+export const sqlitePayloadStore = new SqlitePayloadStore();
+export default sqlitePayloadStore;

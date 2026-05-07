@@ -1,9 +1,5 @@
-import { NativeModules } from 'react-native';
-
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 import { DatabaseMigration } from './DatabaseMigration';
-import { QUERIES, USER_PROFILES_TABLE } from './DatabaseSchema';
-
-const { NativeSqliteModule } = NativeModules;
 
 export type AppUserProfile = {
   fullName: string;
@@ -57,23 +53,43 @@ async function upsertProfile(scope: UserProfileScope, profile: AppUserProfile): 
   const dateOfBirth = profile.dateOfBirth ?? profile.birthDate ?? null;
 
   try {
-    const params = [
-      scope,
-      profile.fullName,
-      profile.email,
-      profile.phoneNumber ?? null,
-      profile.avatarUri ?? null,
-      profile.gender ?? null,
-      dateOfBirth,
-      profile.height ?? null,
-      profile.weight ?? null,
-      profile.goal ?? null,
-      profile.passwordHash ?? null,
-      profile.role,
-      profile.lastSignInAt ?? null,
-      Date.now(),
-    ];
-    await NativeSqliteModule.runAsync(QUERIES.UPSERT_USER_PROFILE, params);
+    await expoSqliteService.executeSql(
+      `INSERT INTO user_profiles (
+        scope, full_name, email, phone_number, avatar_uri, gender, date_of_birth,
+        height, weight, goal, password_hash, role, last_sign_in_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET
+        full_name = excluded.full_name,
+        email = excluded.email,
+        phone_number = excluded.phone_number,
+        avatar_uri = excluded.avatar_uri,
+        gender = excluded.gender,
+        date_of_birth = excluded.date_of_birth,
+        height = excluded.height,
+        weight = excluded.weight,
+        goal = excluded.goal,
+        password_hash = excluded.password_hash,
+        role = excluded.role,
+        last_sign_in_at = excluded.last_sign_in_at,
+        updated_at = excluded.updated_at
+      `,
+      [
+        scope,
+        profile.fullName,
+        profile.email,
+        profile.phoneNumber ?? null,
+        profile.avatarUri ?? null,
+        profile.gender ?? null,
+        dateOfBirth,
+        profile.height ?? null,
+        profile.weight ?? null,
+        profile.goal ?? null,
+        profile.passwordHash ?? null,
+        profile.role,
+        profile.lastSignInAt ?? null,
+        Date.now(),
+      ]
+    );
   } catch (e) {
     console.error('[UserProfileStore] upsertProfile failed:', e);
     throw e;
@@ -84,37 +100,31 @@ async function getProfile(scope: UserProfileScope): Promise<AppUserProfile | nul
   await ensureInitialized();
 
   try {
-    const result = await NativeSqliteModule.getFirstAsync<{
-      full_name: string;
-      email: string;
-      phone_number: string | null;
-      avatar_uri: string | null;
-      gender: 'male' | 'female' | 'other' | null;
-      date_of_birth: string | null;
-      height: number | null;
-      weight: number | null;
-      goal: string | null;
-      password_hash: string | null;
-      role: string;
-      last_sign_in_at: number | null;
-    }>(QUERIES.SELECT_USER_PROFILE_BY_SCOPE, [scope]);
+    const result = await expoSqliteService.executeSql(
+      `SELECT full_name, email, phone_number, avatar_uri, gender, date_of_birth,
+              height, weight, goal, password_hash, role, last_sign_in_at
+       FROM user_profiles WHERE scope = ? LIMIT 1`,
+      [scope]
+    ) as any[];
 
-    if (!result) return null;
+    if (!result || result.length === 0) return null;
+
+    const row = result[0];
 
     return {
-      fullName: result.full_name,
-      email: result.email,
-      phoneNumber: result.phone_number ?? undefined,
-      avatarUri: result.avatar_uri ?? undefined,
-      gender: result.gender ?? undefined,
-      dateOfBirth: result.date_of_birth ?? undefined,
-      birthDate: result.date_of_birth ?? undefined, // alias for API compatibility
-      height: result.height ?? undefined,
-      weight: result.weight ?? undefined,
-      goal: result.goal ?? undefined,
-      passwordHash: result.password_hash ?? undefined,
-      role: result.role,
-      lastSignInAt: result.last_sign_in_at ?? undefined,
+      fullName: row.full_name,
+      email: row.email,
+      phoneNumber: row.phone_number ?? undefined,
+      avatarUri: row.avatar_uri ?? undefined,
+      gender: row.gender ?? undefined,
+      dateOfBirth: row.date_of_birth ?? undefined,
+      birthDate: row.date_of_birth ?? undefined, // alias for API compatibility
+      height: row.height ?? undefined,
+      weight: row.weight ?? undefined,
+      goal: row.goal ?? undefined,
+      passwordHash: row.password_hash ?? undefined,
+      role: row.role,
+      lastSignInAt: row.last_sign_in_at ?? undefined,
     };
   } catch (e) {
     console.error('[UserProfileStore] getProfile failed:', e);
@@ -126,7 +136,10 @@ async function deleteProfile(scope: UserProfileScope): Promise<void> {
   await ensureInitialized();
 
   try {
-    await NativeSqliteModule.runAsync(QUERIES.DELETE_USER_PROFILE_BY_SCOPE, [scope]);
+    await expoSqliteService.executeSql(
+      `DELETE FROM user_profiles WHERE scope = ?`,
+      [scope]
+    );
   } catch (e) {
     console.error('[UserProfileStore] deleteProfile failed:', e);
   }

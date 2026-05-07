@@ -45,8 +45,7 @@ import {
   setRegisteredUserProfile,
 } from "../shared/storage/UserProfileStore";
 import { setIntroOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
-import { BackgroundTaskManager } from "../shared/background/BackgroundTaskManager";
-import { getApiBaseUrl } from "../config/api";
+import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
 
 export default function SignInScreen() {
   const { setUser } = useAuth();
@@ -253,15 +252,10 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
-      // Start background sync after successful login
+      // Start background sync after successful login - Native WorkManager
       try {
-        const apiBaseUrl = getApiBaseUrl();
         console.log('[SignIn] Starting background sync after login...');
-        await BackgroundTaskManager.startPeriodicSync({
-          apiBaseUrl,
-          authToken: response.token,
-          userId: String(response.user.id),
-        });
+        await scheduleBackgroundSync();
         console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
@@ -372,15 +366,10 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
-      // Start background sync after successful login
+      // Start background sync after successful login - Native WorkManager
       try {
-        const apiBaseUrl = getApiBaseUrl();
         console.log('[SignIn] Starting background sync after biometric login...');
-        await BackgroundTaskManager.startPeriodicSync({
-          apiBaseUrl,
-          authToken: response.token,
-          userId: String(response.user.id),
-        });
+        await scheduleBackgroundSync();
         console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
@@ -484,15 +473,10 @@ export default function SignInScreen() {
         email: response.user.email,
       });
 
-      // Start background sync after successful login
+      // Start background sync after successful login - Native WorkManager
       try {
-        const apiBaseUrl = getApiBaseUrl();
         console.log('[SignIn] Starting background sync after login...');
-        await BackgroundTaskManager.startPeriodicSync({
-          apiBaseUrl,
-          authToken: response.token,
-          userId: String(response.user.id),
-        });
+        await scheduleBackgroundSync();
         console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
@@ -551,10 +535,6 @@ export default function SignInScreen() {
                 pressed && { opacity: 0.6 },
               ]}
               hitSlop={8}
-            >
-              <Text style={styles.headerButtonText}>Test Demo</Text>
-            </Pressable>
-          </View>
             >
               <Text style={styles.headerButtonText}>Test Demo</Text>
             </Pressable>

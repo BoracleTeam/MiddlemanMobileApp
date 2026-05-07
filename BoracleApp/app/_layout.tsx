@@ -12,6 +12,27 @@ import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
+// ─── BACKGROUND SYNC ────────────────────────────────────────────────────────
+// Unified background sync registered via:
+// - Android: Headless JS Task (native WorkManager wakes app)
+// - iOS: expo-background-fetch
+import '@/domains/healthconnect/tasks/registerHeadlessTask';
+
+// ─── NEW SERVICES IMPORTS ────────────────────────────────────────────────────────
+import {
+  notificationEngine,
+  eventBus,
+  EVENT_TYPES,
+  healthCheckService,
+  actionLogger,
+  offlineQueue,
+  setNetworkStatus,
+  setSyncProcessor,
+} from '@/services';
+import { scheduleBackgroundSync, cancelBackgroundSync } from '@/domains/healthconnect/core/UnifiedSyncBridge';
+import { conflictResolver, onConflictDetected } from '@/services/ConflictResolutionService';
+
+// ─── EXISTING IMPORTS ──────────────────────────────────────────────────────────
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { DeviceManagerProvider } from "@/domains/device-dashboard/context/DeviceManagerProvider";
 import { LiveMetricsProvider } from "@/shared/context/LiveMetricsContext";
@@ -34,6 +55,101 @@ import { initSyncRuntime } from "@/shared/storage/syncRuntime";
 import { NotificationBannerOverlay } from "@/domains/notifications/components/NotificationBanner";
 import { getBleOfflineMonitor } from "@/domains/ble/core/BleOfflineMonitor";
 import { getIntroOnboardingCompleted, getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import { apiCall } from "@/services/apiClient";
+
+// ─── Load Debug Tools (dev mode only) ─────────────────────────────────────────
+if (__DEV__) {
+  import("@/services/debugTools").catch(() => {
+    console.warn('[RootLayout] Debug tools not available');
+  });
+}
+
+// ─── NETWORK STATUS (cần cài đặt @react-native-community/netinfo) ──────────────
+import NetInfo from '@react-native-community/netinfo';
+
+// ─── INITIALIZE SERVICES (Module-level) ────────────────────────────────────────
+
+// 1. Initialize Notification Engine
+const notificationEngineInitialized = notificationEngine.initialize().catch((e) => {
+  console.warn('[RootLayout] NotificationEngine init failed:', e);
+});
+
+// 2. Setup Network Status Listener
+function setupNetworkListener(): () => void {
+  return NetInfo.addEventListener(state => {
+    const isOnline = !!(state.isConnected && state.isInternetReachable !== false);
+    setNetworkStatus(isOnline);
+    console.log(`[RootLayout] Network status: ${isOnline ? 'ONLINE' : 'OFFLINE'}`);
+  });
+}
+
+// 3. Setup Sync Processor cho OfflineQueue
+setSyncProcessor({
+  async process(item) {
+    try {
+      // Get sync endpoint
+      const syncEndpoint = process.env.EXPO_PUBLIC_SYNC_ENDPOINT || '/processing/ingest/v1';
+
+      // Build payload based on item type
+      const payload = {
+        source: item.type === 'ble_reading' ? 'ble' : 'health_connect',
+        data: [item.data],
+        synced_at: new Date().toISOString(),
+      };
+
+      // Call sync API
+      const response = await apiCall(syncEndpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      return response?.success !== false;
+    } catch (error: any) {
+      console.warn('[SyncProcessor] Sync failed:', error.message);
+      throw error; // Re-throw to trigger retry
+    }
+  }
+});
+
+// 4. Setup Event Bus Listeners
+eventBus.subscribe(EVENT_TYPES.LOW_BATTERY, (event) => {
+  actionLogger.logSystemAction('low_battery_detected', event.data);
+  notificationEngine.showTemplate('LOW_BATTERY', event.data.deviceName, event.data.batteryLevel);
+});
+
+eventBus.subscribe(EVENT_TYPES.ABNORMAL_HEART_RATE, (event) => {
+  actionLogger.logSystemAction('abnormal_heart_rate', event.data);
+  notificationEngine.showTemplate('ABNORMAL_HEART_RATE', event.data.heartRate, event.data.isHigh);
+});
+
+eventBus.subscribe(EVENT_TYPES.CONNECTION_LOST, (event) => {
+  actionLogger.logSystemAction('connection_lost', event.data);
+  notificationEngine.showTemplate('CONNECTION_LOST', event.data.deviceName || 'Device');
+});
+
+eventBus.subscribe(EVENT_TYPES.SYNC_COMPLETE, (event) => {
+  actionLogger.logSystemAction('sync_complete', event.data);
+  notificationEngine.showTemplate('SYNC_COMPLETE', event.data.recordsSynced);
+});
+
+eventBus.subscribe(EVENT_TYPES.SYNC_FAILED, (event) => {
+  actionLogger.logSystemAction('sync_failed', event.data);
+  notificationEngine.showTemplate('SYNC_FAILED', event.data.retryable);
+});
+
+eventBus.subscribe(EVENT_TYPES.CRITICAL_ALERT, (event) => {
+  actionLogger.logCritical('critical_alert', event.data);
+  notificationEngine.showTemplate('CRITICAL_ALERT', event.data.message);
+});
+
+// 5. Setup Conflict Detection
+onConflictDetected((conflict) => {
+  actionLogger.logSystemAction('conflict_detected', {
+    recordId: conflict.id,
+    localVersion: conflict.localVersion.version,
+    serverVersion: conflict.serverVersion?.version,
+  });
+});
 
 // Initialize background observers here so headless JS can trigger them
 const healthKitManager = new HealthKitManagerService();
@@ -103,12 +219,15 @@ function RootNavigator() {
     });
   }, []);
 
-  // Android: save sync credentials + schedule WorkManager job when auth state changes.
+  // Android: save sync credentials + schedule WorkManager job + Health Connect background sync
   // iOS: background fetch is registered at module level above; just keep credentials fresh.
   useEffect(() => {
     if (!user) {
       // Logged out: cancel Android background sync
-      if (Platform.OS === "android") void cancelSyncWork();
+      if (Platform.OS === "android") {
+        void cancelSyncWork();
+        void cancelBackgroundSync();
+      }
       if (Platform.OS === "ios") void safeUnregisterBackgroundSyncTask();
       return;
     }
@@ -116,6 +235,8 @@ function RootNavigator() {
     if (!apiBaseUrl || !user.token) return;
     if (Platform.OS === "android") {
       void scheduleSyncWork(apiBaseUrl, user.token, user.userId);
+      // Register Health Connect background sync - Native WorkManager
+      void scheduleBackgroundSync();
     } else if (Platform.OS === "ios") {
       void safeRegisterBackgroundSyncTask();
     }
@@ -133,9 +254,48 @@ function RootNavigator() {
     void bleMonitor.initialize();
     bleMonitor.startMonitoring();
 
+    // Start Health Check Service (ping native every 5 minutes)
+    healthCheckService.start({
+      intervalMs: 5 * 60 * 1000, // 5 minutes
+      timeoutMs: 30000,
+      autoHeal: true,
+      onUnhealthy: (report) => {
+        actionLogger.logWarning('health_check:unhealthy', 'Some services are unhealthy', {
+          failed: report.failedChecks,
+        });
+        eventBus.emit(EVENT_TYPES.HEALTH_CHECK_RESULT, {
+          status: 'unhealthy',
+          failedChecks: report.failedChecks,
+        });
+      },
+      onRecovery: (report) => {
+        actionLogger.logSystemAction('health_check:recovery', {
+          previouslyFailed: report.failedChecks,
+        });
+        eventBus.emit(EVENT_TYPES.HEALTH_CHECK_RESULT, {
+          status: 'healthy',
+        });
+      },
+    });
+
+    // Start Network Listener
+    const unsubscribeNetwork = setupNetworkListener();
+
+    // Log app started
+    actionLogger.logSystemAction('app:started', {
+      platform: Platform.OS,
+      version: '1.0.0', // TODO: Get from app config
+    });
+
+    // Process any pending offline queue items
+    offlineQueue.processQueue();
+
     return () => {
       cleanupPushNotifications();
       bleMonitor.stopMonitoring();
+      healthCheckService.stop();
+      unsubscribeNetwork();
+      notificationEngine.cleanup();
     };
   }, []);
 
@@ -286,6 +446,7 @@ function RootNavigator() {
           <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
           <Stack.Screen name="setup" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
+          <Stack.Screen name="vitals/test-chart" options={{ headerShown: false }} />
           <Stack.Screen name="notifications" options={{ headerShown: false }} />
         </Stack>
         {/* Custom notification banner overlay - hiển thị notifications khi app đang foreground */}

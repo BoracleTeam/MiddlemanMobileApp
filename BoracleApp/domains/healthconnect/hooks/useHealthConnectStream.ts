@@ -26,10 +26,11 @@ import {
   scheduleHCSync,
   cancelHCSync,
   triggerHCImmediateSync,
-  getHCRequiredPermissions,
+  hasHCRequiredPermissions,
+  requestPermissions,
   addHCNewPayloadsListener,
   type HCPayloadEvent,
-} from "../core/HealthConnectWorkManagerBridge";
+} from "@/domains/healthconnect/core/UnifiedSyncBridge";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -179,6 +180,23 @@ class _HealthConnectStreamSingleton {
       this.error = null;
       this._update({ syncStatus: "syncing", error: null });
 
+      // Check permissions first
+      let hasPerms = await hasHCRequiredPermissions();
+      if (!hasPerms) {
+        logHcSync("[MANUAL] Chua co quyen, yeu cau quyen...");
+        const granted = await requestPermissions();
+        if (granted) {
+          hasPerms = await hasHCRequiredPermissions();
+        }
+      }
+
+      if (!hasPerms) {
+        this.syncStatus = "error";
+        this.error = "Permission denied";
+        this._update({ syncStatus: "error", error: this.error });
+        return;
+      }
+
       const triggered = await triggerHCImmediateSync();
       if (triggered) {
         logHcSync("[MANUAL] Da trigger WorkManager immediate sync");
@@ -256,8 +274,8 @@ class _HealthConnectStreamSingleton {
 
   private async _checkAvailability(): Promise<boolean> {
     try {
-      const permissions = await getHCRequiredPermissions();
-      logHcSync(`[INIT] HC available, permissions required: ${permissions.length}`);
+      const hasPermissions = await hasHCRequiredPermissions();
+      logHcSync(`[INIT] HC available, has permissions: ${hasPermissions}`);
       return true;
     } catch (err) {
       logHcSync("[INIT] HC not available or not installed");
@@ -367,7 +385,7 @@ const _hcSingleton = new _HealthConnectStreamSingleton();
 
 export type HealthConnectStreamState = {
   isAuthorized: boolean;
-  metrics: Array<{ type: string; value: number; timestamp: number }>;
+  metrics: Array<{ type: string; value: number; timestamp: number; source?: string; unit?: string }>;
   lastSyncTime: number | null;
   syncStatus: "idle" | "syncing" | "success" | "error";
   isLoading: boolean;

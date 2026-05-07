@@ -5,6 +5,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getSharedPayloadStore, getSharedSyncEndpoint, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 
 function formatAgo(ts: number | null) {
   if (!ts) return '-';
@@ -110,8 +111,12 @@ export default function SyncPreferencesScreen() {
 
   const handleSyncNow = useCallback(async () => {
     setSyncing(true);
-    setStatus('Syncing...');
+    setStatus('Clearing old data...');
     try {
+      // Clear ALL payloads - emergency reset
+      await expoSqliteService.clearAllPayloads();
+      
+      setStatus('Syncing...');
       const manager = await getSharedSyncManagerAsync();
       const ok = await manager.flushOnce();
       await refresh();

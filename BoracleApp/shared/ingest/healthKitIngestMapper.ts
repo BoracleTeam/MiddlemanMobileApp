@@ -81,7 +81,7 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
     schemaVersion: 1,
     envelopeId,
     idempotencyKey,
-    source: 'HEALTH_KIT' as const,
+    source: 'BLE' as const,
     sourceVersion: `healthkit-adapter-${appVersion}`,
     userId,
     device: {

@@ -38,6 +38,7 @@ type UnitValue =
   | "BR_PER_MIN"
   | "STEPS"
   | "KCAL"
+  | "KCAL_DAY"
   | "METER"
   | "KM"
   | "MS"
@@ -47,6 +48,8 @@ type UnitValue =
   | "COUNT"
   | "RAW"
   | "STRING"
+  | "ML"
+  | "MIN"
   | "UNKNOWN";
 
 export type HCIngestEnvelopeV1 = {
@@ -257,12 +260,31 @@ export async function mapHCMetricsToIngestPayloadV1(
 
 function mapHCMetricKey(type: HealthConnectMetric["type"]): string {
   const map: Record<HealthConnectMetric["type"], string> = {
+    // Vitals
     HEART_RATE: "heart_rate",
+    RESTING_HEART_RATE: "resting_heart_rate",
+    HEART_RATE_VARIABILITY: "heart_rate_variability",
     BLOOD_PRESSURE: "blood_pressure",
     SPO2: "spo2",
+    BODY_TEMPERATURE: "body_temperature",
+    RESPIRATORY_RATE: "respiratory_rate",
+    // Body Measurement
+    WEIGHT: "weight",
+    HEIGHT: "height",
+    BODY_FAT_PERCENTAGE: "body_fat_percentage",
+    BODY_MASS_INDEX: "body_mass_index",
+    LEAN_BODY_MASS: "lean_body_mass",
+    BASAL_METABOLIC_RATE: "basal_metabolic_rate",
+    // Activity
     STEPS: "steps",
-    CALORIES: "active_calories",
     DISTANCE: "distance",
+    ACTIVE_CALORIES: "active_calories",
+    BASAL_CALORIES: "basal_calories",
+    FLOORS_CLIMBED: "floors_climbed",
+    // Sleep
+    SLEEP: "sleep_duration",
+    // Nutrition
+    HYDRATION: "hydration",
   };
   return map[type] ?? type.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 }
@@ -276,11 +298,27 @@ function mapHCUnit(unit: string): UnitValue {
     steps: "STEPS",
     kcal: "KCAL",
     calories: "KCAL",
+    "kcal/day": "KCAL_DAY",
     meters: "METER",
     meter: "METER",
     m: "METER",
     km: "KM",
     kg: "KG",
+    mg: "MG_DL",
+    mmol: "MMOL_L",
+    Celsius: "CELSIUS",
+    Fahrenheit: "FAHRENHEIT",
+    "br/min": "BR_PER_MIN",
+    W: "WATT",
+    raw: "RAW",
+    string: "STRING",
+    "mg/dL": "MG_DL",
+    "mmol/L": "MMOL_L",
+    "m/s": "MS",
+    mL: "ML",
+    ml: "ML",
+    min: "MIN",
+    minutes: "MIN",
   };
   if (!unit) return "UNKNOWN";
   return map[unit.toLowerCase()] ?? map[unit] ?? "UNKNOWN";
@@ -548,10 +586,12 @@ async function mapObservationFromPayload(item: BoraclePayload & { db_id?: number
   }
   
   // Handle blood pressure - extract systolic as primary value, diastolic as secondary
-  if (item.metric_type === 'BLOOD_PRESSURE' || item.metric_type === 'BLOOD_PRESSURE_SYSTOLIC') {
-    const payload = item.payload as Record<string, unknown>;
-    if (payload?.systolic != null && secondaryValues.diastolic == null) {
-      secondaryValues.diastolic = payload.diastolic;
+  const metricType = String(item.metric_type);
+  if (metricType === 'BLOOD_PRESSURE' || metricType === 'BLOOD_PRESSURE_SYSTOLIC') {
+    // Diastolic is stored in secondary_values by UniversalHealthConnectAdapter
+    if (secondaryValues.diastolic == null) {
+      const payload = item.payload as Record<string, unknown>;
+      secondaryValues.diastolic = (payload.diastolic ?? null) as JsonValue;
     }
   }
   
@@ -596,12 +636,31 @@ function stringValue(value: unknown): string | undefined {
 
 function mapHCMetricKeyFromPayload(metricType: string): string {
   const canonical: Record<string, string> = {
+    // Vitals
     HEART_RATE: 'heart_rate',
+    RESTING_HEART_RATE: 'resting_heart_rate',
+    HEART_RATE_VARIABILITY: 'heart_rate_variability',
     BLOOD_PRESSURE_SYSTOLIC: 'blood_pressure',
     SPO2: 'spo2',
+    BODY_TEMPERATURE: 'body_temperature',
+    RESPIRATORY_RATE: 'respiratory_rate',
+    // Body
+    WEIGHT: 'weight',
+    HEIGHT: 'height',
+    BODY_FAT_PERCENTAGE: 'body_fat_percentage',
+    BODY_MASS_INDEX: 'body_mass_index',
+    LEAN_BODY_MASS: 'lean_body_mass',
+    BASAL_METABOLIC_RATE: 'basal_metabolic_rate',
+    // Activity
     STEP_COUNT: 'steps',
     ACTIVE_ENERGY_BURNED: 'active_calories',
+    BASAL_ENERGY_BURNED: 'basal_calories',
     DISTANCE_WALKING_RUNNING: 'distance',
+    FLOORS_CLIMBED: 'floors_climbed',
+    // Sleep
+    SLEEP_DURATION: 'sleep_duration',
+    // Nutrition
+    HYDRATION: 'hydration',
   };
   if (canonical[metricType]) return canonical[metricType];
   return metricType.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown_metric';
@@ -609,11 +668,33 @@ function mapHCMetricKeyFromPayload(metricType: string): string {
 
 function mapUnitFromPayload(unit: string | null | undefined): string {
   const canonical: Record<string, string> = {
-    bpm: 'BPM', '%': 'PERCENT', mmHg: 'MMHG', kg: 'KG', lbs: 'LBS',
-    Celsius: 'CELSIUS', Fahrenheit: 'FAHRENHEIT', 'br/min': 'BR_PER_MIN',
-    W: 'WATT', raw: 'RAW', string: 'STRING', 'mg/dL': 'MG_DL', 'mmol/L': 'MMOL_L',
-    'm/s': 'MS', kcal: 'KCAL', count: 'COUNT', m: 'METER', km: 'KM',
-    steps: 'STEPS', calories: 'KCAL', meters: 'METER', meter: 'METER',
+    bpm: 'BPM',
+    '%': 'PERCENT',
+    mmHg: 'MMHG',
+    kg: 'KG',
+    lbs: 'LBS',
+    Celsius: 'CELSIUS',
+    Fahrenheit: 'FAHRENHEIT',
+    'br/min': 'BR_PER_MIN',
+    W: 'WATT',
+    raw: 'RAW',
+    string: 'STRING',
+    'mg/dL': 'MG_DL',
+    'mmol/L': 'MMOL_L',
+    'm/s': 'MS',
+    kcal: 'KCAL',
+    'kcal/day': 'KCAL_DAY',
+    count: 'COUNT',
+    m: 'METER',
+    km: 'KM',
+    steps: 'STEPS',
+    calories: 'KCAL',
+    meters: 'METER',
+    meter: 'METER',
+    mL: 'ML',
+    ml: 'ML',
+    min: 'MIN',
+    minutes: 'MIN',
   };
   if (!unit) return 'UNKNOWN';
   return canonical[unit] ?? 'UNKNOWN';

@@ -28,7 +28,7 @@ import {
   cancelHCSync,
   getHCSyncStatus,
   type HCSyncInfo,
-} from '@/domains/healthconnect/core/HealthConnectWorkManagerBridge';
+} from '@/domains/healthconnect/core/UnifiedSyncBridge';
 
 export type NativeHealthConnectState = {
   available: boolean;

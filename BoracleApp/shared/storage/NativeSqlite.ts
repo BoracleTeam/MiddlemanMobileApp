@@ -1,13 +1,13 @@
 /**
  * NativeSqlite.ts
- * 
- * TypeScript wrapper for native SQLite module.
- * All SQLite operations now go directly to native code.
+ *
+ * TypeScript wrapper cho SQLite - giờ dùng ExpoSqliteService.
+ * Giữ API cũ để tương thích ngược với code hiện có.
+ *
+ * Nếu cần native module cũ, chuyển sang dùng ExpoSqliteService trực tiếp.
  */
 
-import { NativeModules, Platform } from 'react-native';
-
-const { NativeSqliteModule } = NativeModules;
+import { expoSqliteService } from '@/services/ExpoSqliteService';
 
 export interface NativePayloadRecord {
   db_id: number;
@@ -32,17 +32,9 @@ class NativeSqlite {
     }>,
     userId: string
   ): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-    
     try {
-      const result = await NativeSqliteModule.batchInsert(
-        JSON.stringify(payloads),
-        userId
-      );
-      return result as number;
+      const result = await expoSqliteService.batchInsert(payloads, userId);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] batchInsert failed:', e);
       return 0;
@@ -63,18 +55,10 @@ class NativeSqlite {
     }>,
     userId?: string
   ): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-    
     try {
-      const result = await NativeSqliteModule.insertBlePayloads(
-        JSON.stringify(payloads),
-        userId ?? null
-      );
+      const result = await expoSqliteService.insertBlePayloads(payloads, userId ?? undefined);
       console.log('[NativeSqlite] insertBlePayloads:', result, 'records inserted');
-      return result as number;
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] insertBlePayloads failed:', e);
       return 0;
@@ -85,15 +69,9 @@ class NativeSqlite {
     limit: number = 100,
     userId?: string
   ): Promise<NativePayloadRecord[]> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return [];
-    }
-    
     try {
-      const result = await NativeSqliteModule.getUnsyncedPayloads(limit, userId || null);
-      const jsonStr = result as string;
-      return JSON.parse(jsonStr || '[]');
+      const result = await expoSqliteService.getUnsyncedPayloads(limit, userId || undefined);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] getUnsyncedPayloads failed:', e);
       return [];
@@ -101,14 +79,9 @@ class NativeSqlite {
   }
 
   async markSynced(dbIds: number[]): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-    
     try {
-      const result = await NativeSqliteModule.markSynced(JSON.stringify(dbIds));
-      return result as number;
+      const result = await expoSqliteService.markSynced(dbIds);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] markSynced failed:', e);
       return 0;
@@ -116,14 +89,9 @@ class NativeSqlite {
   }
 
   async cleanupSynced(daysOld: number = 7): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-    
     try {
-      const result = await NativeSqliteModule.cleanupSynced(daysOld);
-      return result as number;
+      const result = await expoSqliteService.cleanupSynced(daysOld);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] cleanupSynced failed:', e);
       return 0;
@@ -131,14 +99,9 @@ class NativeSqlite {
   }
 
   async getUnsyncedCount(userId?: string): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-    
     try {
-      const result = await NativeSqliteModule.getUnsyncedCount(userId || null);
-      return result as number;
+      const result = await expoSqliteService.getUnsyncedCount(userId || undefined);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] getUnsyncedCount failed:', e);
       return 0;
@@ -146,32 +109,63 @@ class NativeSqlite {
   }
 
   async databaseExists(): Promise<boolean> {
-    if (Platform.OS !== 'android') {
-      return false;
-    }
-
     try {
-      const result = await NativeSqliteModule.databaseExists();
-      return result as boolean;
+      return await expoSqliteService.databaseExists();
     } catch (e) {
       return false;
     }
   }
 
   async deleteByDeviceId(deviceId: string): Promise<number> {
-    if (Platform.OS !== 'android') {
-      console.warn('NativeSqlite only works on Android');
-      return 0;
-    }
-
     try {
-      const result = await NativeSqliteModule.deleteByDeviceId(deviceId);
-      return result as number;
+      const result = await expoSqliteService.deleteByDeviceId(deviceId);
+      return result;
     } catch (e) {
       console.error('[NativeSqlite] deleteByDeviceId failed:', e);
       return 0;
     }
   }
+
+  // ─── Legacy methods for backward compatibility ─────────────────────────────────
+
+  /**
+   * Execute raw SQL (legacy - uses expo-sqlite now)
+   */
+  async executeSql(sql: string, params: any[] = []): Promise<any> {
+    try {
+      return await expoSqliteService.executeSql(sql, params);
+    } catch (e) {
+      console.error('[NativeSqlite] executeSql failed:', e);
+      throw e;
+    }
+  }
+
+  /**
+   * Ensure table exists (no-op, tables created in ExpoSqliteService.init)
+   */
+  async ensureTable(): Promise<void> {
+    await expoSqliteService.init();
+  }
 }
 
 export const nativeSqlite = new NativeSqlite();
+
+// Alias for compatibility
+export const NativeSqliteModule = {
+  batchInsert: (payloads: string, userId: string) =>
+    nativeSqlite.batchInsert(JSON.parse(payloads), userId),
+  insertBlePayloads: (payloads: string, userId: string | null) =>
+    nativeSqlite.insertBlePayloads(JSON.parse(payloads), userId || undefined),
+  getUnsyncedPayloads: (limit: number, userId: string | null) =>
+    nativeSqlite.getUnsyncedPayloads(limit, userId || undefined),
+  markSynced: (ids: string) => nativeSqlite.markSynced(JSON.parse(ids)),
+  cleanupSynced: (daysOld: number) => nativeSqlite.cleanupSynced(daysOld),
+  getUnsyncedCount: (userId: string | null) =>
+    nativeSqlite.getUnsyncedCount(userId || undefined),
+  databaseExists: () => nativeSqlite.databaseExists(),
+  deleteByDeviceId: (deviceId: string) => nativeSqlite.deleteByDeviceId(deviceId),
+  executeSql: (sql: string, params: any[]) => nativeSqlite.executeSql(sql, params),
+  ensureTable: () => nativeSqlite.ensureTable(),
+};
+
+export default nativeSqlite;

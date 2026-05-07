@@ -411,7 +411,7 @@ JS wrappers đã được implement sẵn (chỉ cần native modules hoạt đ�
 - `domains/ble/core/NativeBleService.ts`
 - `domains/ble/core/BleServiceBridge.ts`
 - `domains/healthconnect/core/HealthConnectBridge.ts`
-- `domains/healthconnect/core/HealthConnectWorkManagerBridge.ts`
+- `domains/healthconnect/core/UnifiedSyncBridge.ts`
 - `services/BackgroundSyncService.ts`
 - `shared/background/BackgroundTaskManager.ts`
 

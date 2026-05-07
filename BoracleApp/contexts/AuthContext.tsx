@@ -12,7 +12,8 @@ import { logoutCurrentSession } from '@/services/userService';
 import { registerCachedTokenWithBackend, deregisterTokenFromBackend } from '@/services/pushNotificationService';
 import { DevicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
 import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
-import { BackgroundTaskManager } from '@/shared/background/BackgroundTaskManager';
+import { scheduleBackgroundSync, cancelBackgroundSync } from '@/domains/healthconnect/core/UnifiedSyncBridge';
+import { usePostLoginPermissions } from '@/hooks/usePostLoginPermissions';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -38,6 +39,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [user, setUser] = useState<StoredAuthCredentials | null>(null);
+  
+  // Hook để request permissions
+  const { checkAndRequestIfNeeded } = usePostLoginPermissions();
+  
+  // Track login state để detect login event
+  const [hasRequestedPermissions, setHasRequestedPermissions] = useState(false);
 
   // Kiểm tra login state khi app startup
   useEffect(() => {
@@ -56,13 +63,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const syncManager = await getSharedSyncManagerAsync();
             syncManager.setCurrentUserId(credentials.userId);
 
-            // Start background sync (for when app is killed)
-            const apiBaseUrl = Constants.expoConfig?.extra?.EXPO_PUBLIC_API_BASE_URL || 'https://api.boracle.vn';
-            await BackgroundTaskManager.startPeriodicSync({
-              apiBaseUrl,
-              authToken: credentials.token,
-              userId: credentials.userId,
-            });
+            // Start background sync (for when app is killed) - Native WorkManager
+            await scheduleBackgroundSync();
           }
         }
       } catch (error) {
@@ -100,9 +102,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.warn('Failed to deregister FCM token during logout', err);
       }
 
-      // Stop background sync when logging out
+      // Stop background sync when logging out - Native WorkManager
       try {
-        await BackgroundTaskManager.stopPeriodicSync();
+        await cancelBackgroundSync();
       } catch (err) {
         console.warn('Failed to stop background sync during logout', err);
       }
@@ -134,6 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await clearAuthCredentials();
       setIsLoggedIn(false);
       setUser(null);
+      setHasRequestedPermissions(false); // Reset để khi login lại sẽ hỏi lại permissions
     } catch (error) {
       console.error('Failed to logout:', error);
       throw error;
@@ -154,6 +157,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Yêu cầu quyền sau khi login thành công
+  useEffect(() => {
+    if (!isLoggedIn || isLoading) return;
+    if (hasRequestedPermissions) return; // Chỉ request một lần sau mỗi login
+
+    const requestPermissionsAfterLogin = async () => {
+      // Đợi một chút để app settle
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      
+      console.log('[AuthContext] User logged in, checking permissions...');
+      const result = await checkAndRequestIfNeeded();
+      
+      if (result.hadMissing) {
+        console.log('[AuthContext] Permissions requested, results:', result.results);
+      }
+      
+      setHasRequestedPermissions(true);
+    };
+
+    requestPermissionsAfterLogin();
+  }, [isLoggedIn, isLoading, hasRequestedPermissions, checkAndRequestIfNeeded]);
+
   /**
    * Handle post-login sync for the user.
    * This runs asynchronously after login to sync any pending data.
@@ -169,13 +194,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Set user context on sync manager
       syncManager.setCurrentUserId(userId);
 
-      // Start background sync (for when app is killed)
-      const apiBaseUrl = Constants.expoConfig?.extra?.EXPO_PUBLIC_API_BASE_URL || 'https://api.boracle.vn';
-      await BackgroundTaskManager.startPeriodicSync({
-        apiBaseUrl,
-        authToken: (await getAuthCredentials())?.token || '',
-        userId,
-      });
+      // Start background sync (for when app is killed) - Native WorkManager
+      await scheduleBackgroundSync();
 
       // Check if there's unsynced data for this user
       const hasUnsynced = await store.hasUnsyncedDataForUser(userId);

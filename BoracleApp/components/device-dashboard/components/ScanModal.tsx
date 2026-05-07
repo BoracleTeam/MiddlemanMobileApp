@@ -1,0 +1,437 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  FlatList,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { EmptyState } from './EmptyState';
+
+export interface DiscoveredDevice {
+  id: string;
+  name: string;
+  rssi?: number;
+}
+
+export interface ScanModalProps {
+  visible: boolean;
+  onClose: () => void;
+  discoveredDevices: DiscoveredDevice[];
+  onDevicePress: (id: string, device: DiscoveredDevice) => void;
+  onScanToggle: () => void; // Start scanning
+  onStopScan: () => void; // Stop scanning
+  isScanning: boolean;
+  isLoading?: boolean;
+  modalDidStartScan?: boolean;
+  theme: {
+    pageBackground: string;
+    divider: string;
+    textPrimary: string;
+    textSecondary: string;
+    accent: string;
+    cardBackground: string;
+    cardBorder: string;
+    danger: string;
+    chipBg: string;
+    modalBg?: string;
+  };
+}
+
+const SCAN_DURATION_SECONDS = 5;
+
+export function ScanModal({
+  visible,
+  onClose,
+  discoveredDevices,
+  onDevicePress,
+  onScanToggle,
+  onStopScan,
+  isScanning,
+  isLoading,
+  modalDidStartScan,
+  theme,
+}: ScanModalProps) {
+  const [showAllDevices, setShowAllDevices] = useState(false);
+  const [localScanning, setLocalScanning] = useState(false);
+  const [countdown, setCountdown] = useState(5);
+  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const hasStartedRef = useRef(false);
+
+  const displayedDevices = showAllDevices
+    ? discoveredDevices
+    : discoveredDevices.filter(d => {
+        const name = d.name || '';
+        return name.toLowerCase() !== 'unknown' && name.trim().length > 0;
+      });
+
+  // Start scanning
+  const startScanning = () => {
+    if (localScanning) return;
+    setCountdown(5);
+    setLocalScanning(true);
+    onScanToggle();
+  };
+
+  // Stop scanning
+  const stopScanning = () => {
+    setLocalScanning(false);
+    onStopScan();
+  };
+
+  // Countdown timer
+  useEffect(() => {
+    if (!localScanning) {
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
+      return;
+    }
+
+    if (countdown <= 0) {
+      stopScanning();
+      return;
+    }
+
+    countdownIntervalRef.current = setInterval(() => {
+      setCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+
+    return () => {
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
+    };
+  }, [localScanning, countdown]);
+
+  // Auto-start when modal opens (only once)
+  useEffect(() => {
+    if (visible && !hasStartedRef.current) {
+      hasStartedRef.current = true;
+      const timer = setTimeout(() => {
+        startScanning();
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+    if (!visible) {
+      hasStartedRef.current = false;
+      setLocalScanning(false);
+      setCountdown(5);
+    }
+  }, [visible]);
+
+  // Pulse animation
+  useEffect(() => {
+    if (!localScanning) {
+      pulseAnim.setValue(1);
+      return;
+    }
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.3,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [localScanning, pulseAnim]);
+
+  // Handle scan more button
+  const handleScanMore = () => {
+    startScanning();
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
+      <View style={[styles.backdrop, { backgroundColor: theme.modalBg || 'rgba(0,0,0,0.5)' }]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={[styles.sheet, { backgroundColor: theme.pageBackground }]}>
+          {/* Drag Handle */}
+          <View style={styles.dragHandle}>
+            <View style={[styles.dragHandleBar, { backgroundColor: theme.divider }]} />
+          </View>
+
+          {/* Header */}
+          <View style={styles.header}>
+            <Text style={[styles.title, { color: theme.textPrimary }]}>
+              Thiết bị Bluetooth
+            </Text>
+            <Pressable onPress={onClose} style={styles.closeBtn}>
+              <MaterialIcons name="keyboard-arrow-down" size={28} color={theme.textSecondary} />
+            </Pressable>
+          </View>
+
+          {/* Scanning Status */}
+          <View
+            style={[
+              styles.scanStatus,
+              {
+                backgroundColor: localScanning
+                  ? `${theme.accent}15`
+                  : `${theme.textSecondary}10`,
+              },
+            ]}
+          >
+            <Pressable
+              style={styles.scanStatusLeft}
+              onPress={localScanning ? undefined : handleScanMore}
+            >
+              {localScanning ? (
+                <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
+                  <View
+                    style={[
+                      styles.scanDot,
+                      { backgroundColor: theme.accent },
+                    ]}
+                  />
+                </Animated.View>
+              ) : (
+                <View
+                  style={[
+                    styles.scanDot,
+                    { backgroundColor: theme.textSecondary },
+                  ]}
+                />
+              )}
+              <View>
+                <Text style={[styles.scanStatusTitle, { color: theme.textPrimary }]}>
+                  {localScanning
+                    ? 'Đang dò...'
+                    : displayedDevices.length > 0
+                      ? 'Hoàn tất'
+                      : 'Dò thiết bị'}
+                </Text>
+                <Text style={[styles.scanStatusSub, { color: theme.textSecondary }]}>
+                  {localScanning
+                    ? 'Đang tìm thiết bị Bluetooth'
+                    : displayedDevices.length > 0
+                      ? `${displayedDevices.length} thiết bị tìm thấy`
+                      : 'Nhấn để dò thêm'}
+                </Text>
+              </View>
+            </Pressable>
+            <View style={[styles.countdownBadge, { backgroundColor: localScanning ? `${theme.accent}15` : `${theme.textSecondary}10` }]}>
+              {localScanning ? (
+                <ActivityIndicator size="small" color={theme.accent} />
+              ) : (
+                <MaterialIcons name="refresh" size={20} color={theme.textSecondary} />
+              )}
+            </View>
+          </View>
+
+          {/* Toggle Show All */}
+          <Pressable
+            style={[
+              styles.toggleBtn,
+              {
+                backgroundColor: showAllDevices ? theme.accent : 'transparent',
+                borderColor: theme.divider,
+              },
+            ]}
+            onPress={() => setShowAllDevices(!showAllDevices)}
+          >
+            <MaterialIcons
+              name={showAllDevices ? 'visibility' : 'visibility-off'}
+              size={16}
+              color={showAllDevices ? '#fff' : theme.textSecondary}
+            />
+            <Text
+              style={[
+                styles.toggleBtnText,
+                { color: showAllDevices ? '#fff' : theme.textSecondary },
+              ]}
+            >
+              Hiện tất cả
+            </Text>
+          </Pressable>
+
+          {/* Device List */}
+          {displayedDevices.length === 0 ? (
+            <View style={styles.emptyContainer}>
+              <EmptyState
+                icon="bluetooth-searching"
+                title={localScanning ? 'Đang tìm...' : 'Không tìm thấy'}
+                subtitle={localScanning ? 'Đang quét thiết bị Bluetooth' : 'Nhấn để dò thêm'}
+                theme={theme}
+              />
+            </View>
+          ) : (
+            <FlatList
+              data={displayedDevices}
+              keyExtractor={(item) => item.id}
+              renderItem={({ item }) => (
+                <Pressable
+                  style={[styles.deviceItem, { backgroundColor: theme.cardBackground, borderColor: theme.cardBorder }]}
+                  onPress={() => onDevicePress(item.id, item)}
+                >
+                  <View style={[styles.deviceIcon, { backgroundColor: `${theme.accent}20` }]}>
+                    <MaterialIcons name="watch" size={20} color={theme.accent} />
+                  </View>
+                  <View style={styles.deviceInfo}>
+                    <Text style={[styles.deviceName, { color: theme.textPrimary }]}>
+                      {item.name || item.id}
+                    </Text>
+                    {item.rssi !== undefined && (
+                      <Text style={[styles.rssi, { color: theme.textSecondary }]}>
+                        RSSI: {item.rssi} dBm
+                      </Text>
+                    )}
+                  </View>
+                  <MaterialIcons name="add-circle" size={28} color={theme.accent} />
+                </Pressable>
+              )}
+              style={styles.list}
+              showsVerticalScrollIndicator={false}
+            />
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    flex: 1,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: 40,
+    maxHeight: '55%',
+  },
+  dragHandle: {
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  dragHandleBar: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  closeBtn: {
+    padding: 4,
+  },
+  scanStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: 14,
+    marginBottom: 12,
+  },
+  scanStatusLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  scanDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  scanStatusTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  scanStatusSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  countdownBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countdownText: {
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  toggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    marginBottom: 16,
+  },
+  toggleBtnText: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  emptyContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 40,
+  },
+  list: {
+    flex: 1,
+    minHeight: 150,
+  },
+  deviceItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+  },
+  deviceIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deviceInfo: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  deviceName: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  rssi: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+});

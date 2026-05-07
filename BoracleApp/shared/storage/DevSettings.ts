@@ -32,7 +32,7 @@ export interface DevSettings {
   simulateApiError: boolean;
 
   /** Seed data into SQLite and trigger chart refresh */
-  seedData(mode: SeedMode): Promise<{ inserted: number }>;
+  seedData(mode: SeedMode): Promise<{ inserted?: number }>;
 
   /** Clear all payloads from SQLite */
   clearData(): Promise<number>;
@@ -51,8 +51,8 @@ class DevSettingsImpl implements DevSettings {
   verboseResolution = false;
   simulateApiError = false;
 
-  async seedData(mode: SeedMode): Promise<{ inserted: number }> {
-    let result: { inserted?: number };
+  async seedData(mode: SeedMode): Promise<{ inserted?: number }> {
+    let result: { inserted?: number } = { inserted: 0 };
     switch (mode) {
       case 'full':
         await seedMockData();
@@ -109,8 +109,10 @@ export function bumpDataVersion() { dataVersion++; }
 export async function resetLocalResolutionCache(): Promise<void> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
-  await db.execAsync('DELETE FROM local_resolved_points');
+  const db: any = migration.getDatabase();
+  if (db) {
+    await db.execAsync('DELETE FROM local_resolved_points');
+  }
   bumpDataVersion();
   console.log('[DevSettings] local_resolved_points cache cleared');
 }

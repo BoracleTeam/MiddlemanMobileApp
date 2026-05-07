@@ -33,7 +33,7 @@ import {
 } from '@/shared/storage/syncRuntime';
 import {
   addHCNewPayloadsListener,
-} from '@/domains/healthconnect/core/HealthConnectWorkManagerBridge';
+} from '@/domains/healthconnect/core/UnifiedSyncBridge';
 
 /* ============================================================
    Types
@@ -1448,10 +1448,10 @@ export default function HomeScreen() {
     useCallback(() => {
       void refreshHome();
 
-      // Poll data từ SQLite mỗi 1s
+      // Poll data từ SQLite mỗi 5s (reduced from 1s for better performance)
       const pollInterval = setInterval(() => {
         void refreshHome();
-      }, 1_000);
+      }, 5_000);
 
       // Listen for new payloads inserted to SQLite (BLE or Health Connect)
       const metricSub = metricEventEmitter.addListener(() => {
@@ -2407,6 +2407,15 @@ export default function HomeScreen() {
         <View style={{ height: 24 }} />
       </ScrollView>
 
+      {/* ---- TEST CHART FAB ---- */}
+      <Pressable
+        style={[styles.chartFab, { backgroundColor: ui.accent }]}
+        onPress={() => router.push('/vitals/test-chart')}
+        accessibilityLabel="Test Chart"
+      >
+        <MaterialIcons name="bar-chart" size={22} color="#ffffff" />
+      </Pressable>
+
       {/* ---- METRIC SELECTOR MODAL ---- */}
       <MetricSelectorModal
         visible={selectorVisible}
@@ -2436,6 +2445,21 @@ export default function HomeScreen() {
    ============================================================ */
 
 const styles = StyleSheet.create({
+  chartFab: {
+    position: 'absolute',
+    bottom: 24,
+    right: 20,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 8,
+  },
   /* ---- Page & app bar ---- */
   page: {
     paddingHorizontal: 16,

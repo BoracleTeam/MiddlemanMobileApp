@@ -171,11 +171,12 @@ export const MOCK_DEVICE_IDS = [
 export async function clearAllPayloads(): Promise<number> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
+  const db: any = migration.getDatabase();
+  if (!db) return 0;
 
-  const before = await db.getFirstAsync<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}`);
+  const before = await db.getFirstAsync(`SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}`) as { cnt: number } | null;
   await db.execAsync(`DELETE FROM ${PAYLOADS_TABLE}`);
-  const after = await db.getFirstAsync<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}`);
+  const after = await db.getFirstAsync(`SELECT COUNT(*) as cnt FROM ${PAYLOADS_TABLE}`) as { cnt: number } | null;
 
   console.log(`[MockDataSeeder] Cleared ${(before?.cnt ?? 0) - (after?.cnt ?? 0)} payloads`);
   return (before?.cnt ?? 0) - (after?.cnt ?? 0);
@@ -199,7 +200,8 @@ export async function clearAllPayloads(): Promise<number> {
 export async function seedMockData(): Promise<MockDataPoint[]> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
+  const db: any = migration.getDatabase();
+  if (!db) return [];
 
   const allPoints: MockDataPoint[] = [];
   const now = Date.now();
@@ -313,7 +315,8 @@ function generateMetricData(config: MetricSeedConfig, now: number): MockDataPoin
 export async function seedHeartRateQuick(): Promise<{ inserted: number; points: MockDataPoint[] }> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
+  const db: any = migration.getDatabase();
+  if (!db) return { inserted: 0, points: [] };
 
   const now = Date.now();
   const hourMs = 60 * 60 * 1000;
@@ -399,7 +402,8 @@ export async function seedHeartRateQuick(): Promise<{ inserted: number; points: 
 export async function seedHeartRateBEMock(): Promise<{ inserted: number }> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
+  const db: any = migration.getDatabase();
+  if (!db) return { inserted: 0 };
 
   const now = Date.now();
   const todayStart = new Date();
@@ -486,16 +490,17 @@ export async function seedHeartRateBEMock(): Promise<{ inserted: number }> {
 export async function getMockDataStats(): Promise<Record<string, { total: number; bySource: Record<string, number> }>> {
   const migration = new DatabaseMigration();
   await migration.init();
-  const db = migration.getDatabase();
+  const db: any = migration.getDatabase();
+  if (!db) return {};
 
-  const rows = await db.getAllAsync<{ metric_type: string; device_id: string; cnt: number }>(`
+  const rows = await db.getAllAsync(`
     SELECT metric_type, device_id, COUNT(*) as cnt
     FROM ${PAYLOADS_TABLE}
     WHERE deleted_at IS NULL
       AND device_id LIKE '%mock%'
     GROUP BY metric_type, device_id
     ORDER BY metric_type, device_id
-  `);
+  `) as { metric_type: string; device_id: string; cnt: number }[];
 
   const stats: Record<string, { total: number; bySource: Record<string, number> }> = {};
   for (const row of rows) {

@@ -3,6 +3,15 @@
  * Manages permissions, data fetching, and sync
  *
  * Integrated with react-native-health-connect SDK
+ *
+ * Supported metrics (mirrors Apple HealthKit coverage):
+ * - Vitals: HeartRate, RestingHeartRate, HeartRateVariability, BloodPressure,
+ *            OxygenSaturation, BodyTemperature, RespiratoryRate
+ * - Body: Weight, Height, BodyFatPercentage, BodyMassIndex, LeanBodyMass,
+ *         BasalMetabolicRate
+ * - Activity: Steps, Distance, ActiveCalories, BasalCalories, FloorsClimbed
+ * - Sleep: SleepSession
+ * - Nutrition: Hydration
  */
 
 import { Linking, Platform } from "react-native";
@@ -16,30 +25,77 @@ import {
   readRecords,
 } from "react-native-health-connect";
 
+// ─── Permission Record Types ───────────────────────────────────────────────────
+
+/**
+ * All Health Connect record types we request read permissions for.
+ * This must match what's declared in the Android manifest.
+ * Sync with UniversalHealthConnectAdapter.resolveMetricTypeAndUnit().
+ */
 const PERMISSION_RECORD_TYPES = [
+  // Vitals
   "HeartRate",
+  "RestingHeartRate",
+  "HeartRateVariability",
   "BloodPressure",
   "OxygenSaturation",
+  "BodyTemperature",
+  "RespiratoryRate",
+  // Body Measurement
+  "Weight",
+  "Height",
+  "BodyFat",
+  "BodyMassIndex",
+  "LeanBodyMass",
+  "BasalMetabolicRate",
+  // Activity
   "Steps",
-  "ActiveCaloriesBurned",
   "Distance",
+  "ActiveCaloriesBurned",
+  "BasalEnergyBurned",
+  "FloorsClimbed",
+  // Sleep
+  "SleepSession",
+  // Nutrition
+  "Hydration",
 ] as const;
 
-export type HealthConnectMetric = {
-  type:
-    | "HEART_RATE"
-    | "BLOOD_PRESSURE"
-    | "SPO2"
-    | "STEPS"
-    | "CALORIES"
-    | "DISTANCE";
-  value: number;
-  unit: string;
-  timestamp: number;
-  source?: string;
-};
+// ─── Metric Type ──────────────────────────────────────────────────────────────
+
+/**
+ * All Health Connect metric types supported by this app.
+ * Matches the coverage provided by Apple HealthKit (iOS).
+ */
+export type HealthConnectMetric =
+  // Vitals
+  | { type: "HEART_RATE"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "RESTING_HEART_RATE"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "HEART_RATE_VARIABILITY"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BLOOD_PRESSURE"; value: number; unit: string; timestamp: number; source?: string; secondaryValue?: number }
+  | { type: "SPO2"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BODY_TEMPERATURE"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "RESPIRATORY_RATE"; value: number; unit: string; timestamp: number; source?: string }
+  // Body Measurement
+  | { type: "WEIGHT"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "HEIGHT"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BODY_FAT_PERCENTAGE"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BODY_MASS_INDEX"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "LEAN_BODY_MASS"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BASAL_METABOLIC_RATE"; value: number; unit: string; timestamp: number; source?: string }
+  // Activity
+  | { type: "STEPS"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "DISTANCE"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "ACTIVE_CALORIES"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "BASAL_CALORIES"; value: number; unit: string; timestamp: number; source?: string }
+  | { type: "FLOORS_CLIMBED"; value: number; unit: string; timestamp: number; source?: string }
+  // Sleep
+  | { type: "SLEEP"; value: number; unit: string; timestamp: number; source?: string; sleepStage?: string }
+  // Nutrition
+  | { type: "HYDRATION"; value: number; unit: string; timestamp: number; source?: string };
 
 export type SyncStatus = "idle" | "syncing" | "success" | "error";
+
+// ─── Health Connect Service ───────────────────────────────────────────────────
 
 export class HealthConnectService {
   private static readonly HC_PROVIDER_PACKAGE =
@@ -73,7 +129,6 @@ export class HealthConnectService {
   private async tryOpenSettingsFallback(reason: string): Promise<void> {
     if (Platform.OS !== "android") return;
 
-    // Status=2 means provider update/install is required.
     if (
       this.lastSdkStatus ===
       SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
@@ -120,7 +175,7 @@ export class HealthConnectService {
             SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
           ) {
             console.warn(
-              "[HealthConnectService] Health Connect app is missing or outdated. Update/install is required.",
+              "[HealthConnectService] Health Connect app is missing or outdated.",
             );
           }
           return false;
@@ -149,8 +204,6 @@ export class HealthConnectService {
   /**
    * Request permission to read health data.
    * Opens Health Connect settings so user can grant permissions manually.
-   * This avoids calling the native requestPermission() which crashes on some devices
-   * due to HealthConnectPermissionDelegate not being initialized.
    */
   async requestPermissions(): Promise<boolean> {
     try {
@@ -160,15 +213,15 @@ export class HealthConnectService {
         return false;
       }
 
-      // Open Health Connect settings for user to grant permissions manually.
-      // This avoids the native requestPermission() call which crashes on some devices.
       console.log(
         "[HealthConnectService] Opening Health Connect settings for manual permission grant",
       );
       await openHealthConnectSettings();
 
-      // Check permissions again after user returns from settings
-      // Retry a few times because the system needs time to propagate permissions
+      // Wait for user to grant permissions in Health Connect app
+      // Give user time to navigate and toggle permissions
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
       let grantedPermissions = await getGrantedPermissions();
       let anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
         grantedPermissions.some(
@@ -176,10 +229,10 @@ export class HealthConnectService {
         ),
       );
 
-      // Retry up to 3 times with 500ms delay if permissions not yet propagated
-      for (let retry = 0; retry < 3 && !anyGranted; retry++) {
-        console.log(`[HealthConnectService] Retry ${retry + 1}: permissions not yet propagated, waiting...`);
-        await new Promise(resolve => setTimeout(resolve, 500));
+      // Keep retrying while user might still be in HC app
+      for (let retry = 0; retry < 10 && !anyGranted; retry++) {
+        console.log(`[HealthConnectService] Retry ${retry + 1}: waiting for permissions...`);
+        await new Promise(resolve => setTimeout(resolve, 1000));
         grantedPermissions = await getGrantedPermissions();
         anyGranted = PERMISSION_RECORD_TYPES.some((recordType) =>
           grantedPermissions.some(
@@ -189,7 +242,7 @@ export class HealthConnectService {
       }
 
       console.log(
-        "[HealthConnectService] After settings open - Granted permissions:",
+        "[HealthConnectService] After settings open - Granted:",
         JSON.stringify(grantedPermissions),
         "anyGranted:",
         anyGranted,
@@ -204,8 +257,6 @@ export class HealthConnectService {
 
   /**
    * Check if permissions are granted.
-   * Returns true if at least one health read permission is granted.
-   * Note: For permission-granted scenarios, use requestPermissions() which has retry logic.
    */
   async hasPermissions(): Promise<boolean> {
     try {
@@ -234,7 +285,6 @@ export class HealthConnectService {
 
   /**
    * Get the list of metric kinds for which the user has granted read permissions.
-   * Returns an array like ['heart', 'steps', 'spo2'].
    */
   async getGrantedMetricTypes(): Promise<string[]> {
     try {
@@ -247,12 +297,31 @@ export class HealthConnectService {
         .map((p) => p.recordType);
 
       const HC_TYPE_TO_KIND: Record<string, string> = {
+        // Vitals
         HeartRate: "heart",
-        Steps: "steps",
+        RestingHeartRate: "resting_heart_rate",
+        HeartRateVariability: "heart_rate_variability",
+        BloodPressure: "blood_pressure",
         OxygenSaturation: "spo2",
-        BloodPressure: "pressure",
-        ActiveCaloriesBurned: "calories",
+        BodyTemperature: "body_temperature",
+        RespiratoryRate: "respiratory_rate",
+        // Body
+        Weight: "weight",
+        Height: "height",
+        BodyFat: "body_fat_percentage",
+        BodyMassIndex: "body_mass_index",
+        LeanBodyMass: "lean_body_mass",
+        BasalMetabolicRate: "basal_metabolic_rate",
+        // Activity
+        Steps: "steps",
         Distance: "distance",
+        ActiveCaloriesBurned: "active_calories",
+        BasalEnergyBurned: "basal_calories",
+        FloorsClimbed: "floors_climbed",
+        // Sleep
+        SleepSession: "sleep",
+        // Nutrition
+        Hydration: "hydration",
       };
 
       const kinds = grantedReadTypes
@@ -267,7 +336,8 @@ export class HealthConnectService {
   }
 
   /**
-   * Fetch latest metrics from Health Connect
+   * Fetch latest metrics from Health Connect.
+   * Fetches all supported metric types and returns the latest record for each.
    */
   async fetchLatestMetrics(daysBack = 1): Promise<HealthConnectMetric[]> {
     try {
@@ -279,146 +349,348 @@ export class HealthConnectService {
 
       const metrics: HealthConnectMetric[] = [];
 
-      // Fetch Heart Rate
-      try {
-        const heartRateData = await readRecords("HeartRate", {
-          timeRangeFilter: {
-            operator: "between",
-            startTime: new Date(rangeStart).toISOString(),
-            endTime: new Date(now).toISOString(),
-          },
-        });
-        if (
-          heartRateData &&
-          heartRateData.records &&
-          heartRateData.records.length > 0
-        ) {
-          const latestHR =
-            heartRateData.records[heartRateData.records.length - 1];
-          metrics.push({
-            type: "HEART_RATE",
-            value: latestHR.samples?.[0]?.beatsPerMinute || 0,
-            unit: "bpm",
-            timestamp: new Date(
-              latestHR.endTime ?? latestHR.startTime,
-            ).getTime(),
-            source: "Health Connect",
-          });
-        }
-      } catch (e) {
-        console.warn("[HealthConnectService] Failed to fetch heart rate:", e);
-      }
+      // ── Vitals ────────────────────────────────────────────────────────────────
 
-      // Fetch Steps
-      try {
-        const stepsData = await readRecords("Steps", {
-          timeRangeFilter: {
-            operator: "between",
-            startTime: new Date(rangeStart).toISOString(),
-            endTime: new Date(now).toISOString(),
-          },
-        });
-        if (stepsData && stepsData.records && stepsData.records.length > 0) {
-          const latestSteps = stepsData.records[stepsData.records.length - 1];
-          metrics.push({
-            type: "STEPS",
-            value: latestSteps.count || 0,
-            unit: "steps",
-            timestamp: new Date(
-              latestSteps.endTime ?? latestSteps.startTime,
-            ).getTime(),
-            source: "Health Connect",
-          });
-        }
-      } catch (e) {
-        console.warn("[HealthConnectService] Failed to fetch steps:", e);
-      }
+      // Heart Rate
+      await this._fetchMetric(
+        "HeartRate",
+        "HEART_RATE",
+        "bpm",
+        (rec) => ({
+          type: "HEART_RATE" as const,
+          value: rec.samples?.[0]?.beatsPerMinute || 0,
+          unit: "bpm",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
 
-      // Fetch Blood Pressure (if available)
-      try {
-        const bpData = await readRecords("BloodPressure", {
-          timeRangeFilter: {
-            operator: "between",
-            startTime: new Date(rangeStart).toISOString(),
-            endTime: new Date(now).toISOString(),
-          },
-        });
-        if (bpData && bpData.records && bpData.records.length > 0) {
-          const latestBP = bpData.records[bpData.records.length - 1];
-          metrics.push({
-            type: "BLOOD_PRESSURE",
-            value: latestBP.systolic?.inMillimetersOfMercury || 0,
-            unit: "mmHg",
-            timestamp: new Date(latestBP.time).getTime(),
-            source: "Health Connect",
-          });
-        }
-      } catch (e) {
-        console.warn(
-          "[HealthConnectService] Failed to fetch blood pressure:",
-          e,
-        );
-      }
+      // Resting Heart Rate
+      await this._fetchMetric(
+        "RestingHeartRate",
+        "RESTING_HEART_RATE",
+        "bpm",
+        (rec) => ({
+          type: "RESTING_HEART_RATE" as const,
+          value: rec.beatsPerMinute ?? 0,
+          unit: "bpm",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
 
-      // Fetch SpO2
-      try {
-        const spo2Data = await readRecords("OxygenSaturation", {
-          timeRangeFilter: {
-            operator: "between",
-            startTime: new Date(rangeStart).toISOString(),
-            endTime: new Date(now).toISOString(),
-          },
-        });
-        if (spo2Data && spo2Data.records && spo2Data.records.length > 0) {
-          const latestSpo2 = spo2Data.records[spo2Data.records.length - 1];
-          const spo2Value =
-            latestSpo2.percentage <= 1
-              ? latestSpo2.percentage * 100
-              : latestSpo2.percentage;
-          metrics.push({
-            type: "SPO2",
-            value: spo2Value || 0,
+      // Heart Rate Variability (RMSSD in milliseconds)
+      await this._fetchMetric(
+        "HeartRateVariability",
+        "HEART_RATE_VARIABILITY",
+        "ms",
+        (rec) => ({
+          type: "HEART_RATE_VARIABILITY" as const,
+          value: rec.heartRateVariabilityMillis ?? 0,
+          unit: "ms",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Blood Pressure (systolic + diastolic)
+      await this._fetchMetric(
+        "BloodPressure",
+        "BLOOD_PRESSURE",
+        "mmHg",
+        (rec) => ({
+          type: "BLOOD_PRESSURE" as const,
+          value: rec.systolic?.inMillimetersOfMercury || 0,
+          unit: "mmHg",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+          secondaryValue: rec.diastolic?.inMillimetersOfMercury || 0,
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Oxygen Saturation (SpO2)
+      await this._fetchMetric(
+        "OxygenSaturation",
+        "SPO2",
+        "%",
+        (rec) => {
+          const pct = rec.percentage ?? 0;
+          return {
+            type: "SPO2" as const,
+            value: pct <= 1 ? pct * 100 : pct,
             unit: "%",
-            timestamp: new Date(latestSpo2.time).getTime(),
+            timestamp: new Date(rec.time).getTime(),
             source: "Health Connect",
-          });
-        }
-      } catch (e) {
-        console.warn(
-          "[HealthConnectService] Failed to fetch oxygen saturation:",
-          e,
-        );
-      }
+          };
+        },
+        metrics,
+        rangeStart,
+        now,
+      );
 
-      // Fetch Distance
-      try {
-        const distanceData = await readRecords("Distance", {
-          timeRangeFilter: {
-            operator: "between",
-            startTime: new Date(rangeStart).toISOString(),
-            endTime: new Date(now).toISOString(),
-          },
-        });
-        if (
-          distanceData &&
-          distanceData.records &&
-          distanceData.records.length > 0
-        ) {
-          const latestDistance =
-            distanceData.records[distanceData.records.length - 1];
-          metrics.push({
-            type: "DISTANCE",
-            value: latestDistance.distance?.inMeters || 0,
-            unit: "meters",
-            timestamp: new Date(
-              latestDistance.endTime ?? latestDistance.startTime,
-            ).getTime(),
+      // Body Temperature
+      await this._fetchMetric(
+        "BodyTemperature",
+        "BODY_TEMPERATURE",
+        "Celsius",
+        (rec) => ({
+          type: "BODY_TEMPERATURE" as const,
+          value: rec.temperature?.inCelsius ?? 0,
+          unit: "Celsius",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Respiratory Rate
+      await this._fetchMetric(
+        "RespiratoryRate",
+        "RESPIRATORY_RATE",
+        "br/min",
+        (rec) => ({
+          type: "RESPIRATORY_RATE" as const,
+          value: Math.round(rec.rate ?? 0),
+          unit: "br/min",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // ── Body Measurement ─────────────────────────────────────────────────────
+
+      // Weight
+      await this._fetchMetric(
+        "Weight",
+        "WEIGHT",
+        "kg",
+        (rec) => ({
+          type: "WEIGHT" as const,
+          value: parseFloat((rec.weight?.inKilograms ?? 0).toFixed(2)),
+          unit: "kg",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Height
+      await this._fetchMetric(
+        "Height",
+        "HEIGHT",
+        "m",
+        (rec) => ({
+          type: "HEIGHT" as const,
+          value: parseFloat((rec.height?.inMeters ?? 0).toFixed(2)),
+          unit: "m",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Body Fat Percentage
+      await this._fetchMetric(
+        "BodyFat",
+        "BODY_FAT_PERCENTAGE",
+        "%",
+        (rec) => {
+          const pct = rec.percentage ?? 0;
+          return {
+            type: "BODY_FAT_PERCENTAGE" as const,
+            value: pct <= 1 ? pct * 100 : pct,
+            unit: "%",
+            timestamp: new Date(rec.time).getTime(),
             source: "Health Connect",
-          });
-        }
-      } catch (e) {
-        console.warn("[HealthConnectService] Failed to fetch distance:", e);
-      }
+          };
+        },
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Body Mass Index
+      await this._fetchMetric(
+        "BodyMassIndex",
+        "BODY_MASS_INDEX",
+        "raw",
+        (rec) => ({
+          type: "BODY_MASS_INDEX" as const,
+          value: parseFloat((rec.value ?? 0).toFixed(1)),
+          unit: "raw",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Lean Body Mass
+      await this._fetchMetric(
+        "LeanBodyMass",
+        "LEAN_BODY_MASS",
+        "kg",
+        (rec) => ({
+          type: "LEAN_BODY_MASS" as const,
+          value: parseFloat((rec.mass?.inKilograms ?? 0).toFixed(2)),
+          unit: "kg",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Basal Metabolic Rate (in watts → convert to kcal/day: watts × 0.0144)
+      await this._fetchMetric(
+        "BasalMetabolicRate",
+        "BASAL_METABOLIC_RATE",
+        "kcal/day",
+        (rec) => ({
+          type: "BASAL_METABOLIC_RATE" as const,
+          value: Math.round((rec.basalMetabolicRate?.inWatts ?? 0) * 0.0144),
+          unit: "kcal/day",
+          timestamp: new Date(rec.time).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // ── Activity ─────────────────────────────────────────────────────────────
+
+      // Steps (use last record's cumulative count)
+      await this._fetchMetric(
+        "Steps",
+        "STEPS",
+        "steps",
+        (rec) => ({
+          type: "STEPS" as const,
+          value: Math.round(rec.count ?? 0),
+          unit: "steps",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Distance
+      await this._fetchMetric(
+        "Distance",
+        "DISTANCE",
+        "m",
+        (rec) => ({
+          type: "DISTANCE" as const,
+          value: Math.round(rec.distance?.inMeters ?? 0),
+          unit: "m",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Active Calories Burned
+      await this._fetchMetric(
+        "ActiveCaloriesBurned",
+        "ACTIVE_CALORIES",
+        "kcal",
+        (rec) => ({
+          type: "ACTIVE_CALORIES" as const,
+          value: Math.round(rec.energy?.inKilocalories ?? 0),
+          unit: "kcal",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Basal Energy Burned
+      await this._fetchMetric(
+        "BasalEnergyBurned",
+        "BASAL_CALORIES",
+        "kcal",
+        (rec) => ({
+          type: "BASAL_CALORIES" as const,
+          value: Math.round(rec.energy?.inKilocalories ?? 0),
+          unit: "kcal",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // Floors Climbed
+      await this._fetchMetric(
+        "FloorsClimbed",
+        "FLOORS_CLIMBED",
+        "count",
+        (rec) => ({
+          type: "FLOORS_CLIMBED" as const,
+          value: Math.round(rec.floors ?? 0),
+          unit: "count",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
+
+      // ── Sleep ────────────────────────────────────────────────────────────────
+
+      // Sleep Session (total duration in minutes)
+      await this._fetchSleepMetrics(metrics, rangeStart, now);
+
+      // ── Nutrition ─────────────────────────────────────────────────────────────
+
+      // Hydration (total volume in milliliters)
+      await this._fetchMetric(
+        "Hydration",
+        "HYDRATION",
+        "mL",
+        (rec) => ({
+          type: "HYDRATION" as const,
+          value: Math.round(rec.volume?.inMilliliters ?? 0),
+          unit: "mL",
+          timestamp: new Date(rec.endTime ?? rec.startTime).getTime(),
+          source: "Health Connect",
+        }),
+        metrics,
+        rangeStart,
+        now,
+      );
 
       this.metrics = metrics;
       this.lastSyncTime = Date.now();
@@ -430,7 +702,84 @@ export class HealthConnectService {
   }
 
   /**
-   * Sync all available health data
+   * Generic metric fetcher — wraps readRecords with error handling per record type.
+   */
+  private async _fetchMetric<T extends HealthConnectMetric>(
+    recordType: string,
+    _metricType: string,
+    _unit: string,
+    mapper: (rec: any) => T,
+    results: HealthConnectMetric[],
+    rangeStart: number,
+    now: number,
+  ): Promise<void> {
+    try {
+      const data = await readRecords(recordType as any, {
+        timeRangeFilter: {
+          operator: "between",
+          startTime: new Date(rangeStart).toISOString(),
+          endTime: new Date(now).toISOString(),
+        },
+      });
+
+      if (data?.records?.length > 0) {
+        const latest = data.records[data.records.length - 1];
+        const mapped = mapper(latest);
+        if (mapped.value > 0 || mapped.type === "BODY_MASS_INDEX") {
+          results.push(mapped);
+        }
+      }
+    } catch (e) {
+      console.warn(`[HealthConnectService] Failed to fetch ${recordType}:`, e);
+    }
+  }
+
+  /**
+   * Fetch sleep sessions — Health Connect returns sleep stages, we aggregate total sleep time.
+   */
+  private async _fetchSleepMetrics(
+    results: HealthConnectMetric[],
+    rangeStart: number,
+    now: number,
+  ): Promise<void> {
+    try {
+      const data = await readRecords("SleepSession", {
+        timeRangeFilter: {
+          operator: "between",
+          startTime: new Date(rangeStart).toISOString(),
+          endTime: new Date(now).toISOString(),
+        },
+      });
+
+      if (data?.records?.length > 0) {
+        const latest = data.records[data.records.length - 1];
+        // Calculate duration in minutes
+        const startMs = new Date(latest.startTime).getTime();
+        const endMs = new Date(latest.endTime).getTime();
+        const durationMinutes = Math.round((endMs - startMs) / 60000);
+
+        // Determine primary sleep stage from stages array
+        let primaryStage = "asleepUnspecified";
+        if (latest.stages?.length > 0) {
+          primaryStage = latest.stages[latest.stages.length - 1].stage ?? "asleepUnspecified";
+        }
+
+        results.push({
+          type: "SLEEP",
+          value: durationMinutes,
+          unit: "min",
+          timestamp: endMs,
+          source: "Health Connect",
+          sleepStage: primaryStage,
+        });
+      }
+    } catch (e) {
+      console.warn("[HealthConnectService] Failed to fetch sleep:", e);
+    }
+  }
+
+  /**
+   * Sync all available health data.
    */
   async syncData(daysBack = 1): Promise<{
     success: boolean;
@@ -446,21 +795,6 @@ export class HealthConnectService {
         return { success: true, count: 0 };
       }
 
-      // TODO: Send to backend when ready
-      // try {
-      //   const response = await fetch(
-      //     `${process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:3000'}/api/health/metrics`,
-      //     {
-      //       method: 'POST',
-      //       headers: { 'Content-Type': 'application/json' },
-      //       body: JSON.stringify({ metrics }),
-      //     }
-      //   );
-      //   if (!response.ok) throw new Error(`Backend sync failed: ${response.status}`);
-      // } catch (err) {
-      //   console.warn('[HealthConnectService] Backend sync warning:', err);
-      // }
-
       this.syncStatus = "success";
       this.lastSyncTime = Date.now();
       return { success: true, count: metrics.length };
@@ -472,30 +806,18 @@ export class HealthConnectService {
     }
   }
 
-  /**
-   * Get last sync time
-   */
   getLastSyncTime(): number | null {
     return this.lastSyncTime;
   }
 
-  /**
-   * Get current sync status
-   */
   getSyncStatus(): SyncStatus {
     return this.syncStatus;
   }
 
-  /**
-   * Get cached metrics
-   */
   getMetrics(): HealthConnectMetric[] {
     return this.metrics;
   }
 
-  /**
-   * Open Android Health Connect settings screen.
-   */
   openSettings(): void {
     if (Platform.OS !== "android") return;
     void this.tryOpenSettingsFallback("manual-open");

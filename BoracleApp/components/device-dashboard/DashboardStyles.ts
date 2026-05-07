@@ -340,7 +340,7 @@ export const dashboardStyles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 20,
     paddingBottom: 40,
-    maxHeight: "80%",
+    maxHeight: "50%", // Half screen bottom sheet
   },
   sheetHeader: {
     marginBottom: 16,
@@ -368,8 +368,38 @@ export const dashboardStyles = StyleSheet.create({
     height: 10,
     borderRadius: 5,
   },
-  scanText: {
-    fontSize: 13,
+  scanStatusContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: 14,
+    borderRadius: 14,
+  },
+  scanStatusLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  scanStatusText: {
+    gap: 2,
+  },
+  scanStatusTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  scanStatusSub: {
+    fontSize: 12,
+  },
+  scanCountdown: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  countdownText: {
+    fontSize: 20,
+    fontWeight: "800",
   },
   emptyDiscovery: {
     alignItems: "center",
@@ -570,6 +600,133 @@ export const dashboardStyles = StyleSheet.create({
   addCardButtonText: {
     color: "#ffffff",
     fontSize: 12,
+    fontWeight: "700",
+  },
+
+  // ── Health Platform Card ────────────────────────────────
+  permissionGuideBox: {
+    borderWidth: 2,
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 8,
+    gap: 8,
+  },
+  guideHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  guideIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: "#FFF3E0",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  guideTitle: {
+    fontSize: 14,
+    fontWeight: "800",
+    marginBottom: 2,
+  },
+  guideSub: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  guideStep: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 4,
+  },
+  guideStepNum: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: "#FFF3E0",
+    textAlign: "center",
+    lineHeight: 18,
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#E65100",
+  },
+  guideStepTxt: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  guideCta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderRadius: 10,
+    paddingVertical: 11,
+    marginTop: 4,
+  },
+  guideCtaTxt: {
+    color: "#fff",
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  metricsPreviewRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+  },
+  metricPreviewTile: {
+    flex: 1,
+    minWidth: "22%",
+    alignItems: "center",
+    padding: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    backgroundColor: "#ffffff",
+    gap: 2,
+  },
+  metricPreviewVal: {
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  metricPreviewLabel: {
+    fontSize: 9,
+    color: "#94a3b8",
+    textAlign: "center",
+  },
+
+  // ── Permission Banner ──────────────────────────────────
+  permissionBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginTop: 10,
+  },
+  permissionBannerContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flex: 1,
+  },
+  permissionBannerText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  permissionBannerBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  permissionBannerBtnText: {
+    color: "#ffffff",
+    fontSize: 13,
     fontWeight: "700",
   },
 });

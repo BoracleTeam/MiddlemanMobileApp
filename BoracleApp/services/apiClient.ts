@@ -43,7 +43,7 @@ async function refreshAccessTokenOnce(): Promise<string | null> {
 }
 
 /**
- * Enhanced fetch với tự động token management
+ * Enhanced fetch với tự động token management + timeout
  */
 export async function apiCall<T = any>(
   endpoint: string,
@@ -69,10 +69,26 @@ export async function apiCall<T = any>(
   const bodyStr = fetchOptions.body as string | undefined;
   console.log(`[apiCall] --> ${method} ${url}`, bodyStr ? JSON.parse(bodyStr) : '');
 
-  let response = await fetch(url, {
-    ...fetchOptions,
-    headers,
-  });
+  // AbortController for timeout
+  const controller = new AbortController();
+  const timeoutMs = 1000; // 1 second timeout - fast fail
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (e: any) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') {
+      throw new Error('Network request timed out');
+    }
+    throw e;
+  }
+  clearTimeout(timeoutId);
 
   // Handle 401 - token expired
   if (response.status === 401 && !skipAuth) {
@@ -82,10 +98,22 @@ export async function apiCall<T = any>(
     }
 
     headers.set('Authorization', `Bearer ${newToken}`);
-    response = await fetch(url, {
-      ...fetchOptions,
-      headers,
-    });
+    const retryController = new AbortController();
+    const retryTimeoutId = setTimeout(() => retryController.abort(), timeoutMs);
+    try {
+      response = await fetch(url, {
+        ...fetchOptions,
+        headers,
+        signal: retryController.signal,
+      });
+    } catch (e: any) {
+      clearTimeout(retryTimeoutId);
+      if (e.name === 'AbortError') {
+        throw new Error('Network request timed out');
+      }
+      throw e;
+    }
+    clearTimeout(retryTimeoutId);
 
     if (response.status === 401) {
       await clearAuthCredentials();
