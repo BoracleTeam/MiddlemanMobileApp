@@ -6,12 +6,11 @@
 import { Platform, AppState } from 'react-native';
 import {
   initialize,
-  isAvailable,
   requestPermission,
   getGrantedPermissions,
   revokeAllPermissions,
 } from 'react-native-health-connect';
-import { getSdkStatus, SdkAvailabilityStatus } from 'react-native-health-connect';
+import { getSdkStatus, type SdkAvailabilityStatus } from 'react-native-health-connect';
 import { isHealthConnectInstalled } from './HealthConnectSettingsModule';
 
 export type HealthConnectStatus = 'available' | 'unavailable' | 'update_required' | 'unknown';
@@ -72,8 +71,8 @@ export async function getHealthConnectSdkStatus(): Promise<HealthConnectSdkStatu
     const installed = await isHealthConnectInstalled();
 
     // getSdkStatus returns a NUMBER: 1=SDK_UNAVAILABLE, 2=SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED, 3=SDK_AVAILABLE
-    let sdkStatus: HealthConnectSdkStatus['status'] = 'UNKNOWN';
     const statusNum = Number(status);
+    let sdkStatus: 'AVAILABLE' | 'NOT_AVAILABLE' | 'NOT_INSTALLED' | 'NOT_SUPPORTED' | 'UNKNOWN' | 'UPDATE_REQUIRED' = 'UNKNOWN';
     if (statusNum === SdkAvailabilityStatus.SDK_AVAILABLE) {
       sdkStatus = 'AVAILABLE';
     } else if (statusNum === SdkAvailabilityStatus.SDK_UNAVAILABLE) {
@@ -130,7 +129,7 @@ export async function hasAllHealthConnectPermissions(): Promise<boolean> {
 export async function requestHealthConnectPermissions(): Promise<boolean> {
   if (!isAndroid) return false;
   try {
-    const granted = await requestPermission(REQUIRED_PERMISSIONS);
+    const granted = await requestPermission(REQUIRED_PERMISSIONS as any);
     console.log('[HealthConnectBridge] Granted permissions:', granted);
     return granted.length > 0;
   } catch (err) {

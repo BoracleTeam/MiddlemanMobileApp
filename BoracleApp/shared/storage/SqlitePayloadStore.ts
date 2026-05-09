@@ -7,10 +7,14 @@
  *
  * Architecture: Uses ExpoSqliteService for direct SQLite access.
  * This ensures data is shared between JS sync and native background sync.
+ *
+ * Resolution: After batch insert, LocalResolutionEngine processes new payloads
+ * through the 5-rule resolution pipeline and stores results in local_resolved_points.
  */
 
 import { expoSqliteService } from '@/services/ExpoSqliteService';
 import { validateAndNormalizeBoraclePayload, type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
+import { getLocalResolutionEngine } from './LocalResolutionEngine';
 
 const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
 const STORAGE_PRESSURE_STATE_KEY = 'sync_storage_pressure_v1';
@@ -121,17 +125,67 @@ export class SqlitePayloadStore {
         }
 
         payloadsToInsert.push(validation.normalizedPayload);
+      }
 
       if (payloadsToInsert.length === 0) return 0;
 
       // Use expoSqliteService batchInsert
       const count = await expoSqliteService.batchInsert(payloadsToInsert, userId ?? '');
 
+      // Run resolution pipeline for newly inserted payloads
+      // This applies the 5-rule conflict resolution and stores results in local_resolved_points
+      if (count > 0) {
+        await this.runResolutionForPayloads(payloadsToInsert);
+      }
+
       console.debug(`[SqlitePayloadStore] batchInsert: inserted ${count} records`);
       return count;
     } catch (e) {
       console.error('[SqlitePayloadStore] batchInsert failed:', e);
       return 0;
+    }
+  }
+
+  /**
+   * Run LocalResolutionEngine for newly inserted payloads.
+   * This processes raw payloads through the 5-rule resolution pipeline:
+   * 1. Load raw points from payloads table (within time window)
+   * 2. Apply physiological plausibility noise filter
+   * 3. Group by 30-second conflict windows
+   * 4. Apply 5-rule resolution (CriticalOverride → SourcePriority → DataQuality → AntiSpike → Recency)
+   * 5. Store resolved points in local_resolved_points table
+   * 
+   * OPTIMIZATION: Engine only processes data newer than last resolution time,
+   * so the window parameter here is just a fallback for initial resolution.
+   */
+  private async runResolutionForPayloads(payloads: BoraclePayload[]): Promise<void> {
+    try {
+      const engine = await getLocalResolutionEngine();
+
+      // Get unique metric types from inserted payloads
+      const metricTypes = [...new Set(payloads.map(p => p.metric_type))];
+
+      // Calculate time window: use payload timestamps to determine window
+      // This is a fallback - engine will optimize based on last resolved time
+      const timestamps = payloads.map(p => p.timestamp);
+      const minTs = Math.min(...timestamps);
+      const maxTs = Math.max(...timestamps);
+      
+      // Add small buffer for context (5 minutes before first payload)
+      const bufferMs = 5 * 60 * 1000;
+      const sinceMs = minTs - bufferMs;
+      const untilMs = maxTs + 60000; // 1 min buffer after
+
+      // Run resolution for each metric type
+      for (const metricType of metricTypes) {
+        await engine.resolveForMetric(metricType, sinceMs, untilMs, true);
+      }
+
+      console.debug(`[SqlitePayloadStore] Resolution completed for ${metricTypes.length} metric types`);
+    } catch (e) {
+      // Resolution failure should not fail the batch insert
+      // Log warning and continue - data is still in payloads table
+      console.warn('[SqlitePayloadStore] Resolution failed:', e);
     }
   }
 
@@ -314,8 +368,9 @@ export class SqlitePayloadStore {
 
   async latestByMetric(metricType: BoraclePayload['metric_type']): Promise<BoraclePayload | null> {
     try {
+      // Use UPPER() for case-insensitive comparison
       const rows = await expoSqliteService.executeSql(
-        `SELECT * FROM payloads WHERE metric_type = ? AND deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
+        `SELECT * FROM payloads WHERE UPPER(metric_type) = UPPER(?) AND deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
         [metricType]
       ) as any[];
 
@@ -345,11 +400,11 @@ export class SqlitePayloadStore {
   ): Promise<(BoraclePayload & { db_id?: number })[]> {
     try {
       const since = sinceMs ?? (Date.now() - 24 * 60 * 60 * 1000); // Default: last 24h
+      // Use UPPER() for case-insensitive comparison to handle both 'HEART_RATE' and 'heart_rate'
       const rows = await expoSqliteService.executeSql(
-        `SELECT * FROM payloads WHERE metric_type = ? AND timestamp >= ? AND deleted_at IS NULL ORDER BY timestamp ASC LIMIT ?`,
+        `SELECT * FROM payloads WHERE UPPER(metric_type) = UPPER(?) AND timestamp >= ? AND deleted_at IS NULL ORDER BY timestamp ASC LIMIT ?`,
         [metricType, since, limit]
       ) as any[];
-
       if (!Array.isArray(rows)) return [];
 
       return rows.map((result) => ({

@@ -50,7 +50,7 @@ export function DiscoverySheet({
 }: DiscoverySheetProps) {
   const pulse = useRef(new Animated.Value(1)).current;
   const [countdown, setCountdown] = useState(SCAN_DURATION_SECONDS);
-  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vi = language === "vi";
 
   // Start auto-scan when sheet opens

@@ -4,7 +4,7 @@ import { mapBleBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/bleIngestMa
 import { mapHealthKitBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/healthKitIngestMapper';
 import { mapHCBatchToUnifiedIngestPayloadV1 } from '@/shared/ingest/hcIngestMapper';
 import { getAuthCredentials } from '@/services/tokenManager';
-import * as Network from 'expo-network';
+import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { Platform } from 'react-native';
 import { updateNativeSyncCache } from '@/domains/ble/core/BleServiceBridge';
 import { getDownsamplingScheduler } from '@/shared/storage/DownsamplingScheduler';
@@ -35,7 +35,7 @@ type IngestResponse = {
 export class SyncManager {
   private static globalInFlightFlush: Promise<boolean> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private networkStateSub: { remove: () => void } | null = null;
+  private networkStateSub: (() => void) | null = null;
   private webOnlineListener: (() => void) | null = null;
   private lastKnownOnline: boolean | null = null;
   private inFlightFlush: Promise<boolean> | null = null;
@@ -86,7 +86,10 @@ export class SyncManager {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
-    this.networkStateSub?.remove();
+    // v12 addEventListener returns unsubscribe function directly
+    if (typeof this.networkStateSub === 'function') {
+      this.networkStateSub();
+    }
     this.networkStateSub = null;
     if (this.webOnlineListener && typeof window !== 'undefined') {
       window.removeEventListener('online', this.webOnlineListener);
@@ -522,7 +525,7 @@ export class SyncManager {
   private async getNetworkContext(): Promise<{ online: boolean; networkType: string }> {
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && 'onLine' in navigator) return { online: Boolean(navigator.onLine), networkType: 'web' };
     try {
-      const state = await Network.getNetworkStateAsync();
+      const state = await NetInfo.fetch();
       return { online: Boolean(state.isConnected && state.isInternetReachable !== false), networkType: String(state.type ?? 'unknown').toLowerCase() };
     } catch { return { online: true, networkType: 'unknown' }; }
   }
@@ -573,7 +576,7 @@ export class SyncManager {
       return;
     }
     if (this.networkStateSub) return;
-    this.networkStateSub = Network.addNetworkStateListener((state) => {
+    this.networkStateSub = NetInfo.addEventListener((state: NetInfoState) => {
       this.handleNetworkTransition(Boolean(state.isConnected && state.isInternetReachable !== false), String(state.type ?? 'unknown').toLowerCase());
     });
   }

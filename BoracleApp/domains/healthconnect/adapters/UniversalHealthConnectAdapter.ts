@@ -129,6 +129,6 @@ export class UniversalHealthConnectAdapter {
     }
 
     // Fallback
-    return { metric_type: type, unit: metric.unit, value: metric.value };
+    return { metric_type: type, unit: (metric as any).unit, value: (metric as any).value };
   }
 }

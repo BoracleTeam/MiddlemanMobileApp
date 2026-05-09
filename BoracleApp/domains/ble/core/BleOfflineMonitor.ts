@@ -75,7 +75,7 @@ export class BleOfflineMonitor {
         const state = this.monitoredDevices.get(device.id);
         if (state) {
           const wasConnected = state.isConnected;
-          const isNowConnected = device.connectionState === 'CONNECTED';
+          const isNowConnected = (device as any).connectionState === 'CONNECTED' || device.status === 'stable';
           
           if (wasConnected !== isNowConnected) {
             this.updateDeviceConnection(device.id, isNowConnected);
@@ -274,7 +274,7 @@ export class BleOfflineMonitor {
   private async performConnectionCheck(): Promise<void> {
     try {
       const devices = await NativeBleService.getDevices();
-      const hasConnectedDevice = devices.some(d => d.connectionState === 'CONNECTED');
+      const hasConnectedDevice = devices.some(d => (d as any).connectionState === 'CONNECTED' || d.status === 'stable');
 
       if (!hasConnectedDevice) {
         console.log('[BleOfflineMonitor] No connected devices');

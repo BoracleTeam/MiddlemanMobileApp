@@ -197,7 +197,7 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
     return bleService.scanList.map(d => ({
       id: d.id,
       name: d.name || d.id,
-      status: d.status || (d.isConnected ? 'stable' : d.isConnecting ? 'pending' : 'disconnected'),
+      status: (d.status || (d.isConnected ? 'stable' : d.isConnecting ? 'pending' : 'disconnected')) as any,
       isEnabled: d.isEnabled ?? true,
       isConnected: d.isConnected ?? false,
       isConnecting: d.isConnecting ?? false,
@@ -207,8 +207,8 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
       lastSeen: d.lastSeen ?? 0,
       connectedAt: d.connectedAt ?? 0,
       stabilizedAt: d.stabilizedAt ?? 0,
-      retryCount: d.retryCount ?? 0,
-      lastErrorTime: d.lastErrorTime ?? 0,
+      retryCount: (d as any).retryCount ?? 0,
+      lastErrorTime: (d as any).lastErrorTime ?? 0,
     }));
   }, [bleService.scanList]);
 
@@ -242,11 +242,11 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
         name: nativeDevice?.name || reg.name || reg.id,
         connectionState: uiState,
         enabled: nativeDevice?.isEnabled ?? reg.enabled,
-        batteryPct: nativeDevice?.lastBattery > 0 ? nativeDevice.lastBattery : undefined,
-        lastSeenAt: nativeDevice?.lastSeen > 0 ? nativeDevice.lastSeen : (reg.lastConnectedAt ?? now),
+        batteryPct: nativeDevice && nativeDevice.lastBattery > 0 ? nativeDevice.lastBattery : undefined,
+        lastSeenAt: nativeDevice && nativeDevice.lastSeen > 0 ? nativeDevice.lastSeen : (reg.lastConnectedAt ?? now),
         isKnown: true,
         signalStrength: null,
-        connectedAt: nativeDevice?.connectedAt > 0 ? nativeDevice.connectedAt : (reg.lastConnectedAt ?? undefined),
+        connectedAt: nativeDevice && nativeDevice.connectedAt > 0 ? nativeDevice.connectedAt : (reg.lastConnectedAt ?? undefined),
         metricKinds: [],
       });
     }
@@ -435,20 +435,24 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   // ─────────────────────────────────────────────────────────────────────────────
 
   const startDutyScan = useCallback(async () => {
+    console.log('[useDeviceManager] startDutyScan called, isDutyScanning:', isDutyScanning);
     setIsDutyScanning(true);
-    await bleService.startScan();
+    const result = await bleService.startScan();
+    console.log('[useDeviceManager] startDutyScan result:', result);
   }, [bleService]);
 
   const stopDutyScan = useCallback(async () => {
+    console.log('[useDeviceManager] stopDutyScan called');
     setIsDutyScanning(false);
-    await bleService.stopScan();
+    const result = await bleService.stopScan();
+    console.log('[useDeviceManager] stopDutyScan result:', result);
   }, [bleService]);
 
-  const connectById = useCallback(async (deviceId: string) => {
+  const connectById = useCallback(async (deviceId: string, deviceName?: string) => {
     setBusyMap(prev => ({ ...prev, [deviceId]: true }));
     setPairingDeviceId(deviceId);
     try {
-      const result = await bleService.connectById(deviceId);
+      const result = await bleService.connectById(deviceId, deviceName);
       return result;
     } finally {
       setBusyMap(prev => ({ ...prev, [deviceId]: false }));

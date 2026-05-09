@@ -43,6 +43,7 @@ export function RegisteredDeviceCard({
   onToggleEnabled,
 }: RegisteredDeviceCardProps) {
   const vi = language === "vi";
+  const tr = (vitext: string, entext: string) => (vi ? vitext : entext);
   const isConnected = device.connectionState === "connected";
   const isConnecting = device.status === "connecting";
   const isSyncing = device.status === "syncing";
@@ -198,12 +199,12 @@ export function RegisteredDeviceCard({
               )}
               <Text style={[s.statusBadgeText, { color: iconColor }]}>
                 {isConnected && isEnabled
-                  ? "Online"
+                  ? tr('Trực tuyến', 'Online')
                   : isConnecting
                     ? "..."
                     : isSyncing
                       ? "..."
-                      : "Offline"}
+                      : tr('Ngoại tuyến', 'Offline')}
               </Text>
             </View>
             {onToggleEnabled && (

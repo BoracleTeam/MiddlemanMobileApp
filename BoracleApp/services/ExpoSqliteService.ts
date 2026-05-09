@@ -225,18 +225,21 @@ class ExpoSqliteService {
     `);
 
     // Local resolved points table (for downsampling)
+    // UNIQUE constraint on (metric_key, timestamp) to prevent duplicates from re-sync
     await this.db.execSync(`
       CREATE TABLE IF NOT EXISTS local_resolved_points (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         metric_key TEXT NOT NULL,
         value REAL NOT NULL,
         source TEXT NOT NULL,
+        note TEXT,
         confidence_score REAL NOT NULL DEFAULT 0,
         quality TEXT,
         resolution_reason TEXT,
         timestamp INTEGER NOT NULL,
         bucket INTEGER NOT NULL,
-        created_at INTEGER DEFAULT (strftime('%s', 'now') * 1000)
+        created_at INTEGER DEFAULT (strftime('%s', 'now') * 1000),
+        UNIQUE(metric_key, timestamp)
       )
     `);
 
@@ -245,6 +248,122 @@ class ExpoSqliteService {
       CREATE INDEX IF NOT EXISTS idx_resolved_metric_ts ON local_resolved_points(metric_key, timestamp);
       CREATE INDEX IF NOT EXISTS idx_resolved_bucket ON local_resolved_points(metric_key, bucket);
     `);
+
+    // Migration: Add UNIQUE constraint to prevent duplicates
+    // For existing databases, recreate table and preserve data
+    try {
+      await this.db.execSync(`
+        -- Create temp table with unique constraint
+        CREATE TABLE IF NOT EXISTS local_resolved_points_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          metric_key TEXT NOT NULL,
+          value REAL NOT NULL,
+          source TEXT NOT NULL,
+          note TEXT,
+          confidence_score REAL NOT NULL DEFAULT 0,
+          quality TEXT,
+          resolution_reason TEXT,
+          timestamp INTEGER NOT NULL,
+          bucket INTEGER NOT NULL,
+          created_at INTEGER DEFAULT (strftime('%s', 'now') * 1000),
+          UNIQUE(metric_key, timestamp)
+        );
+        
+        -- Copy unique records from old table
+        INSERT OR IGNORE INTO local_resolved_points_new 
+          (id, metric_key, value, source, note, confidence_score, quality, resolution_reason, timestamp, bucket, created_at)
+        SELECT id, metric_key, value, source, note, confidence_score, quality, resolution_reason, timestamp, bucket, created_at
+        FROM local_resolved_points;
+        
+        -- Drop old table and rename new one
+        DROP TABLE IF EXISTS local_resolved_points;
+        ALTER TABLE local_resolved_points_new RENAME TO local_resolved_points;
+        
+        -- Recreate indexes
+        CREATE INDEX IF NOT EXISTS idx_resolved_metric_ts ON local_resolved_points(metric_key, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_resolved_bucket ON local_resolved_points(metric_key, bucket);
+      `);
+      console.log('[ExpoSqliteService] Migration: Added UNIQUE constraint to local_resolved_points');
+    } catch (e) {
+      // Constraint might already exist or table doesn't exist, ignore
+    }
+
+    // Migration: Add note column if not exists (for existing databases)
+    try {
+      await this.db.execSync(`ALTER TABLE local_resolved_points ADD COLUMN note TEXT;`);
+    } catch (e) {
+      // Column might already exist, ignore
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════════
+    // MIGRATION v3: 3-Rank Resolution System
+    // Adds resolution_rank, source_ids, and updated_at columns to local_resolved_points
+    // ══════════════════════════════════════════════════════════════════════════════
+
+    // Migration: Add resolution_rank column if not exists
+    // Rank 1 = Local (BLE/HC/HK), Rank 2 = Server (BE), Rank 3 = Manual (User)
+    try {
+      await this.db.execSync(`
+        ALTER TABLE local_resolved_points ADD COLUMN resolution_rank INTEGER NOT NULL DEFAULT 1;
+      `);
+      console.log('[ExpoSqliteService] Migration: Added resolution_rank column');
+    } catch (e) {
+      // Column might already exist, ignore
+    }
+
+    // Migration: Add source_ids column if not exists
+    // JSON array of raw point IDs that contributed to this resolved point
+    try {
+      await this.db.execSync(`
+        ALTER TABLE local_resolved_points ADD COLUMN source_ids TEXT;
+      `);
+      console.log('[ExpoSqliteService] Migration: Added source_ids column');
+    } catch (e) {
+      // Column might already exist, ignore
+    }
+
+    // Migration: Add updated_at column if not exists
+    try {
+      await this.db.execSync(`
+        ALTER TABLE local_resolved_points ADD COLUMN updated_at INTEGER DEFAULT (strftime('%s', 'now') * 1000);
+      `);
+      console.log('[ExpoSqliteService] Migration: Added updated_at column');
+    } catch (e) {
+      // Column might already exist, ignore
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════════
+    // MIGRATION v4: health_analytics_source table for Compare Mode
+    // Stores per-source aggregates to support source comparison in charts
+    // ══════════════════════════════════════════════════════════════════════════════
+
+    await this.db.execSync(`
+      CREATE TABLE IF NOT EXISTS health_analytics_source (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        period_start INTEGER NOT NULL,
+        period_type TEXT NOT NULL CHECK(period_type IN ('HOUR', 'DAY')),
+        metric_type TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        avg_value REAL,
+        min_value REAL,
+        max_value REAL,
+        count INTEGER DEFAULT 0,
+        confidence_score REAL DEFAULT 0,
+        quality TEXT,
+        updated_at INTEGER DEFAULT (strftime('%s', 'now') * 1000),
+        UNIQUE(period_start, period_type, metric_type, source_id)
+      )
+    `);
+
+    // Create index for fast lookups
+    await this.db.execSync(`
+      CREATE INDEX IF NOT EXISTS idx_analytics_source_lookup
+        ON health_analytics_source(metric_type, period_type, period_start, source_id);
+      CREATE INDEX IF NOT EXISTS idx_analytics_source_period
+        ON health_analytics_source(period_type, period_start);
+    `);
+
+    console.log('[ExpoSqliteService] Migration: Created health_analytics_source table');
 
     // Health analytics table (hourly/daily aggregates)
     await this.db.execSync(`
@@ -739,20 +858,17 @@ class ExpoSqliteService {
   }
 
   /**
-   * Nuke entire database - delete and recreate all tables
+   * Clear all data from tables (preserve schema)
    */
   async nukeDatabase(): Promise<void> {
     if (!this.db) {
       await this.init();
     }
 
-    await this.db!.execSync(`DROP TABLE IF EXISTS payloads`);
-    await this.db!.execSync(`DROP TABLE IF EXISTS ble_readings`);
-    await this.db!.execSync(`DROP TABLE IF EXISTS resolved_devices`);
-    await this.db!.execSync(`DROP TABLE IF EXISTS sync_state`);
-
-    // Recreate tables
-    await this.init();
+    await this.db!.execSync(`DELETE FROM payloads`);
+    await this.db!.execSync(`DELETE FROM ble_readings`);
+    await this.db!.execSync(`DELETE FROM resolved_devices`);
+    await this.db!.execSync(`DELETE FROM sync_state`);
     
     // Trigger UI refresh by emitting an event
     try {
@@ -765,7 +881,7 @@ class ExpoSqliteService {
       console.log('[ExpoSqliteService] Could not trigger refresh:', e);
     }
     
-    console.log(`[ExpoSqliteService] Database nuked and recreated`);
+    console.log(`[ExpoSqliteService] All tables cleared`);
   }
 }
 

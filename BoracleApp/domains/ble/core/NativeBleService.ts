@@ -31,6 +31,7 @@ export type BleConnectionStatus =
 export interface BleDevice {
   id: string;           // MAC Address
   name: string;
+  rssi?: number;         // Signal strength (optional)
   status: BleConnectionStatus; // Connection status từ State Machine
   isEnabled: boolean;
   isConnected: boolean;
@@ -67,7 +68,7 @@ export interface BleConnectionStatusEvent {
 // Android Native Module Interface - dựa trên BleModule.kt
 interface AndroidBleModule {
   // Service control
-  startService(devices: ReadableArray): Promise<boolean>;
+  startService(devices: any[]): Promise<boolean>;
   stopService(): Promise<boolean>;
   
   // Scanning
@@ -86,6 +87,7 @@ interface AndroidBleModule {
     isScanning: boolean;
     devices: BleDevice[];
   }>;
+  enable(): Promise<'already_enabled' | 'enabled' | 'request_sent' | 'error'>;
   
   // Permissions
   checkPermissions(): Promise<{ bluetooth?: boolean; scan?: boolean; location?: boolean; bluetoothEnabled: boolean }>;
@@ -116,7 +118,7 @@ const IOSModule = NativeModules.NativeBleService as IOSBleModule | undefined;
 let eventEmitter: NativeEventEmitter | null = null;
 const stateChangeListeners = new Set<(devices: BleDevice[]) => void>();
 const dataReceivedListeners = new Set<(data: BleDataEvent) => void>();
-const deviceDiscoveredListeners = new Set<(device: { id: string; name: string; rssi: number }) => void>();
+const deviceDiscoveredListeners = new Set<(device: { id: string; name: string; rssi?: number }) => void>();
 const connectionStatusListeners = new Set<(event: BleConnectionStatusEvent) => void>();
 const heartRateListeners = new Set<(data: { mac: string; bpm: number }) => void>();
 const spo2Listeners = new Set<(data: { mac: string; spo2: number }) => void>();
@@ -241,6 +243,36 @@ function setupEventListeners() {
     }
 
     stateChangeListeners.forEach(cb => cb(devices));
+  });
+
+  // BLE DATA RECEIVED from BleForegroundService broadcast (native sends this for heart rate and spo2)
+  emitter.addListener('com.sangquangnqs.BLE_DATA_RECEIVED', (data: any) => {
+    const deviceId = data.mac || data.deviceId;
+    const types: string[] = data.types || ['unknown'];
+    const values: number[] = data.values || [data.value || 0];
+    const timestamp = data.timestamp || Date.now();
+
+    console.log('[NativeBleService] BLE_DATA_RECEIVED:', { deviceId, types, values });
+
+    // Emit one event per metric type
+    types.forEach((type: string, index: number) => {
+      const value = values[index] ?? values[0] ?? 0;
+      const event: BleDataEvent = {
+        deviceId: deviceId,
+        deviceName: '',
+        metricType: type,
+        value: value,
+        timestamp: timestamp,
+      };
+      dataReceivedListeners.forEach(cb => cb(event));
+
+      // Also emit to specific listeners
+      if (type === 'heart_rate' || type === 'heartRate') {
+        heartRateListeners.forEach(cb => cb({ mac: deviceId, bpm: value }));
+      } else if (type === 'spo2' || type === 'spO2') {
+        spo2Listeners.forEach(cb => cb({ mac: deviceId, spo2: value }));
+      }
+    });
   });
 
   // Data received
@@ -786,7 +818,7 @@ export function onBleDataReceived(
  * Subscribe to BLE device discovered events
  */
 export function onBleDeviceDiscovered(
-  callback: (device: { id: string; name: string; rssi: number }) => void
+  callback: (device: { id: string; name: string; rssi?: number }) => void
 ): () => void {
   deviceDiscoveredListeners.add(callback);
 
@@ -933,7 +965,7 @@ export function getConnectionStateDescription(status: BleConnectionStatus): stri
  * Helper to check if device is in a working state
  */
 export function isDeviceStable(device: BleDevice): boolean {
-  return device.status === 'stable' || device.status === 'connected';
+  return device.status === 'stable';
 }
 
 /**

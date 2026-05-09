@@ -10,6 +10,7 @@ import { useFocusEffect } from '@react-navigation/native';
 
 import { useDeviceManager } from '@/domains/device-dashboard/hooks/useDeviceManager';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import {
   getHCSyncStatus,
   triggerHCImmediateSync,
@@ -68,6 +69,7 @@ export function UnifiedDeviceDashboard() {
   const insets = useSafeAreaInsets();
   const { language } = useAppPreferences();
   const theme = useDashboardTheme();
+  const { devices: liveDevices } = useLiveMetricsContext();
   const {
     bleService,
     connectedDevices,
@@ -82,6 +84,15 @@ export function UnifiedDeviceDashboard() {
     stopDutyScan,
     setDeviceEnabled,
   } = useDeviceManager();
+
+  // Helper to get live metrics for a device
+  const getLiveMetrics = (deviceId: string) => {
+    const liveDevice = liveDevices[deviceId];
+    if (liveDevice && liveDevice.status === 'CONNECTED') {
+      return liveDevice.metrics;
+    }
+    return null;
+  };
 
   const filteredDiscoveredDevices = discoveredDevices.filter(device => {
     const name = device.name || '';
@@ -101,7 +112,7 @@ export function UnifiedDeviceDashboard() {
   const [hcStatus, setHcStatus] = useState<HCSyncStatus | null>(null);
   const [hcLoading, setHcLoading] = useState(false);
   // User preference: whether HC sync is enabled (checked by sync worker on wake)
-  const [hcEnabled, setHcEnabled] = useState(true);
+  const [hcEnabled, setHcEnabled] = useState(false);
 
   // Load HC enabled preference from storage
   useEffect(() => {
@@ -194,14 +205,17 @@ export function UnifiedDeviceDashboard() {
 
   // BLE handlers
   const handleScanToggle = () => {
+    console.log('[Dashboard] handleScanToggle called, isScanning:', isScanning, 'scanToggleLoading:', scanToggleLoading);
     if (scanToggleLoading) return;
     setScanToggleLoading(true);
     if (isScanning) {
+      console.log('[Dashboard] Stopping scan...');
       void stopDutyScan().finally(() => {
         setTimeout(() => setScanToggleLoading(false), 500);
         setModalDidStartScan(false);
       });
     } else {
+      console.log('[Dashboard] Starting scan...');
       setModalDidStartScan(true);
       void startDutyScan().finally(() => setTimeout(() => setScanToggleLoading(false), 500));
     }
@@ -221,7 +235,8 @@ export function UnifiedDeviceDashboard() {
         setPermissionAlertVisible(true);
         return;
       }
-      await connectById(pendingConnectDevice.id);
+      // Pass both device ID and name so the device shows with correct name
+      await connectById(pendingConnectDevice.id, pendingConnectDevice.name);
     }
     setConfirmConnectModalVisible(false);
     setPendingConnectDevice(null);
@@ -467,16 +482,11 @@ export function UnifiedDeviceDashboard() {
       >
         {/* Header */}
         <View style={dashboardStyles.header}>
-          <View>
-            <Text style={[dashboardStyles.headerTitle, { color: theme.textPrimary }]}>{tr('Thiet bi', 'My Devices')}</Text>
-            <Text style={[dashboardStyles.headerSubtitle, { color: theme.textSecondary }]}>
-              {connectedDevices.length} {tr('ket noi', 'connected')}
-            </Text>
-          </View>
+          <Text style={[dashboardStyles.headerTitle, { color: theme.textPrimary }]}>{tr('Thiết bị', 'My Devices')}</Text>
           <View style={[dashboardStyles.headerBadge, { backgroundColor: theme.cardBackground, borderColor: theme.cardBorder }]}>
-            <PulsingDot color={bleService.status === 'on' ? theme.success : theme.neutral} size={6} />
+            <PulsingDot color={connectedDevices.length > 0 ? theme.success : theme.neutral} size={6} />
             <Text style={[dashboardStyles.headerBadgeText, { color: theme.textSecondary }]}>
-              {bleService.status === 'on' ? 'BLE' : 'Off'}
+              {connectedDevices.length > 0 ? `${connectedDevices.length} ${tr('thiết bị', 'devices')}` : tr('Chưa kết nối', 'No devices')}
             </Text>
           </View>
         </View>
@@ -488,16 +498,16 @@ export function UnifiedDeviceDashboard() {
               <MaterialIcons name="bluetooth-disabled" size={24} color={theme.warning} />
               <View style={styles.permissionBannerText}>
                 <Text style={[styles.permissionBannerTitle, { color: theme.warning }]}>
-                  {blePermissionStatus === 'missing_permissions' && tr('Chua cap quyen Bluetooth', 'Bluetooth Permission Required')}
-                  {blePermissionStatus === 'permanent_denied' && tr('Quyen bi tu choi vinh vien', 'Permission Permanently Denied')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bluetooth dang tat', 'Bluetooth is Off')}
-                  {blePermissionStatus === 'unavailable' && tr('Bluetooth khong kha dung', 'Bluetooth Unavailable')}
+                  {blePermissionStatus === 'missing_permissions' && tr('Chưa cấp quyền Bluetooth', 'Bluetooth Permission Required')}
+                  {blePermissionStatus === 'permanent_denied' && tr('Quyền bị từ chối vĩnh viễn', 'Permission Permanently Denied')}
+                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bluetooth đang tắt', 'Bluetooth is Off')}
+                  {blePermissionStatus === 'unavailable' && tr('Bluetooth không khả dụng', 'Bluetooth Unavailable')}
                 </Text>
                 <Text style={[styles.permissionBannerSubtitle, { color: theme.textSecondary }]}>
-                  {blePermissionStatus === 'missing_permissions' && tr('Nhan nut ben duoi de cap quyen', 'Tap below to grant permission')}
-                  {blePermissionStatus === 'permanent_denied' && tr('Vui long mo cai dat de cap quyen', 'Please open Settings to grant permission')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Nhan nut ben duoi de bat Bluetooth', 'Tap below to enable Bluetooth')}
-                  {blePermissionStatus === 'unavailable' && tr('Thiet bi khong ho tro Bluetooth', 'This device does not support Bluetooth')}
+                  {blePermissionStatus === 'missing_permissions' && tr('Nhấn nút bên dưới để cấp quyền', 'Tap below to grant permission')}
+                  {blePermissionStatus === 'permanent_denied' && tr('Vui lòng mở cài đặt để cấp quyền', 'Please open Settings to grant permission')}
+                  {blePermissionStatus === 'bluetooth_disabled' && tr('Nhấn nút bên dưới để bật Bluetooth', 'Tap below to enable Bluetooth')}
+                  {blePermissionStatus === 'unavailable' && tr('Thiết bị không hỗ trợ Bluetooth', 'This device does not support Bluetooth')}
                 </Text>
               </View>
             </View>
@@ -514,10 +524,10 @@ export function UnifiedDeviceDashboard() {
                 <MaterialIcons name="hourglass-empty" size={18} color="#fff" />
               ) : (
                 <Text style={styles.permissionBannerButtonText}>
-                  {blePermissionStatus === 'missing_permissions' && tr('Cap quyen', 'Grant')}
-                  {blePermissionStatus === 'permanent_denied' && tr('Mo cai dat', 'Settings')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bat Bluetooth', 'Enable')}
-                  {blePermissionStatus === 'unavailable' && tr('Mo cai dat', 'Settings')}
+                  {blePermissionStatus === 'missing_permissions' && tr('Cấp quyền', 'Grant')}
+                  {blePermissionStatus === 'permanent_denied' && tr('Mở cài đặt', 'Settings')}
+                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bật Bluetooth', 'Enable')}
+                  {blePermissionStatus === 'unavailable' && tr('Mở cài đặt', 'Settings')}
                 </Text>
               )}
             </Pressable>
@@ -542,20 +552,12 @@ export function UnifiedDeviceDashboard() {
 
         {/* Devices Section */}
         <View style={dashboardStyles.section}>
-          <View style={dashboardStyles.sectionHeader}>
-            <Text style={[dashboardStyles.sectionTitle, { color: theme.sectionHeader, marginBottom: 0 }]}>
-              {tr('Thiet bi', 'My Devices')}
-            </Text>
-            <View style={[dashboardStyles.countBadge, { backgroundColor: theme.chipBg }]}>
-              <Text style={[dashboardStyles.countBadgeText, { color: theme.textSecondary }]}>{managedDevices.length}</Text>
-            </View>
-          </View>
 
           {managedDevices.length === 0 ? (
             <EmptyState
               icon="bluetooth-disabled"
-              title={tr('Chua co thiet bi', 'No Devices')}
-              subtitle={tr('Nhan nut + de tim va ket noi thiet bi', 'Tap + to find and connect devices')}
+              title={tr('Chưa có thiết bị', 'No Devices')}
+              subtitle={tr('Nhấn nút + để tìm và kết nối thiết bị', 'Tap + to find and connect devices')}
               theme={theme}
             />
           ) : (
@@ -563,31 +565,38 @@ export function UnifiedDeviceDashboard() {
               {/* Connected */}
               {managedDevices.filter(d => d.connectionState === 'connected').length > 0 && (
                 <View style={dashboardStyles.deviceGroup}>
-                  <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>Connected</Text>
+                  <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>{tr('Đã kết nối', 'Connected')}</Text>
                   {managedDevices
                     .filter(d => d.connectionState === 'connected')
-                    .map(device => (
-                      <SwipeableDeviceCard
-                        key={device.id}
-                        device={{ ...device, enabled: getDeviceEnabled(device.id, device.enabled) }}
-                        onPress={() => {}}
-                        onDisconnect={() => handleDisconnect(device.id)}
-                        onReconnect={() => handleConnect(device.id)}
-                        onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
-                        onDelete={() => handleRemove(device.id)}
-                        theme={theme}
-                        pendingState={pendingOps[device.id]}
-                        isReconnecting={pendingOps[device.id] === 'connecting'}
-                        language={language}
-                      />
-                    ))}
+                    .map(device => {
+                      const liveMetrics = getLiveMetrics(device.id);
+                      return (
+                        <SwipeableDeviceCard
+                          key={device.id}
+                          device={{
+                            ...device,
+                            enabled: getDeviceEnabled(device.id, device.enabled),
+                            liveMetrics: liveMetrics || undefined,
+                          }}
+                          onPress={() => {}}
+                          onDisconnect={() => handleDisconnect(device.id)}
+                          onReconnect={() => handleConnect(device.id)}
+                          onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
+                          onDelete={() => handleRemove(device.id)}
+                          theme={theme}
+                          pendingState={pendingOps[device.id]}
+                          isReconnecting={pendingOps[device.id] === 'connecting'}
+                          language={language}
+                        />
+                      );
+                    })}
                 </View>
               )}
 
               {/* Connecting */}
               {managedDevices.filter(d => d.connectionState === 'connecting').length > 0 && (
                 <View style={dashboardStyles.deviceGroup}>
-                  <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>Connecting</Text>
+                  <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>{tr('Đang kết nối', 'Connecting')}</Text>
                   {managedDevices
                     .filter(d => d.connectionState === 'connecting')
                     .map(device => (
@@ -611,7 +620,7 @@ export function UnifiedDeviceDashboard() {
               {managedDevices.filter(d => d.connectionState === 'disconnected' && d.enabled).length > 0 && (
                 <View style={dashboardStyles.deviceGroup}>
                   <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>
-                    {tr('Ngoai tam', 'Out of range')}
+                    {tr('Ngoài tầm', 'Out of range')}
                   </Text>
                   {managedDevices
                     .filter(d => d.connectionState === 'disconnected' && d.enabled)
@@ -636,7 +645,7 @@ export function UnifiedDeviceDashboard() {
               {managedDevices.filter(d => d.connectionState === 'off' || (d.connectionState === 'disconnected' && !d.enabled)).length > 0 && (
                 <View style={dashboardStyles.deviceGroup}>
                   <Text style={[dashboardStyles.deviceGroupTitle, { color: theme.textSecondary }]}>
-                    {tr('Da tat', 'Paused')}
+                    {tr('Đã tắt', 'Paused')}
                   </Text>
                   {managedDevices
                     .filter(d => d.connectionState === 'off' || (d.connectionState === 'disconnected' && !d.enabled))
@@ -663,7 +672,7 @@ export function UnifiedDeviceDashboard() {
         {/* Health Platform Section */}
         <View style={dashboardStyles.section}>
           <Text style={[dashboardStyles.sectionTitle, { color: theme.sectionHeader }]}>
-            {tr('Ket noi nen tang', 'Platform Connection')}
+            {tr('Kết nối nền tảng', 'Platform Connection')}
           </Text>
 
           <HealthPlatformCard
@@ -685,7 +694,7 @@ export function UnifiedDeviceDashboard() {
       </ScrollView>
 
       {/* FAB */}
-      <Animated.View style={[dashboardStyles.fabContainer, { bottom: Math.max(130, insets.bottom + 120), transform: [{ scale: fabScale }] }]}>
+      <Animated.View style={[dashboardStyles.fabContainer, { bottom: Math.max(100, insets.bottom + 90), transform: [{ scale: fabScale }] }]}>
         <Pressable
           style={[dashboardStyles.fab, { backgroundColor: theme.accent }]}
           onPress={() => setScanModalVisible(true)}
@@ -708,6 +717,7 @@ export function UnifiedDeviceDashboard() {
         isLoading={scanToggleLoading}
         modalDidStartScan={modalDidStartScan}
         theme={theme}
+        language={language}
       />
 
       <ConfirmConnectModal

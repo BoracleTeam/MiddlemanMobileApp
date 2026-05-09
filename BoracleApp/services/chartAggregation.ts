@@ -141,7 +141,7 @@ export function aggregateRawPoints(
 
     cursor = nextBucketStart(cursor, bucketSize);
   }
-
+  
   return result;
 }
 

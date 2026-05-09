@@ -244,7 +244,7 @@ const Tooltip: React.FC<TooltipProps> = React.memo(({
   const textPrimary = isDark ? '#f1f5f9' : '#0f172a';
   const textSecondary = isDark ? '#94a3b8' : '#64748b';
 
-  const dayLabel = 'label' in item ? item.label : item.label;
+  const dayLabel = (item as ChartDay).label ?? (item as ChartMonth).label ?? '';
   const ranges = item.ranges ?? [];
 
   if (!visible) return null;
@@ -269,11 +269,8 @@ const Tooltip: React.FC<TooltipProps> = React.memo(({
               <Text style={[styles.tooltipSource, { color: textPrimary }]}>
                 {r.source}
               </Text>
-              <Text style={[styles.tooltipRange, { color: textSecondary }]}>
+              <Text style={[styles.tooltipRange, { color: textPrimary, fontWeight: '600' }]}>
                 {Math.round(r.min)} – {Math.round(r.max)} {unit}
-              </Text>
-              <Text style={[styles.tooltipAvg, { color: accentColor }]}>
-                avg {Math.round(r.avg)}
               </Text>
             </View>
           ))
@@ -361,7 +358,7 @@ const BoracleUniversalChart: React.FC<BoracleUniversalChartProps> = ({
         item={activeSelection ?? (data[0] as ChartDataItem)}
         unit={unit}
         accentColor={accentColor}
-        visible={!!activeSelection}
+        visible={true}
       />
 
       {/* Chart area */}
@@ -385,7 +382,7 @@ const BoracleUniversalChart: React.FC<BoracleUniversalChartProps> = ({
           ]}
         >
           {data.map((item, idx) => {
-            const dayLabel = 'label' in item ? item.label : item.label;
+            const dayLabel = (item as ChartDay).label ?? (item as ChartMonth).label ?? '';
 
             return (
               <View

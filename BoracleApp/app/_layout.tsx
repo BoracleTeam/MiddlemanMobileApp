@@ -7,7 +7,7 @@ import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { NativeModulesProxy } from "expo-modules-core";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
@@ -41,6 +41,7 @@ import {
   cancelSyncWork,
   scheduleSyncWork,
 } from "@/domains/ble/core/BleServiceBridge";
+import { startBleForegroundService } from "@/domains/ble/core/BleServiceBridge";
 import { initHealthKitBackgroundObservers } from "@/domains/healthkit/core/HealthKitBackgroundTask";
 import { HealthKitManagerService } from "@/domains/healthkit/core/HealthKitManagerService";
 import {
@@ -212,6 +213,8 @@ function RootNavigator() {
     router.replace(href as Parameters<typeof router.replace>[0]);
   }, [router]);
 
+  const hasRoutedRef = useRef(false);
+
   // Initialize sync runtime (SQLite database) on app start
   useEffect(() => {
     void initSyncRuntime().catch((e) => {
@@ -237,6 +240,8 @@ function RootNavigator() {
       void scheduleSyncWork(apiBaseUrl, user.token, user.userId);
       // Register Health Connect background sync - Native WorkManager
       void scheduleBackgroundSync();
+      // Start BLE Foreground Service immediately when user logs in
+      void startBleForegroundService().catch((e) => console.warn('[RootLayout] BLE Foreground Service start failed:', e));
     } else if (Platform.OS === "ios") {
       void safeRegisterBackgroundSyncTask();
     }
@@ -300,7 +305,17 @@ function RootNavigator() {
   }, []);
 
   useEffect(() => {
+    if (!isLoggedIn) {
+      hasRoutedRef.current = false;
+    }
+  }, [isLoggedIn]);
+
+  useEffect(() => {
     if (isLoading) {
+      return;
+    }
+
+    if (hasRoutedRef.current) {
       return;
     }
 
@@ -322,31 +337,35 @@ function RootNavigator() {
         currentRoute === "setup" ||
         pathname === "/";
 
-      // First app launch on this device -> show the intro carousel before auth.
-      if (!isLoggedIn && !introOnboardingDone && isAuthRoute && !isIntroRoute) {
-        replaceRoute("/onboarding");
-        return;
-      }
-
-      // Brand-new user (just signed up) → go to setup to collect profile data
-      if (isLoggedIn && isAuthRoute && !onboardingDone) {
-        replaceRoute("/setup");
-        return;
-      }
-
       const isPrivateRoute =
         currentRoute === "(tabs)" ||
         pathname.startsWith("/profile-actions") ||
         currentRoute === "setup";
 
+      // First app launch on this device -> show the intro carousel before auth.
+      if (!isLoggedIn && !introOnboardingDone && isAuthRoute && !isIntroRoute) {
+        hasRoutedRef.current = true;
+        replaceRoute("/onboarding");
+        return;
+      }
+
+      // Brand-new user (just signed up) → go to setup to collect profile data
+      if (isLoggedIn && !onboardingDone) {
+        hasRoutedRef.current = true;
+        replaceRoute("/setup");
+        return;
+      }
+
       // Not logged in but trying to access private route → go to signin
       if (!isLoggedIn && isPrivateRoute) {
+        hasRoutedRef.current = true;
         replaceRoute("/signin");
         return;
       }
 
       // Logged in, auth route, setup already done → go to app
       if (isLoggedIn && isAuthRoute && onboardingDone) {
+        hasRoutedRef.current = true;
         replaceRoute("/(tabs)");
       }
     };

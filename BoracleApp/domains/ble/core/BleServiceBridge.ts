@@ -49,10 +49,30 @@ export async function cancelSyncWork(): Promise<void> {
 /**
  * Get WorkManager sync status.
  */
-export async function getWorkManagerStatus(): Promise<{ isRunning: boolean; lastSyncTime?: number }> {
+export interface WorkManagerStatus {
+  isRunning: boolean;
+  lastSyncTime?: number;
+  bleServiceRunning?: boolean;
+  scheduled?: boolean;
+  state?: string;
+  hasCredentials?: boolean;
+  nextRunMs?: number;
+}
+
+export async function getWorkManagerStatus(): Promise<WorkManagerStatus> {
   if (!isAndroid) return { isRunning: false };
   console.log('[BleServiceBridge] getWorkManagerStatus called');
   return { isRunning: false };
+}
+
+/**
+ * Trigger immediate sync from native side (for Android WorkManager).
+ * No-op on other platforms.
+ */
+export async function triggerImmediateSyncNative(): Promise<void> {
+  if (!isAndroid) return;
+  console.log('[BleServiceBridge] triggerImmediateSyncNative called');
+  // TODO: implement native trigger
 }
 
 /**

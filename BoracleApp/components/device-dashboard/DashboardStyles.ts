@@ -163,7 +163,8 @@ export const dashboardStyles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 6,
-    marginBottom: 10,
+    marginBottom: 12,
+    paddingBottom: 4,
   },
   metricChip: {
     flexDirection: "row",
@@ -214,6 +215,7 @@ export const dashboardStyles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
     marginTop: 4,
+    paddingBottom: 8,
   },
   actionButton: {
     flexDirection: "row",
@@ -674,6 +676,8 @@ export const dashboardStyles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
     marginTop: 8,
+    marginBottom: 12,
+    paddingBottom: 4,
   },
   metricPreviewTile: {
     flex: 1,
@@ -705,6 +709,7 @@ export const dashboardStyles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     marginTop: 10,
+    marginBottom: 12,
   },
   permissionBannerContent: {
     flexDirection: "row",

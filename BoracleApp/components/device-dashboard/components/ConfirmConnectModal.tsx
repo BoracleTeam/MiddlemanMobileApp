@@ -42,7 +42,7 @@ export function ConfirmConnectModal({
             <MaterialIcons name="bluetooth-connected" size={40} color={theme.accent} />
           </View>
           <Text style={[styles.title, { color: theme.textPrimary }]}>
-            {tr('Ket noi thiet bi', 'Connect Device')}
+            {tr('Kết nối thiết bị', 'Connect Device')}
           </Text>
           {device && (
             <View style={[styles.deviceInfo, { backgroundColor: theme.chipBg }]}>
@@ -58,7 +58,7 @@ export function ConfirmConnectModal({
           )}
           <Text style={[styles.message, { color: theme.textSecondary }]}>
             {tr(
-              'Thiet bi se duoc thu ket noi. Vui long dam bao thiet bi dang o che do pairing.',
+              'Thiết bị sẽ được thử kết nối. Vui lòng đảm bảo thiết bị đang ở chế độ pairing.',
               'The device will attempt to connect. Please ensure the device is in pairing mode.'
             )}
           </Text>
@@ -68,7 +68,7 @@ export function ConfirmConnectModal({
               onPress={onCancel}
             >
               <Text style={[styles.cancelText, { color: theme.textSecondary }]}>
-                {tr('Huy', 'Cancel')}
+                {tr('Hủy', 'Cancel')}
               </Text>
             </Pressable>
             <Pressable
@@ -77,7 +77,7 @@ export function ConfirmConnectModal({
             >
               <MaterialIcons name="link" size={18} color="#fff" />
               <Text style={[styles.confirmText, { color: '#fff' }]}>
-                {tr('Ket noi', 'Connect')}
+                {tr('Kết nối', 'Connect')}
               </Text>
             </Pressable>
           </View>

@@ -27,16 +27,32 @@ import { expoSqliteService } from '@/services/ExpoSqliteService';
 
 export type Granularity = 'HOURLY' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 
+/**
+ * 3-Rank Resolution System
+ *
+ * Rank 1 (Local): App tự động tính toán từ các nguồn BLE/Health Connect khi đang offline
+ * Rank 2 (Server): Backend xử lý AI, lọc nhiễu xịn hơn và trả về
+ * Rank 3 (Manual): Người dùng tự tay nhập - "chân lý" cao nhất, không bị ghi đè
+ */
+export enum ResolutionRank {
+  LOCAL = 1,   // BLE, Health Connect, HealthKit
+  SERVER = 2,  // Backend AI resolution
+  MANUAL = 3, // User manual input (highest priority)
+}
+
 export interface ResolvedPoint {
   id: number;
   metricKey: string;
   value: number;
   source: string;
+  resolutionRank: number;        // 1=Local, 2=Server, 3=Manual
+  sourceIds: string[];           // Raw point IDs that contributed
   confidenceScore: number;
   quality: string | null;
   resolutionReason: string;
   timestamp: number;
   bucket: number;
+  updatedAt: number;
 }
 
 export interface ResolvedAggregationRow {
@@ -84,8 +100,50 @@ export class LocalResolutionEngine {
     if (this.initialized) return;
 
     await expoSqliteService.init();
+
+    // Ensure local_resolved_points table exists with all required columns
+    await this.migrateResolvedPointsTable();
+
     this.initialized = true;
     console.log('[LocalResolutionEngine] Initialized with Expo SQLite');
+  }
+
+  private async migrateResolvedPointsTable(): Promise<void> {
+    try {
+      // Always recreate table to ensure correct schema
+      // This ensures the UNIQUE constraint includes 'source' column
+      await expoSqliteService.executeSql('DROP TABLE IF EXISTS local_resolved_points');
+
+      await expoSqliteService.executeSql(`
+        CREATE TABLE local_resolved_points (
+          id                INTEGER PRIMARY KEY AUTOINCREMENT,
+          metric_key        TEXT    NOT NULL,
+          value             REAL    NOT NULL,
+          source            TEXT    NOT NULL,
+          note              TEXT,
+          confidence_score  REAL    NOT NULL DEFAULT 0,
+          quality           TEXT,
+          resolution_reason TEXT,
+          timestamp         INTEGER NOT NULL,
+          bucket            INTEGER NOT NULL,
+          resolution_rank   INTEGER NOT NULL DEFAULT 1,
+          source_ids        TEXT    DEFAULT '[]',
+          updated_at        INTEGER NOT NULL,
+          created_at        INTEGER,
+          UNIQUE(metric_key, timestamp, source)
+        )
+      `);
+
+      await expoSqliteService.executeSql(
+        'CREATE INDEX IF NOT EXISTS idx_resolved_metric_ts ON local_resolved_points(metric_key, timestamp)'
+      );
+      await expoSqliteService.executeSql(
+        'CREATE INDEX IF NOT EXISTS idx_resolved_bucket ON local_resolved_points(metric_key, bucket)'
+      );
+      console.log('[LocalResolutionEngine] Table created with correct schema');
+    } catch (e) {
+      console.error('[LocalResolutionEngine] Migration failed:', e);
+    }
   }
 
   private async ensureInitialized(): Promise<void> {
@@ -98,6 +156,8 @@ export class LocalResolutionEngine {
 
   /**
    * Resolves raw payloads for a metric within a time window.
+   * OPTIMIZATION: Only processes data NEWER than last resolution time.
+   * Still loads a small context window for anti-spike rule.
    *
    * This is the main method that replicates BE's saveMetricPoints() logic:
    * 1. Loads raw points from payloads table
@@ -114,7 +174,16 @@ export class LocalResolutionEngine {
   ): Promise<ResolvedPoint[]> {
     await this.ensureInitialized();
 
-    const rawPoints = await this.loadRawPoints(metricType, sinceMs, untilMs);
+    // OPTIMIZATION: Get last resolution time to avoid re-processing all data
+    const contextWindowMs = 5 * 60 * 1000; // 5 min context for anti-spike
+    const lastResolvedTs = await this.getLastResolvedTimestamp(metricType);
+    
+    // Start from the later of: sinceMs or lastResolvedTs - contextWindow
+    const effectiveSince = lastResolvedTs 
+      ? Math.max(sinceMs, lastResolvedTs - contextWindowMs)
+      : sinceMs;
+
+    const rawPoints = await this.loadRawPoints(metricType, effectiveSince, untilMs);
     if (rawPoints.length === 0) return [];
 
     const filteredPoints = this.applyNoiseFilter(rawPoints, metricType);
@@ -126,20 +195,55 @@ export class LocalResolutionEngine {
         metricKey: pt.metricKey,
         value: pt.value,
         source: pt.source,
+        resolutionRank: ResolutionRank.LOCAL,
+        sourceIds: [],
         confidenceScore: pt.confidenceScore ?? 0.5,
         quality: pt.quality,
         resolutionReason: 'NOISE_FILTER_PASS',
         timestamp: pt.timestamp,
         bucket: Math.floor(pt.timestamp / 30000) * 30000,
+        updatedAt: Date.now(),
       }));
     }
 
     const sorted = [...filteredPoints].sort((a, b) => a.timestamp - b.timestamp);
-    const prevStable = await this.findPreviousStablePoint(metricType, sinceMs);
+    
+    // For new data only, use previous stable point from resolved table
+    const prevStable = lastResolvedTs
+      ? await this.findPreviousStablePoint(metricType, effectiveSince)
+      : null;
+      
     const resolved = this.applyResolutionPolicy(sorted, prevStable, metricType);
-    await this.storeResolvedPoints(resolved);
+    const inserted = await this.storeResolvedPoints(resolved);
+    
+    // Update last resolved timestamp only for newly inserted points
+    if (inserted > 0) {
+      await this.updateLastResolvedTimestamp(metricType, untilMs);
+    }
 
     return resolved;
+  }
+
+  /**
+   * Get the last timestamp that was successfully resolved for this metric
+   */
+  private async getLastResolvedTimestamp(metricType: string): Promise<number | null> {
+    const row = await expoSqliteService.executeSql(`
+      SELECT MAX(timestamp) as last_ts
+      FROM local_resolved_points
+      WHERE metric_key = ?
+    `, [metricType]) as any[];
+    
+    return row?.[0]?.last_ts ?? null;
+  }
+
+  /**
+   * Update the last resolved timestamp for tracking
+   */
+  private async updateLastResolvedTimestamp(metricType: string, timestamp: number): Promise<void> {
+    // Simply update the marker - we use MAX(timestamp) from the table itself
+    // This is tracked implicitly via the data
+    console.debug(`[LocalResolutionEngine] Updated resolution marker for ${metricType}: ${new Date(timestamp).toISOString()}`);
   }
 
   // ─── Aggregation Queries (mirrors BE's HealthMetricPointRepository) ──────────
@@ -684,11 +788,14 @@ export class LocalResolutionEngine {
       metricKey: pt.metricKey,
       value: pt.value,
       source: pt.source,
+      resolutionRank: ResolutionRank.LOCAL,
+      sourceIds: [],
       confidenceScore: pt.confidenceScore ?? 0.5,
       quality: pt.quality,
       resolutionReason: reason,
       timestamp: pt.timestamp,
       bucket: windowKey * CONFLICT_WINDOW_MS,
+      updatedAt: Date.now(),
     };
   }
 
@@ -716,25 +823,174 @@ export class LocalResolutionEngine {
     };
   }
 
-  private async storeResolvedPoints(resolved: ResolvedPoint[]): Promise<void> {
-    if (resolved.length === 0) return;
+  /**
+   * Store resolved points with Rank-based upsert logic.
+   *
+   * Upsert Rule:
+   * - INSERT if no existing record for (metric_key, timestamp)
+   * - UPDATE only if new rank >= existing rank (allows Server to override Local, but not Manual)
+   * - Manual (Rank 3) is never overridden by Server (Rank 2) or Local (Rank 1)
+   *
+   * @returns Number of newly inserted/updated records
+   */
+  private async storeResolvedPoints(resolved: ResolvedPoint[]): Promise<number> {
+    if (resolved.length === 0) return 0;
+
+    let insertedOrUpdated = 0;
+    const now = Date.now();
 
     for (const pt of resolved) {
-      await expoSqliteService.executeSql(`
+      // Rank-based upsert: only override if new rank >= existing rank
+      // Now unique by (metric_key, timestamp, source)
+      const result = await expoSqliteService.executeSql(`
         INSERT INTO local_resolved_points
-          (metric_key, value, source, confidence_score, quality, resolution_reason, timestamp, bucket)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          (metric_key, value, source, resolution_rank, source_ids, confidence_score, quality, resolution_reason, timestamp, bucket, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(metric_key, timestamp, source) DO UPDATE SET
+          value = excluded.value,
+          resolution_rank = excluded.resolution_rank,
+          source_ids = excluded.source_ids,
+          confidence_score = excluded.confidence_score,
+          quality = excluded.quality,
+          resolution_reason = excluded.resolution_reason,
+          updated_at = excluded.updated_at
+        WHERE excluded.resolution_rank >= local_resolved_points.resolution_rank
       `, [
         pt.metricKey,
         pt.value,
         pt.source,
+        pt.resolutionRank ?? ResolutionRank.LOCAL,
+        JSON.stringify(pt.sourceIds ?? []),
         pt.confidenceScore,
         pt.quality,
         pt.resolutionReason,
         pt.timestamp,
         pt.bucket,
+        now,
       ]);
+
+      // Check if insert/update was successful
+      if (result && typeof result === 'object' && 'rowsAffected' in result && result.rowsAffected > 0) {
+        insertedOrUpdated++;
+      }
     }
+
+    return insertedOrUpdated;
+  }
+
+  // ─── Public Methods for External Resolution ─────────────────────────────────
+
+  /**
+   * Upsert a server-resolved point (Rank 2).
+   * Called when backend returns processed data with AI resolution.
+   *
+   * @param metricType - Metric type (e.g., 'HEART_RATE')
+   * @param anchorTime - Timestamp bucket (30s window)
+   * @param value - Resolved value
+   * @param sourceId - Source ID from server
+   * @param sourceIds - Array of raw point IDs that contributed
+   */
+  async upsertServerResolved(
+    metricType: string,
+    anchorTime: number,
+    value: number,
+    sourceId: string,
+    sourceIds: string[] = [],
+  ): Promise<boolean> {
+    await this.ensureInitialized();
+
+    const bucket = Math.floor(anchorTime / CONFLICT_WINDOW_MS) * CONFLICT_WINDOW_MS;
+    const now = Date.now();
+
+    const result = await expoSqliteService.executeSql(`
+      INSERT INTO local_resolved_points
+        (metric_key, value, source, resolution_rank, source_ids, confidence_score, quality, resolution_reason, timestamp, bucket, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(metric_key, timestamp, source) DO UPDATE SET
+        resolution_rank = excluded.resolution_rank,
+        source_ids = excluded.source_ids,
+        confidence_score = 1.0,
+        quality = 'HIGH',
+        resolution_reason = 'SERVER_RESOLVED',
+        updated_at = excluded.updated_at
+      WHERE excluded.resolution_rank >= local_resolved_points.resolution_rank
+    `, [
+      metricType,
+      value,
+      sourceId,
+      ResolutionRank.SERVER,
+      JSON.stringify(sourceIds),
+      1.0,
+      'HIGH',
+      'SERVER_RESOLVED',
+      anchorTime,
+      bucket,
+      now,
+    ]);
+
+    const success = result && typeof result === 'object' && 'changes' in result && result.changes > 0;
+    if (success) {
+      console.debug(`[LocalResolutionEngine] Server resolved ${metricType}: ${value} at ${anchorTime}`);
+    }
+    return success;
+  }
+
+  /**
+   * Upsert a manual entry point (Rank 3).
+   * Manual entries are the highest priority and cannot be overridden.
+   *
+   * @param metricType - Metric type
+   * @param timestamp - Timestamp of manual entry
+   * @param value - User-entered value (primary, e.g., systolic for BP)
+   * @param sourceId - Usually 'MANUAL_ENTRY'
+   * @param secondaryValue - Optional secondary value (e.g., diastolic for BP)
+   */
+  async upsertManualEntry(
+    metricType: string,
+    timestamp: number,
+    value: number,
+    sourceId: string = 'MANUAL_ENTRY',
+    secondaryValue?: number | null,
+  ): Promise<boolean> {
+    await this.ensureInitialized();
+
+    const bucket = Math.floor(timestamp / CONFLICT_WINDOW_MS) * CONFLICT_WINDOW_MS;
+    const now = Date.now();
+
+    // Build note with secondary value if present (e.g., blood pressure)
+    const noteJson: Record<string, unknown> = {};
+    if (secondaryValue != null) {
+      noteJson.diastolic_mmHg = secondaryValue;
+    }
+
+    const noteStr = Object.keys(noteJson).length > 0 ? JSON.stringify(noteJson) : null;
+
+    // Use INSERT OR IGNORE to avoid duplicates (now unique by metric_key, timestamp, source)
+    const insertResult = await expoSqliteService.executeSql(`
+      INSERT OR IGNORE INTO local_resolved_points
+        (metric_key, value, source, resolution_rank, source_ids, confidence_score, quality, resolution_reason, timestamp, bucket, note, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      metricType,
+      value,
+      sourceId,
+      ResolutionRank.MANUAL,
+      JSON.stringify([]),
+      1.0,
+      'HIGH',
+      'MANUAL_ENTRY',
+      timestamp,
+      bucket,
+      noteStr,
+      now,
+    ]);
+
+    const success = insertResult && typeof insertResult === 'object' && 'rowsAffected' in insertResult && insertResult.rowsAffected > 0;
+    if (success) {
+      const extra = secondaryValue != null ? ` / ${secondaryValue}` : '';
+      console.debug(`[LocalResolutionEngine] Manual entry ${metricType}: ${value}${extra} at ${timestamp}`);
+    }
+    return success;
   }
 }
 

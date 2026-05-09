@@ -66,7 +66,7 @@ interface BleServiceModuleNative {
   stopDiscovery?(): Promise<boolean>;
 }
 
-const BleServiceModule = NativeModules.BleServiceModule as BleServiceModuleNative | undefined;
+const BleServiceModule = NativeModules.BleModule as BleServiceModuleNative | undefined;
 
 export function useBleScanner(options: UseBleScannerOptions = {}): UseBleScannerResult {
   const {

@@ -1,39 +1,53 @@
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useFocusEffect } from '@react-navigation/native';
-import { Image } from 'expo-image';
-import { router } from 'expo-router';
 import React, {
   Fragment,
   useCallback,
   useEffect,
   useMemo,
   useRef,
-  useState
+  useState,
 } from 'react';
+import { useWindowDimensions } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import {
-  Modal, Pressable,
+  Modal,
+  Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput, useWindowDimensions, View
+  TextInput,
+  View,
 } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { router } from 'expo-router';
+import { Image } from 'expo-image';
 
 import type { BoraclePayload } from '@/domains/ble/adapters/gatt';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
-import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
-import { useSyncHub } from '@/shared/context/SyncHubContext';
-import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
-import { fetchUnreadCount } from '@/domains/notifications/notificationService';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import {
   getSharedPayloadStore,
 } from '@/shared/storage/syncRuntime';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
+import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
+import { useSyncHub } from '@/shared/context/SyncHubContext';
+import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
 import {
-  addHCNewPayloadsListener,
-} from '@/domains/healthconnect/core/UnifiedSyncBridge';
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  getNotificationPreferences,
+  isWithinQuietHours,
+  type NotificationPreferences,
+} from '@/shared/preferences/NotificationPreferencesStore';
+import {
+  fetchBatchChartSeries,
+  fromBackendMetricKey,
+  type ChartDataPoint,
+  type ChartSeriesResponse,
+} from '@/services/chartService';
+import { getRemoteProfile } from '@/services/userService';
 
 /* ============================================================
    Types
@@ -232,6 +246,23 @@ function detectSource(deviceId: string): DataSource {
   return 'ble';
 }
 
+function detectBackendSource(source: string | null | undefined): { source: DataSource; sourceLabel: string } {
+  const normalized = (source ?? '').toUpperCase();
+  if (normalized.includes('HEALTH_KIT') || normalized.includes('HEALTHKIT') || normalized.includes('APPLE')) {
+    return { source: 'healthkit', sourceLabel: 'HealthKit' };
+  }
+  if (normalized.includes('HEALTH_CONNECT')) {
+    return { source: 'healthconnect', sourceLabel: 'Health Connect' };
+  }
+  if (normalized.includes('MANUAL')) {
+    return { source: 'manual', sourceLabel: 'Manual' };
+  }
+  if (normalized.includes('BLE') || normalized.includes('POLAR') || normalized.includes('WEARABLE')) {
+    return { source: 'ble', sourceLabel: normalized.includes('POLAR') ? 'Polar H10' : 'BLE' };
+  }
+  return { source: 'unknown', sourceLabel: source || 'Boracle Platform' };
+}
+
 function toShortDeviceId(deviceId: string): string {
   if (!deviceId) return '-';
   if (deviceId.length <= 12) return deviceId;
@@ -417,7 +448,6 @@ async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
   }
 }
 
->>>>>>> origin/feature/android
 function getGreetingKey():
   | 'home.greeting.morning'
   | 'home.greeting.afternoon'
@@ -645,28 +675,41 @@ function NotificationBanner({
    ============================================================ */
 
 /** System-level status dot with label. */
-function SystemStatusDot({
+/**
+ * Compact pill showing system health status with color + label.
+ * E.g. a green dot with "All good" text inside a small rounded chip.
+ */
+function SystemStatusPill({
   status,
-  t,
+  isDark,
 }: {
   status: SystemHealthStatus;
-  t: (key: string) => string;
+  isDark: boolean;
 }) {
   const colorMap: Record<SystemHealthStatus, string> = {
     ok: '#22c55e',
     degraded: '#f59e0b',
     offline: '#ef4444',
   };
-  const keyMap: Record<SystemHealthStatus, string> = {
-    ok: 'home.status.systemOk',
-    degraded: 'home.status.systemDegraded',
-    offline: 'home.status.systemOffline',
+  const labelMap: Record<SystemHealthStatus, { vi: string; en: string }> = {
+    ok: { vi: 'Hệ thống tốt', en: 'All good' },
+    degraded: { vi: 'Không ổn định', en: 'Unstable' },
+    offline: { vi: 'Mất kết nối', en: 'Offline' },
+  };
+  const bgMap: Record<SystemHealthStatus, string> = {
+    ok: 'rgba(34,197,94,0.12)',
+    degraded: 'rgba(245,158,11,0.12)',
+    offline: 'rgba(239,68,68,0.12)',
   };
 
+  const label = isDark ? labelMap[status].en : labelMap[status].vi;
+  const color = colorMap[status];
+  const bg = bgMap[status];
+
   return (
-    <View style={styles.statusDotWrap}>
-      <View style={[styles.statusDot, { backgroundColor: colorMap[status] }]} />
-      <Text style={styles.statusDotLabel}>{t(keyMap[status])}</Text>
+    <View style={[styles.statusPill, { backgroundColor: bg }]}>
+      <View style={[styles.statusPillDot, { backgroundColor: color }]} />
+      <Text style={[styles.statusPillLabel, { color }]}>{label}</Text>
     </View>
   );
 }
@@ -1065,6 +1108,7 @@ function MetricSelectorModal({
    ============================================================ */
 export default function HomeScreen() {
   const { language, t } = useAppPreferences();
+  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
   const { devices, primaryDeviceId, syncFromSqliteStore } = useLiveMetricsContext();
@@ -1130,6 +1174,7 @@ export default function HomeScreen() {
     metricKind?: MetricKind;
   };
   const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   /* ---- User profile ---- */
   const [userName, setUserName] = useState<string | null>(null);
@@ -1171,9 +1216,6 @@ export default function HomeScreen() {
   /* ---- Activity stats (aggregated today) ---- */
   const [activitySteps, setActivitySteps] = useState(0);
   const [activityCalories, setActivityCalories] = useState(0);
-
-  /* ---- Notification unread count ---- */
-  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
 
   /* ---- Customizable metric selection ---- */
   const [selectedMetricKinds, setSelectedMetricKinds] = useState<MetricKind[]>([]);
@@ -1247,6 +1289,22 @@ export default function HomeScreen() {
     })();
   }, [goalLoaded]);
 
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      getNotificationPreferences()
+        .then((prefs) => {
+          if (alive) setNotificationPrefs(prefs);
+        })
+        .catch(() => {
+          if (alive) setNotificationPrefs(DEFAULT_NOTIFICATION_PREFERENCES);
+        });
+      return () => {
+        alive = false;
+      };
+    }, [])
+  );
+
   const persistGoals = useCallback(async (newGoals: { steps: number; calories: number }) => {
     try {
       const AsyncStorage = await import('@react-native-async-storage/async-storage');
@@ -1299,8 +1357,6 @@ export default function HomeScreen() {
           1,
           todayMs
         );
-        // DEBUG: log what we get from SQLite
-        console.log(`[Home] fetchLatestForType(${metricType}): ${records.length} records`, records);
         if (records.length === 0) return null;
 
         const winner = records[0];
@@ -1415,32 +1471,17 @@ export default function HomeScreen() {
      Main refresh function
      ================================================================ */
   const refreshHome = useCallback(async () => {
-<<<<<<< HEAD
-    await store.init();
-=======
     try {
       if (authLoading) {
         return;
       }
 
       await store.init();
->>>>>>> origin/feature/android
 
       // Hydrate LiveMetricsContext from SQLite so Hero shows last known values
       // even before BLE stream arrives (Cold Start scenario).
       await syncFromSqliteStore(store);
 
-<<<<<<< HEAD
-    const [
-      currentUser,
-      latestPayload,
-      dbSizeBytes,
-    ] = await Promise.all([
-      getCurrentUserProfile(),
-      store.latestPayload(),
-      store.getDatabaseSizeBytes(),
-    ]);
-=======
       const [
         currentUser,
         dbSizeBytes,
@@ -1452,7 +1493,6 @@ export default function HomeScreen() {
           ? fetchTodayChartSeriesByKey()
           : Promise.resolve({} as Partial<Record<string, ChartSeriesResponse>>),
       ]);
->>>>>>> origin/feature/android
 
     // User profile.
     if (currentUser) {
@@ -1476,19 +1516,30 @@ export default function HomeScreen() {
     setDbBytes(dbSizeBytes);
 
     // Data-fusion resolved metrics.
-    const resolved = await resolveAllMetrics(store);
+    const localResolved = await resolveAllMetrics(store);
+    const resolved = mergeBackendTodayChartIntoHome(localResolved, backendTodaySeries);
     setMetrics(resolved);
 
     // Today's activity aggregates.
     const activity = await resolveActivityStats(store);
-    setActivitySteps(activity.steps);
-    setActivityCalories(activity.calories);
+    setActivitySteps(typeof resolved.steps?.value === 'number' ? Math.round(resolved.steps.value) : activity.steps);
+    setActivityCalories(typeof resolved.calories?.value === 'number' ? Math.round(resolved.calories.value) : activity.calories);
 
     // ── Threshold-based health alert system ─────────────────────────────────
     // Evaluates real metrics against safe thresholds and generates
     // ephemeral alerts. Each alert is de-duplicated by id so the same
     // condition does not spam the user repeatedly within a session.
     const generatedAlerts: NotificationAlert[] = [];
+    const quietHoursActive = isWithinQuietHours(notificationPrefs);
+    const allowHealthWarning = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && !quietHoursActive;
+    const allowCriticalHealth = notificationPrefs.enabled
+      && notificationPrefs.healthAlerts
+      && notificationPrefs.criticalAlerts;
+    const allowGoalAlerts = notificationPrefs.enabled
+      && notificationPrefs.goalAlerts
+      && !quietHoursActive;
     const isVi = language === 'vi';
 
     const hr = resolved.heartRate?.value as number | null;
@@ -1497,7 +1548,7 @@ export default function HomeScreen() {
 
     if (hr != null) {
       if (hr > 120) {
-        generatedAlerts.push({
+        if (allowHealthWarning) generatedAlerts.push({
           id: 'hr-high',
           type: 'warning',
           icon: 'favorite',
@@ -1509,7 +1560,7 @@ export default function HomeScreen() {
           metricKind: 'heartRate',
         });
       } else if (hr > 0 && hr < 50) {
-        generatedAlerts.push({
+        if (allowCriticalHealth) generatedAlerts.push({
           id: 'hr-low',
           type: 'critical',
           icon: 'favorite-border',
@@ -1524,7 +1575,7 @@ export default function HomeScreen() {
     }
 
     if (spo2 != null && spo2 < 92) {
-      generatedAlerts.push({
+      if (allowCriticalHealth) generatedAlerts.push({
         id: 'spo2-low',
         type: 'critical',
         icon: 'air',
@@ -1536,7 +1587,7 @@ export default function HomeScreen() {
         metricKind: 'spo2',
       });
     } else if (spo2 != null && spo2 < 95) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'spo2-warning',
         type: 'warning',
         icon: 'air',
@@ -1550,7 +1601,7 @@ export default function HomeScreen() {
     }
 
     if (temp != null && temp > 38.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-high',
         type: 'warning',
         icon: 'thermostat',
@@ -1562,7 +1613,7 @@ export default function HomeScreen() {
         metricKind: 'temperature',
       });
     } else if (temp != null && temp < 35.5) {
-      generatedAlerts.push({
+      if (allowHealthWarning) generatedAlerts.push({
         id: 'temp-low',
         type: 'warning',
         icon: 'thermostat',
@@ -1576,7 +1627,7 @@ export default function HomeScreen() {
     }
 
     // Goal-completion alerts.
-    if (activity.steps >= goals.steps) {
+    if (allowGoalAlerts && activity.steps >= goals.steps) {
       generatedAlerts.push({
         id: 'steps-goal',
         type: 'success',
@@ -1588,7 +1639,7 @@ export default function HomeScreen() {
           : `${formatCount(activity.steps, 'en')} steps — goal reached!`,
       });
     }
-    if (activity.calories >= goals.calories) {
+    if (allowGoalAlerts && activity.calories >= goals.calories) {
       generatedAlerts.push({
         id: 'cal-goal',
         type: 'success',
@@ -1602,61 +1653,36 @@ export default function HomeScreen() {
     }
 
     // Replace alerts with the new set (don't accumulate).
-<<<<<<< HEAD
-    setAlerts(generatedAlerts);
-  }, [store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language]);
-=======
       setAlerts(generatedAlerts);
     } catch (error) {
       console.warn('[HomeScreen] refresh failed, keeping previous snapshot:', error);
     }
   }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
->>>>>>> origin/feature/android
 
   /* ================================================================
-     Reactive UI: 2 triggers for refreshing data
+     Reactive UI: 3 triggers for refreshing data
      1. useFocusEffect  → app opened / tab focused
-     2. Pull-to-refresh  → user manually triggers
+     2. MetricEventEmitter → real-time data landed in SQLite (BLE, HealthKit, worker)
+     3. Pull-to-refresh  → user manually triggers
      ================================================================ */
   // Luồng 1: Mở App / Focus Tab
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useFocusEffect(
     useCallback(() => {
       void refreshHome();
-
-      // Poll data từ SQLite mỗi 5s (reduced from 1s for better performance)
-      const pollInterval = setInterval(() => {
-        void refreshHome();
-      }, 5_000);
-
-      // Listen for new payloads inserted to SQLite (BLE or Health Connect)
-      const metricSub = metricEventEmitter.addListener(() => {
-        void refreshHome();
-      });
-
-      // Listen for Health Connect WorkManager new payloads
-      const hcSub = addHCNewPayloadsListener(() => {
-        void refreshHome();
-      });
-
-      // Poll notification count mỗi 30s
-      const countInterval = setInterval(async () => {
-        try {
-          const response = await fetchUnreadCount();
-          setUnreadNotifCount(response.unreadAll);
-        } catch (err) {
-          console.warn('[Home] Failed to fetch unread count:', err);
-        }
-      }, 30_000);
-
-      return () => {
-        clearInterval(pollInterval);
-        clearInterval(countInterval);
-        metricSub.remove();
-        hcSub();
-      };
     }, [refreshHome])
   );
+
+              // Luồng 2: Real-time Event-Driven — lắng nghe event từ BLE / HealthKit / Worker
+  useEffect(() => {
+    const sub = metricEventEmitter.addListener((event) => {
+      // Re-query SQLite whenever new data lands
+      void refreshHome();
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [refreshHome]);
 
   /* ---- Force Sync ---- */
   // Uses SyncHub: network check + locking are handled inside forceSync().
@@ -1884,55 +1910,86 @@ export default function HomeScreen() {
           />
         }>
         {/* ---- APP BAR ---- */}
-        <View
-          style={[
-            styles.appBar,
-            {
-              backgroundColor: ui.appBarBg,
-              borderBottomColor: ui.appBarBorder,
-            },
-          ]}>
-          <View style={styles.appBarLeft}>
-            {avatarUri ? (
-              <Image
-                source={{ uri: avatarUri }}
-                style={styles.appBarAvatar}
-                contentFit="cover"
-              />
-            ) : (
-              <View
-                style={[
-                  styles.appBarAvatarFallback,
-                  { backgroundColor: ui.chipBg },
-                ]}>
-                <MaterialIcons name="person" size={20} color={ui.textSecondary} />
-              </View>
-            )}
-            <View style={styles.appBarLeftText}>
-              <Text style={[styles.greetingText, { color: ui.textPrimary }]}>
-                {greetingText}
-              </Text>
-              <SystemStatusDot
-                status={systemStatus}
-                t={t as (key: string) => string}
-              />
+        <View style={[styles.appBarWrap, { backgroundColor: ui.appBarBg }]}>
+          <View
+            style={[
+              styles.appBar,
+              {
+                backgroundColor: ui.appBarBg,
+              },
+            ]}>
+            {/* LEFT — User avatar with gradient ring */}
+            <View style={styles.appBarAvatarRing}>
+              <Pressable
+                onPress={() => router.push('/profile')}
+                style={({ pressed }) => [
+                  pressed && styles.cardPressed,
+                ]}
+                accessibilityLabel="Profile"
+                accessibilityRole="button">
+                {avatarUri ? (
+                  <Image
+                    source={{ uri: avatarUri }}
+                    style={styles.appBarAvatar}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.appBarAvatarFallback, { backgroundColor: ui.chipBg }]}>
+                    <MaterialIcons name="person" size={18} color={ui.textSecondary} />
+                  </View>
+                )}
+                <View style={[styles.appBarAvatarOnlineDot, { borderColor: ui.appBarBg }]} />
+              </Pressable>
             </View>
-          </View>
-          <View style={styles.appBarRight}>
+
+            {/* CENTER — Greeting + user name + system status */}
+            <View style={styles.appBarCenter}>
+              {/* Time-of-day icon + greeting + name */}
+              <View style={styles.greetingRow}>
+                <View style={styles.greetingRowInner}>
+                  <MaterialIcons
+                    name={greetingKey === 'home.greeting.morning' ? 'wb-sunny' : greetingKey === 'home.greeting.afternoon' ? 'wb-twilight' : 'nightlight'}
+                    size={13}
+                    color="#f59e0b"
+                    style={{ marginTop: 1 }}
+                  />
+                  <Text
+                    style={[styles.greetingText, { color: ui.textPrimary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.65}>
+                    {t(greetingKey)}
+                  </Text>
+                  {userName && (
+                    <Text
+                      style={[styles.greetingName, { color: ui.accent }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.65}>
+                      , {userName}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              {/* System status pill */}
+              <SystemStatusPill status={systemStatus} isDark={isDark} />
+            </View>
+
+            {/* RIGHT — Notification bell */}
             <Pressable
               onPress={() => router.push('/notifications')}
               style={({ pressed }) => [
-                styles.notificationBellBtn,
+                styles.appBarNotifBtn,
                 { backgroundColor: ui.chipBg },
                 pressed && styles.cardPressed,
               ]}
               accessibilityLabel="Notifications"
               accessibilityRole="button">
-              <MaterialIcons name={unreadNotifCount > 0 ? "notifications-active" : "notifications-none"} size={21} color={ui.textSecondary} />
-              {unreadNotifCount > 0 && (
-                <View style={styles.notificationBadge}>
-                  <Text style={styles.notificationBadgeText}>
-                    {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+              <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
+              {alerts.length > 0 && (
+                <View style={styles.appBarNotifBadge}>
+                  <Text style={styles.appBarNotifBadgeText}>
+                    {alerts.length > 9 ? '9+' : alerts.length}
                   </Text>
                 </View>
               )}
@@ -2140,7 +2197,7 @@ export default function HomeScreen() {
               ]}>
               <View style={styles.heroIdleIconWrap}>
                 <MaterialIcons
-                  name="devices-other"
+                  name="bluetooth-searching"
                   size={32}
                   color="rgba(255,255,255,0.45)"
                 />
@@ -2583,15 +2640,6 @@ export default function HomeScreen() {
         <View style={{ height: 24 }} />
       </ScrollView>
 
-      {/* ---- TEST CHART FAB ---- */}
-      <Pressable
-        style={[styles.chartFab, { backgroundColor: ui.accent }]}
-        onPress={() => router.push('/vitals/test-chart')}
-        accessibilityLabel="Test Chart"
-      >
-        <MaterialIcons name="bar-chart" size={22} color="#ffffff" />
-      </Pressable>
-
       {/* ---- METRIC SELECTOR MODAL ---- */}
       <MetricSelectorModal
         visible={selectorVisible}
@@ -2621,39 +2669,154 @@ export default function HomeScreen() {
    ============================================================ */
 
 const styles = StyleSheet.create({
-  chartFab: {
-    position: 'absolute',
-    bottom: 24,
-    right: 20,
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 8,
-  },
   /* ---- Page & app bar ---- */
   page: {
     paddingHorizontal: 16,
     paddingTop: 8,
     paddingBottom: 24,
   },
+  appBarWrap: {
+    borderRadius: 18,
+    overflow: 'hidden',
+    marginHorizontal: 4,
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
   appBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    paddingVertical: 10,
-    borderRadius: 12,
-    marginBottom: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  appBarLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  appBarLeftText: { flex: 1, gap: 4 },
+  appBarLeft: { flex: 1, gap: 4 },
   appBarRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+
+  /* ---- App Bar: New Premium Layout ---- */
+  appBarAvatarRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.15)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+  },
+  appBarAvatarOnlineDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    backgroundColor: '#22c55e',
+    borderWidth: 2,
+  },
+  appBarCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    gap: 3,
+    overflow: 'hidden',
+  },
+  greetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  greetingRowInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  greetingText: {
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  greetingName: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  appBarNotifBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  appBarNotifBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: '#ef4444',
+    borderRadius: 999,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+    borderWidth: 2,
+    borderColor: '#fff',
+  },
+  appBarNotifBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 12,
+  },
+
+  /* ---- System Status Pill ---- */
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    gap: 5,
+  },
+  statusPillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  statusPillLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.1,
+  },
+
+  /* ---- Deprecated (kept for ref) ---- */
+  statusDotWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusDotLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+  },
   notificationBellBtn: {
     width: 38,
     height: 38,
@@ -2681,26 +2844,6 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     lineHeight: 12,
-  },
-  greetingText: {
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  statusDotWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  statusDotLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#94a3b8',
   },
   appBarAvatar: {
     width: 38,

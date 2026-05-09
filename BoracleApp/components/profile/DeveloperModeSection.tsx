@@ -265,13 +265,6 @@ export function DeveloperModeSection({
           </View>
 
           <View style={styles.devActions}>
-            <Pressable style={styles.devBtn}>
-              <MaterialIcons name="science" size={16} color="#38bdf8" />
-              <Text style={[styles.devBtnText, { color: "#38bdf8" }]}>
-                Mock Data (100 HR)
-              </Text>
-            </Pressable>
-
             <Pressable
               style={styles.devBtn}
               onPress={() => router.push("/profile-actions/health-connect-debug")}

@@ -3,7 +3,7 @@
  * Part of HealthConnectDashboard.
  */
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View, type ViewStyle } from "react-native";
 
 type FlowState = "READY" | "IN_PROGRESS" | "DONE" | "ARMED" | "ERROR";
 
@@ -69,10 +69,10 @@ function FlowStepCard({
   title: string;
   state: FlowState;
   detail: string;
-  pillOk: string;
-  pillWarn: string;
-  pillInfo: string;
-  pillIdle: string;
+  pillOk: ViewStyle;
+  pillWarn: ViewStyle;
+  pillInfo: ViewStyle;
+  pillIdle: ViewStyle;
   pillTxt: string;
 }) {
   return (
@@ -83,10 +83,10 @@ function FlowStepCard({
         <View
           style={[
             fl.pill,
-            state === "DONE" ? fl.pillOk
-              : state === "IN_PROGRESS" ? fl.pillWarn
-              : state === "ARMED" ? fl.pillInfo
-              : fl.pillIdle,
+            state === "DONE" ? pillOk
+              : state === "IN_PROGRESS" ? pillWarn
+              : state === "ARMED" ? pillInfo
+              : pillIdle,
           ]}
         >
           <Text style={fl.pillText}>{pillTxt}</Text>

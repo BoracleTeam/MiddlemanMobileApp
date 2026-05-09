@@ -397,18 +397,6 @@ export default function SignUpScreen() {
           >
             <Ionicons name="logo-google" size={28} color="#DB4437" />
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => handleSocialSignIn("Facebook")}
-          >
-            <Ionicons name="logo-facebook" size={28} color="#4267B2" />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => handleSocialSignIn("Biometric")}
-          >
-            <Ionicons name="finger-print-outline" size={28} color="#00008B" />
-          </TouchableOpacity>
         </View>
 
         <View style={styles.signInContainer}>

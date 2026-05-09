@@ -218,6 +218,15 @@ export type UnifiedSyncPayloadEvent = {
   records: Array<Record<string, unknown>>;
 };
 
+// Alias for compatibility
+export type HCPayloadEvent = UnifiedSyncPayloadEvent;
+
+export type HCSyncInfo = {
+  scheduled: boolean;
+  state: string;
+  lastSyncTime?: number;
+};
+
 /**
  * Add listener for new payloads
  */

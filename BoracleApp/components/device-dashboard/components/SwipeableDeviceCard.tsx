@@ -22,6 +22,14 @@ export interface DeviceInfo {
   lastSyncAt?: number | null;
   metricKinds?: string[];
   connectedAt?: number;
+  /** Real-time metrics from BLE (live data) */
+  liveMetrics?: {
+    heartRate?: number;
+    spO2?: number;
+    steps?: number;
+    calories?: number;
+    [key: string]: number | undefined;
+  };
 }
 
 export interface SwipeableDeviceCardProps {
@@ -65,21 +73,21 @@ export function SwipeableDeviceCard({
 
   const getStateConfig = () => {
     if (pendingState === 'connecting') {
-      return { icon: 'bluetooth-searching', iconColor: '#3b82f6', bgColor: '#3b82f620', statusText: tr('Dang ket noi...', 'Connecting...'), statusColor: '#3b82f6' };
+      return { icon: 'bluetooth-searching', iconColor: '#3b82f6', bgColor: '#3b82f620', statusText: tr('Đang kết nối...', 'Connecting...'), statusColor: '#3b82f6' };
     }
     if (pendingState === 'disconnecting') {
-      return { icon: 'bluetooth-searching', iconColor: theme.textSecondary, bgColor: theme.chipBg, statusText: tr('Dang ngat...', 'Disconnecting...'), statusColor: theme.textSecondary };
+      return { icon: 'bluetooth-searching', iconColor: theme.textSecondary, bgColor: theme.chipBg, statusText: tr('Đang ngắt...', 'Disconnecting...'), statusColor: theme.textSecondary };
     }
 
     switch (device.connectionState) {
       case 'connected':
-        return { icon: 'bluetooth-connected', iconColor: theme.success, bgColor: theme.success + '20', statusText: 'Connected', statusColor: theme.success };
+        return { icon: 'bluetooth-connected', iconColor: theme.success, bgColor: theme.success + '20', statusText: tr('Đã kết nối', 'Connected'), statusColor: theme.success };
       case 'connecting':
-        return { icon: 'bluetooth-searching', iconColor: '#3b82f6', bgColor: '#3b82f620', statusText: tr('Dang ket noi...', 'Connecting...'), statusColor: '#3b82f6' };
+        return { icon: 'bluetooth-searching', iconColor: '#3b82f6', bgColor: '#3b82f620', statusText: tr('Đang kết nối...', 'Connecting...'), statusColor: '#3b82f6' };
       case 'disconnected':
-        return { icon: 'signal-cellular-alt', iconColor: '#f59e0b', bgColor: '#f59e0b20', statusText: tr('Ngoai tam', 'Out of range'), statusColor: '#f59e0b' };
+        return { icon: 'signal-cellular-alt', iconColor: '#f59e0b', bgColor: '#f59e0b20', statusText: tr('Ngoài tầm', 'Out of range'), statusColor: '#f59e0b' };
       case 'off':
-        return { icon: 'power-settings-new', iconColor: theme.neutral, bgColor: theme.chipBg, statusText: tr('Da tat', 'Paused'), statusColor: theme.neutral };
+        return { icon: 'power-settings-new', iconColor: theme.neutral, bgColor: theme.chipBg, statusText: tr('Đã tắt', 'Paused'), statusColor: theme.neutral };
     }
   };
 
@@ -89,16 +97,16 @@ export function SwipeableDeviceCard({
     if (!ts) return '';
     const diff = Date.now() - ts;
     if (diff < 0 || diff > 7 * 24 * 60 * 60 * 1000) {
-      return language === 'vi' ? 'Da lau' : 'A while ago';
+      return language === 'vi' ? 'Đã lâu' : 'A while ago';
     }
     const seconds = Math.floor(diff / 1000);
-    if (seconds < 60) return language === 'vi' ? 'Vua xong' : 'Just now';
+    if (seconds < 60) return language === 'vi' ? 'Vừa xong' : 'Just now';
     const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return language === 'vi' ? `${minutes}p truoc` : `${minutes}m ago`;
+    if (minutes < 60) return language === 'vi' ? `${minutes} phút trước` : `${minutes}m ago`;
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return language === 'vi' ? `${hours}h truoc` : `${hours}h ago`;
+    if (hours < 24) return language === 'vi' ? `${hours} giờ trước` : `${hours}h ago`;
     const days = Math.floor(hours / 24);
-    return language === 'vi' ? `${days} ngay truoc` : `${days}d ago`;
+    return language === 'vi' ? `${days} ngày trước` : `${days}d ago`;
   };
 
   const getBatteryIcon = (level?: number) => {
@@ -147,6 +155,7 @@ export function SwipeableDeviceCard({
     <View style={styles.container}>
       <Pressable style={[styles.deleteAction, { backgroundColor: theme.danger }]} onPress={onDelete}>
         <MaterialIcons name="delete" size={20} color="#fff" />
+        <Text style={styles.deleteText}>{tr('Xóa', 'Delete')}</Text>
       </Pressable>
 
       <Animated.View
@@ -189,6 +198,25 @@ export function SwipeableDeviceCard({
                   </Text>
                 )}
               </View>
+              {/* Live Metrics Row - shown when connected */}
+              {device.connectionState === 'connected' && device.liveMetrics && (
+                <View style={styles.liveMetricsRow}>
+                  {device.liveMetrics.heartRate && (
+                    <View style={[styles.liveMetricChip, { backgroundColor: theme.success + '15' }]}>
+                      <MaterialIcons name="favorite" size={12} color={theme.danger} />
+                      <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>{device.liveMetrics.heartRate}</Text>
+                      <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>bpm</Text>
+                    </View>
+                  )}
+                  {device.liveMetrics.spO2 && (
+                    <View style={[styles.liveMetricChip, { backgroundColor: '#3b82f615' }]}>
+                      <MaterialIcons name="air" size={12} color="#3b82f6" />
+                      <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>{device.liveMetrics.spO2}</Text>
+                      <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>%</Text>
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
           </View>
 
@@ -205,7 +233,7 @@ export function SwipeableDeviceCard({
                     onPress={onDisconnect}
                   >
                     <MaterialIcons name="link-off" size={16} color={theme.danger} />
-                    <Text style={[styles.actionBtnText, { color: theme.danger }]}>Disconnect</Text>
+                    <Text style={[styles.actionBtnText, { color: theme.danger }]}>{tr('Ngắt kết nối', 'Disconnect')}</Text>
                   </Pressable>
                 )}
                 {device.connectionState === 'connecting' && onDisconnect && (
@@ -214,7 +242,7 @@ export function SwipeableDeviceCard({
                     onPress={onDisconnect}
                   >
                     <MaterialIcons name="close" size={16} color={theme.danger} />
-                    <Text style={[styles.actionBtnText, { color: theme.danger }]}>Cancel</Text>
+                    <Text style={[styles.actionBtnText, { color: theme.danger }]}>{tr('Hủy', 'Cancel')}</Text>
                   </Pressable>
                 )}
                 {(device.connectionState === 'disconnected' || device.connectionState === 'off') && onReconnect && (
@@ -232,7 +260,7 @@ export function SwipeableDeviceCard({
                       <>
                         <MaterialIcons name={device.connectionState === 'off' ? 'power-settings-new' : 'bluetooth-connected'} size={16} color={device.connectionState === 'off' ? theme.neutral : theme.accent} />
                         <Text style={[styles.actionBtnText, { color: device.connectionState === 'off' ? theme.neutral : theme.accent }]}>
-                          {device.connectionState === 'off' ? 'Wake Up' : 'Reconnect'}
+                          {device.connectionState === 'off' ? tr('Bật lại', 'Wake Up') : tr('Kết nối lại', 'Reconnect')}
                         </Text>
                       </>
                     )}
@@ -271,6 +299,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 14,
     zIndex: 0,
+  },
+  deleteText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 4,
   },
   cardWrapper: {
     position: 'relative',
@@ -355,5 +389,27 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  liveMetricsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  liveMetricChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  liveMetricValue: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  liveMetricUnit: {
+    fontSize: 10,
+    fontWeight: '500',
   },
 });

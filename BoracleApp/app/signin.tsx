@@ -44,7 +44,7 @@ import {
   setCurrentUserProfile,
   setRegisteredUserProfile,
 } from "../shared/storage/UserProfileStore";
-import { setIntroOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
+import { setIntroOnboardingCompleted, getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
 
 export default function SignInScreen() {
@@ -261,10 +261,13 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to start background sync:', syncError);
       }
 
+      const onboardingDone = await getOnboardingCompleted();
+      const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
+
       Alert.alert("Success", "Logged in successfully!", [
         {
           text: "OK",
-          onPress: () => router.replace("/(tabs)"),
+          onPress: () => router.replace(redirectTo),
         },
       ]);
     } catch (error) {
@@ -375,10 +378,13 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to start background sync:', syncError);
       }
 
+      const onboardingDone = await getOnboardingCompleted();
+      const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
+
       Alert.alert("Success", "Signed in with biometrics!", [
         {
           text: "OK",
-          onPress: () => router.replace("/(tabs)"),
+          onPress: () => router.replace(redirectTo),
         },
       ]);
     } catch (error) {
@@ -482,10 +488,13 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to start background sync:', syncError);
       }
 
+      const onboardingDone = await getOnboardingCompleted();
+      const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
+
       Alert.alert('Success', 'Logged in with Google successfully!', [
         {
           text: 'OK',
-          onPress: () => router.replace('/(tabs)'),
+          onPress: () => router.replace(redirectTo),
         },
       ]);
     } catch (error: unknown) {
@@ -628,12 +637,7 @@ export default function SignInScreen() {
 
             <TouchableOpacity
               style={styles.forgotPassword}
-              onPress={() =>
-                Alert.alert(
-                  "Coming Soon",
-                  "Forgot password screen will be added next.",
-                )
-              }
+              onPress={() => router.push("/forgot-password")}
             >
               <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
             </TouchableOpacity>
@@ -687,12 +691,6 @@ export default function SignInScreen() {
                 }
               >
                 <Ionicons name="logo-google" size={28} color="#DB4437" />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.socialButton}
-                onPress={() => handleSocialSignIn("Facebook")}
-              >
-                <Ionicons name="logo-facebook" size={28} color="#4267B2" />
               </TouchableOpacity>
               {biometricEnabledForLogin && (
                 <TouchableOpacity

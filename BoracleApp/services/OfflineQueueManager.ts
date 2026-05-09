@@ -49,6 +49,8 @@ export interface QueuedItem {
   lastError?: string;
   lastAttempt?: number;
   createdAt: string;
+  /** Key for State Squashing - identifies duplicate items */
+  uniqueKey?: string;
 }
 
 export interface QueueState {
@@ -75,6 +77,14 @@ interface OfflineQueueManagerState {
 
 interface OfflineQueueManagerActions {
   enqueue: (options: EnqueueOptions) => Promise<string>;
+  /**
+   * Thêm item vào queue với State Squashing.
+   * Nếu đã có item cùng uniqueKey và type, chỉ giữ bản mới nhất.
+   *
+   * Ví dụ: User sửa nhịp tim 5 lần khi offline
+   * → Chỉ giữ bản cuối cùng thay vì 5 bản
+   */
+  enqueueWithSquash: (options: EnqueueOptions, uniqueKey: string) => Promise<string>;
   processQueue: () => Promise<void>;
   retryFailed: () => Promise<void>;
   clearFailed: () => void;
@@ -82,7 +92,13 @@ interface OfflineQueueManagerActions {
   setOnline: (online: boolean) => void;
 }
 
-type OfflineQueueManager = OfflineQueueManagerState & OfflineQueueManagerActions;
+interface OfflineQueueManagerPrivate {
+  _enqueueInternal: (options: EnqueueOptions, uniqueKey?: string) => Promise<string>;
+  _processItem: (item: QueuedItem) => Promise<void>;
+  _notifyStateChange: () => void;
+}
+
+type OfflineQueueManager = OfflineQueueManagerState & OfflineQueueManagerActions & OfflineQueueManagerPrivate;
 
 // ─── Network Status (mock - cần tích hợp với @react-native-community/netinfo) ─
 
@@ -106,7 +122,7 @@ async function loadFromStorage(): Promise<QueuedItem[]> {
       retryCount: item.retry_count,
       maxRetries: item.max_retries,
       status: item.status as QueuedItemStatus,
-      lastError: item.last_error,
+      lastError: item.last_error ?? undefined,
       createdAt: item.created_at,
     }));
   } catch (e) {
@@ -161,9 +177,73 @@ const offlineQueueManager: OfflineQueueManager = {
   totalProcessed: 0,
 
   /**
-   * Thêm item vào queue
+   * Thêm item vào queue (legacy method)
    */
   async enqueue(options: EnqueueOptions): Promise<string> {
+    return this._enqueueInternal(options);
+  },
+
+  /**
+   * Thêm item vào queue với State Squashing.
+   *
+   * State Squashing Logic:
+   * - Nếu đã có item cùng uniqueKey và type trong queue:
+   *   - Nếu item đó đã fail quá nhiều lần: tạo item mới
+   *   - Ngược lại: cập nhật data, reset status thành 'pending' để retry
+   * - Nếu chưa có: thêm item mới bình thường
+   *
+   * @param options - Item options (type, data, maxRetries)
+   * @param uniqueKey - Key để identify duplicate items (e.g., 'HEART_RATE:1234567890')
+   * @returns ID của item (có thể là item cũ đã được squash)
+   */
+  async enqueueWithSquash(options: EnqueueOptions, uniqueKey: string): Promise<string> {
+    // Tìm existing item với cùng uniqueKey
+    const existingIndex = this.items.findIndex(
+      item => item.uniqueKey === uniqueKey && item.type === options.type
+    );
+
+    if (existingIndex >= 0) {
+      const existing = this.items[existingIndex];
+
+      // Nếu item đã fail quá nhiều lần: tạo item mới (tránh infinite retry)
+      if (existing.retryCount >= existing.maxRetries) {
+        console.log(`[OfflineQueue] Existing item ${existing.id} exceeded max retries, creating new item`);
+        return this._enqueueInternal(options, uniqueKey);
+      }
+
+      // Squash: cập nhật data nhưng giữ lại retry count để tránh spam
+      const now = Date.now();
+      this.items[existingIndex] = {
+        ...existing,
+        data: options.data,
+        timestamp: now,
+        status: 'pending', // Reset để retry
+        lastAttempt: undefined, // Clear last attempt
+        lastError: undefined, // Clear last error
+        // Giữ nguyên retryCount để tránh spam retry
+      };
+
+      await saveToStorage(this.items);
+      this._notifyStateChange();
+
+      console.log(`[OfflineQueue] Squashed ${options.type} item: ${existing.id} (key: ${uniqueKey})`);
+
+      // Thử process ngay nếu online
+      if (this.isOnline && !this.isProcessing) {
+        this.processQueue();
+      }
+
+      return existing.id;
+    }
+
+    // Không có existing: thêm mới
+    return this._enqueueInternal(options, uniqueKey);
+  },
+
+  /**
+   * Internal helper để thêm item mới vào queue
+   */
+  async _enqueueInternal(options: EnqueueOptions, uniqueKey?: string): Promise<string> {
     const id = `q_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     const item: QueuedItem = {
       id,
@@ -174,6 +254,7 @@ const offlineQueueManager: OfflineQueueManager = {
       maxRetries: options.maxRetries ?? 5,
       status: 'pending',
       createdAt: new Date().toISOString(),
+      uniqueKey, // Store uniqueKey for squash detection
     };
 
     this.items.push(item);

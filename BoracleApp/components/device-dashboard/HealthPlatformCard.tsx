@@ -89,12 +89,12 @@ const METRIC_COLORS: Record<DeviceMetricKind, string> = {
 
 // ─── Sub-components ─────────────────────────────────────────────────────────────
 
-function MetricChip({ kind, lang, color }: { kind: DeviceMetricKind; lang: string; color: string }) {
+function MetricChip({ kind, lang, color, chipBg, textColor }: { kind: DeviceMetricKind; lang: string; color: string; chipBg: string; textColor: string }) {
   const labels = METRIC_LABELS[kind];
   return (
-    <View style={s.metricChip}>
+    <View style={[s.metricChip, { backgroundColor: chipBg }]}>
       <MaterialIcons name={METRIC_ICONS[kind] as any} size={12} color={color} />
-      <Text style={s.metricChipText}>
+      <Text style={[s.metricChipText, { color: textColor }]}>
         {lang === "vi" ? labels.vi : labels.en}
       </Text>
     </View>
@@ -113,6 +113,7 @@ export function HealthPlatformCard({
   onRequestPermission,
 }: HealthPlatformCardProps) {
   const vi = language === "vi";
+  const tr = (vitext: string, entext: string) => (vi ? vitext : entext);
   const isEnabled = platform.enabled;
   const [showRevokeConfirm, setShowRevokeConfirm] = useState(false);
 
@@ -182,9 +183,9 @@ export function HealthPlatformCard({
                 </Text>
               </View>
               {platform.lastSyncAt && (
-                <View style={s.metaChip}>
-                  <MaterialIcons name="schedule" size={11} color={ui.neutral} />
-                  <Text style={[s.metaChipText, { color: ui.neutral }]}>
+                <View style={[s.metaChip, { backgroundColor: ui.chipBg }]}>
+                  <MaterialIcons name="schedule" size={11} color={ui.textSecondary} />
+                  <Text style={[s.metaChipText, { color: ui.textSecondary }]}>
                     {vi ? "Sync: " : "Synced: "}{formatAgo(platform.lastSyncAt, language)}
                   </Text>
                 </View>
@@ -197,7 +198,7 @@ export function HealthPlatformCard({
             <View style={[s.statusBadgeContainer, { backgroundColor: isEnabled ? `${ui.success}15` : `${ui.neutral}10` }]}>
               <View style={[s.statusDotMini, { backgroundColor: isEnabled ? platformColor : ui.neutral }]} />
               <Text style={[s.statusBadgeText, { color: isEnabled ? platformColor : ui.neutral }]}>
-                {isEnabled ? "Active" : "Paused"}
+                {isEnabled ? tr('Hoạt động', 'Active') : tr('Tạm dừng', 'Paused')}
               </Text>
             </View>
             {onToggleEnabled && (
@@ -243,7 +244,7 @@ export function HealthPlatformCard({
               const kind = (m.type?.toLowerCase() ?? "") as DeviceMetricKind;
               const color = METRIC_COLORS[kind] ?? "#0a7ea4";
               return (
-                <View key={i} style={[s.metricPreviewTile, { borderColor: `${color}30` }]}>
+                <View key={i} style={[s.metricPreviewTile, { borderColor: `${color}50`, backgroundColor: ui.chipBg }]}>
                   <MaterialIcons
                     name={(METRIC_ICONS[kind] ?? "monitor-heart") as any}
                     size={16}
@@ -252,7 +253,7 @@ export function HealthPlatformCard({
                   <Text style={[s.metricPreviewVal, { color }]}>
                     {m.value > 1000 ? `${(m.value / 1000).toFixed(1)}k` : String(Math.round(m.value))}
                   </Text>
-                  <Text style={s.metricPreviewLabel}>
+                  <Text style={[s.metricPreviewLabel, { color: ui.textSecondary }]}>
                     {language === "vi" ? METRIC_LABELS[kind]?.vi ?? m.type : METRIC_LABELS[kind]?.en ?? m.type}
                   </Text>
                 </View>
@@ -265,7 +266,7 @@ export function HealthPlatformCard({
         {metricKinds.length > 0 && (
           <View style={s.chipRow}>
             {metricKinds.map((kind) => (
-              <MetricChip key={kind} kind={kind} lang={language} color={isEnabled ? platformColor : ui.neutral} />
+              <MetricChip key={kind} kind={kind} lang={language} color={isEnabled ? platformColor : ui.neutral} chipBg={ui.chipBg} textColor={ui.textSecondary} />
             ))}
           </View>
         )}

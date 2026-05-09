@@ -40,6 +40,7 @@ export interface ScanModalProps {
     chipBg: string;
     modalBg?: string;
   };
+  language?: string;
 }
 
 const SCAN_DURATION_SECONDS = 5;
@@ -55,13 +56,16 @@ export function ScanModal({
   isLoading,
   modalDidStartScan,
   theme,
+  language = 'en',
 }: ScanModalProps) {
   const [showAllDevices, setShowAllDevices] = useState(false);
   const [localScanning, setLocalScanning] = useState(false);
   const [countdown, setCountdown] = useState(5);
-  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const hasStartedRef = useRef(false);
+
+  const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
   const displayedDevices = showAllDevices
     ? discoveredDevices
@@ -174,7 +178,7 @@ export function ScanModal({
           {/* Header */}
           <View style={styles.header}>
             <Text style={[styles.title, { color: theme.textPrimary }]}>
-              Thiết bị Bluetooth
+              {tr('Thiết bị Bluetooth', 'Bluetooth Devices')}
             </Text>
             <Pressable onPress={onClose} style={styles.closeBtn}>
               <MaterialIcons name="keyboard-arrow-down" size={28} color={theme.textSecondary} />
@@ -216,17 +220,17 @@ export function ScanModal({
               <View>
                 <Text style={[styles.scanStatusTitle, { color: theme.textPrimary }]}>
                   {localScanning
-                    ? 'Đang dò...'
+                    ? tr('Đang dò...', 'Scanning...')
                     : displayedDevices.length > 0
-                      ? 'Hoàn tất'
-                      : 'Dò thiết bị'}
+                      ? tr('Hoàn tất', 'Complete')
+                      : tr('Dò thiết bị', 'Scan Devices')}
                 </Text>
                 <Text style={[styles.scanStatusSub, { color: theme.textSecondary }]}>
                   {localScanning
-                    ? 'Đang tìm thiết bị Bluetooth'
+                    ? tr('Đang tìm thiết bị Bluetooth', 'Searching for Bluetooth devices')
                     : displayedDevices.length > 0
-                      ? `${displayedDevices.length} thiết bị tìm thấy`
-                      : 'Nhấn để dò thêm'}
+                      ? tr(`${displayedDevices.length} thiết bị tìm thấy`, `${displayedDevices.length} devices found`)
+                      : tr('Nhấn để dò thêm', 'Tap to scan more')}
                 </Text>
               </View>
             </Pressable>
@@ -261,7 +265,7 @@ export function ScanModal({
                 { color: showAllDevices ? '#fff' : theme.textSecondary },
               ]}
             >
-              Hiện tất cả
+              {tr('Hiện tất cả', 'Show All')}
             </Text>
           </Pressable>
 
@@ -270,8 +274,8 @@ export function ScanModal({
             <View style={styles.emptyContainer}>
               <EmptyState
                 icon="bluetooth-searching"
-                title={localScanning ? 'Đang tìm...' : 'Không tìm thấy'}
-                subtitle={localScanning ? 'Đang quét thiết bị Bluetooth' : 'Nhấn để dò thêm'}
+                title={localScanning ? tr('Đang tìm...', 'Searching...') : tr('Không tìm thấy', 'No Devices Found')}
+                subtitle={localScanning ? tr('Đang quét thiết bị Bluetooth', 'Scanning for Bluetooth devices') : tr('Nhấn để dò thêm', 'Tap to scan more')}
                 theme={theme}
               />
             </View>

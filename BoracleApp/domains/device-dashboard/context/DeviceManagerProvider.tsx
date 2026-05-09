@@ -214,11 +214,14 @@ export type BleServiceState = {
     // BLE Native state machine properties
     isConnected?: boolean;
     isConnecting?: boolean;
-    status?: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error';
+    status?: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error' | 'connected' | 'disconnecting';
+    isEnabled?: boolean;
     lastHeartRate?: number;
     lastBattery?: number;
     lastSpo2?: number;
     lastSeen?: number;
+    connectedAt?: number;
+    stabilizedAt?: number;
   }>;
 
   // Event subscription (for compatibility)
@@ -227,7 +230,7 @@ export type BleServiceState = {
   // Methods
   startScan: () => Promise<void>;
   stopScan: () => Promise<void>;
-  connectById: (deviceId: string) => Promise<boolean>;
+  connectById: (deviceId: string, deviceName?: string) => Promise<boolean>;
   disconnect: (deviceId: string, paused?: boolean) => Promise<void>;
   blockDevice: (deviceId: string) => void;
   pauseDevice: (deviceId: string) => Promise<void>;
@@ -322,7 +325,7 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   const prevConnectedRef = useRef<Set<string>>(new Set());
   const discoveryLogThrottleRef = useRef<number>(0); // Throttle discovery log
   const discoveryUpdateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // Debounce discovery UI updates
-  const pendingDiscoveryRef = useRef<Map<string, { id: string; name: string; rssi: number }>>(new Map());
+  const pendingDiscoveryRef = useRef<Map<string, { id: string; name: string; rssi?: number }>>(new Map());
   const bluetoothDisabledRef = useRef(false); // Track if Bluetooth is disabled
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -366,21 +369,26 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       prevConnectedRef.current = new Set(nowConnected);
 
       // Update scanList with full device info
-      setScanList(devices.map(d => ({
-        id: d.id,
-        name: d.name || d.id,
-        rssi: -100,
-        isConnected: d.status === 'stable' || d.isConnected,
-        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
-        status: d.status,
-        isEnabled: d.isEnabled,
-        lastHeartRate: d.lastHeartRate,
-        lastBattery: d.lastBattery,
-        lastSpo2: d.lastSpo2,
-        lastSeen: d.lastSeen,
-        connectedAt: d.connectedAt,
-        stabilizedAt: d.stabilizedAt,
-      })));
+      setScanList(devices.map(d => {
+        // Normalize BleConnectionStatus to BleServiceState scanList status
+        let normalizedStatus: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error' | 'connected' | 'disconnecting' = d.status as any;
+        if (d.status === 'disconnecting') normalizedStatus = 'disconnected';
+
+        return {
+          id: d.id,
+          name: d.name || d.id,
+          rssi: d.rssi ?? -100,
+          isConnected: normalizedStatus === 'stable',
+          status: normalizedStatus,
+          isEnabled: d.isEnabled,
+          lastHeartRate: d.lastHeartRate,
+          lastBattery: d.lastBattery,
+          lastSpo2: d.lastSpo2,
+          lastSeen: d.lastSeen,
+          connectedAt: d.connectedAt,
+          stabilizedAt: d.stabilizedAt,
+        };
+      }));
 
       // Update status based on connections
       if (nowConnected.length > 0) {
@@ -412,16 +420,18 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       ].slice(-100));
 
       // FIX: Insert BLE data into expo-sqlite so SyncManager can sync it
+      // FIX: Normalize metric_type to uppercase to match Vitals query format
+      const normalizedMetricType = data.metricType.toUpperCase();
       try {
         const payload = {
           device_id: data.deviceId,
           device_name: data.deviceName || 'BLE Device',
-          metric_type: data.metricType,
+          metric_type: normalizedMetricType,
           payload: {
             value: data.value,
-            unit: getUnitForMetricType(data.metricType),
+            unit: getUnitForMetricType(normalizedMetricType),
           },
-          unit: getUnitForMetricType(data.metricType),
+          unit: getUnitForMetricType(normalizedMetricType),
           timestamp: data.timestamp,
         };
         await expoSqliteService.batchInsert([payload], '');
@@ -433,23 +443,26 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       // Push to LiveMetricsContext for real-time Home screen display
       if (liveMetrics) {
         const metrics: Record<string, number> = {};
-        switch (data.metricType) {
-          case 'heart_rate':
+        const normalizedType = data.metricType.toUpperCase();
+        switch (normalizedType) {
+          case 'HEART_RATE':
             metrics.heartRate = data.value;
             break;
-          case 'spO2':
-          case 'spo2':
+          case 'SPO2':
             metrics.spO2 = data.value;
             break;
-          case 'battery':
+          case 'BATTERY':
             liveMetrics.setDeviceBattery(data.deviceId, data.value);
             break;
-          case 'temperature':
+          case 'TEMPERATURE':
             metrics.temperature = data.value;
             break;
           default:
-            // Try generic mapping
-            metrics[data.metricType] = data.value;
+            // Try generic mapping - convert to camelCase
+            const camelKey = data.metricType
+              .toLowerCase()
+              .replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+            metrics[camelKey] = data.value;
         }
         // Only update if we have metrics (not battery updates)
         if (Object.keys(metrics).length > 0) {
@@ -495,14 +508,14 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
               const pendingDevice = pending.get(d.id);
               if (pendingDevice) {
                 updated = true;
-                return { ...d, name: pendingDevice.name, rssi: pendingDevice.rssi };
+                return { ...d, name: pendingDevice.name, rssi: pendingDevice.rssi ?? d.rssi };
               }
               return d;
             });
             // Add new devices that are not in prev
             pending.forEach((pendingDevice, id) => {
               if (!newList.some(d => d.id === id)) {
-                newList.push(pendingDevice);
+                newList.push({ ...pendingDevice, rssi: pendingDevice.rssi ?? -100 });
                 updated = true;
               }
             });
@@ -522,21 +535,24 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         const connecting = devices.filter(d => d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting).map(d => d.id);
         setConnectedDeviceIds(connected);
         setConnectingDeviceIds(connecting);
-        setScanList(devices.map(d => ({
-          id: d.id,
-          name: d.name || d.id,
-        rssi: d.rssi ?? -100,
-        isConnected: d.status === 'stable' || d.isConnected,
-        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
-          status: d.status,
-          isEnabled: d.isEnabled,
-          lastHeartRate: d.lastHeartRate,
-          lastBattery: d.lastBattery,
-          lastSpo2: d.lastSpo2,
-          lastSeen: d.lastSeen,
-          connectedAt: d.connectedAt,
-          stabilizedAt: d.stabilizedAt,
-        })));
+        setScanList(devices.map(d => {
+          let normalizedStatus: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error' | 'connected' | 'disconnecting' = d.status;
+          if (d.status === 'disconnecting') normalizedStatus = 'disconnected';
+          return {
+            id: d.id,
+            name: d.name || d.id,
+            rssi: d.rssi ?? -100,
+            isConnected: normalizedStatus === 'stable',
+            status: normalizedStatus,
+            isEnabled: d.isEnabled,
+            lastHeartRate: d.lastHeartRate,
+            lastBattery: d.lastBattery,
+            lastSpo2: d.lastSpo2,
+            lastSeen: d.lastSeen,
+            connectedAt: d.connectedAt,
+            stabilizedAt: d.stabilizedAt,
+          };
+        }));
         prevConnectedRef.current = new Set(connected);
       }
     };
@@ -565,21 +581,24 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         const connecting = devices.filter(d => d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting).map(d => d.id);
         setConnectedDeviceIds(connected);
         setConnectingDeviceIds(connecting);
-        setScanList(devices.map(d => ({
-          id: d.id,
-          name: d.name || d.id,
-        rssi: d.rssi ?? -100,
-        isConnected: d.status === 'stable' || d.isConnected,
-        isConnecting: !d.isConnected && (d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting),
-          status: d.status,
-          isEnabled: d.isEnabled,
-          lastHeartRate: d.lastHeartRate,
-          lastBattery: d.lastBattery,
-          lastSpo2: d.lastSpo2,
-          lastSeen: d.lastSeen,
-          connectedAt: d.connectedAt,
-          stabilizedAt: d.stabilizedAt,
-        })));
+        setScanList(devices.map(d => {
+          let normalizedStatus: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error' | 'connected' | 'disconnecting' = d.status;
+          if (d.status === 'disconnecting') normalizedStatus = 'disconnected';
+          return {
+            id: d.id,
+            name: d.name || d.id,
+            rssi: d.rssi ?? -100,
+            isConnected: normalizedStatus === 'stable',
+            status: normalizedStatus,
+            isEnabled: d.isEnabled,
+            lastHeartRate: d.lastHeartRate,
+            lastBattery: d.lastBattery,
+            lastSpo2: d.lastSpo2,
+            lastSeen: d.lastSeen,
+            connectedAt: d.connectedAt,
+            stabilizedAt: d.stabilizedAt,
+          };
+        }));
       }
     });
 
@@ -675,19 +694,21 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     console.log('[DeviceManagerProvider] startScan - calling Native');
     setStatus('scanning');
     setScanList([]);
-    await NativeBleService.startScan();
+    const result = await NativeBleService.startScan();
+    console.log('[DeviceManagerProvider] startScan result:', result);
   }, []);
 
   const stopScan = useCallback(async (): Promise<void> => {
-    console.log('[DeviceManagerProvider] stopScan');
-    await NativeBleService.stopScan();
+    console.log('[DeviceManagerProvider] stopScan called');
+    const result = await NativeBleService.stopScan();
+    console.log('[DeviceManagerProvider] stopScan result:', result);
     setStatus(connectedDeviceIds.length > 0 ? 'on' : 'idle');
   }, [connectedDeviceIds.length]);
 
-  const connectById = useCallback(async (deviceId: string): Promise<boolean> => {
-    console.log('[DeviceManagerProvider] connectById:', deviceId);
-    // Use connect() instead of addDevice() to actually initiate connection
-    const result = await NativeBleService.connect(deviceId, deviceId);
+  const connectById = useCallback(async (deviceId: string, deviceName?: string): Promise<boolean> => {
+    console.log('[DeviceManagerProvider] connectById:', deviceId, deviceName);
+    // Use connect() with the actual device name
+    const result = await NativeBleService.connect(deviceId, deviceName || deviceId);
     return result;
   }, []);
 
