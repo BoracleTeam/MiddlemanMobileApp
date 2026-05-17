@@ -1,171 +1,131 @@
 /**
  * NativeSqlite.ts
- *
- * TypeScript wrapper cho SQLite - giờ dùng ExpoSqliteService.
- * Giữ API cũ để tương thích ngược với code hiện có.
- *
- * Nếu cần native module cũ, chuyển sang dùng ExpoSqliteService trực tiếp.
+ * Wrapper for native Room DB - delegates all operations to native layer
  */
+import { NativeModules, Platform } from 'react-native';
 
-import { expoSqliteService } from '@/services/ExpoSqliteService';
+const { BleModule } = NativeModules;
 
-export interface NativePayloadRecord {
-  db_id: number;
-  device_id: string;
-  device_name: string;
-  metric_type: string;
-  payload_json: string;
-  unit: string;
-  timestamp: number;
-  user_id: string;
-}
+export class NativeSqlite {
+  async batchInsert(_tableName: string, _records: any[]): Promise<number> {
+    return 0;
+  }
 
-class NativeSqlite {
-  async batchInsert(
-    payloads: Array<{
-      device_id: string;
-      device_name?: string;
-      metric_type: string;
-      payload: object;
-      unit?: string;
-      timestamp: number;
-    }>,
-    userId: string
-  ): Promise<number> {
+  async insertBlePayloads(payloads: any[]): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
     try {
-      const result = await expoSqliteService.batchInsert(payloads, userId);
+      const formatted = payloads.map(p => ({
+        deviceId: p.device_id || p.deviceId || '',
+        deviceName: p.device_name || p.deviceName,
+        metricType: p.metric_type || p.metricType || '',
+        value: p.value || 0,
+        unit: p.unit || '',
+        timestamp: p.timestamp || Date.now(),
+      }));
+      const result = await new Promise<number>((resolve, reject) => {
+        BleModule.upsertPayloads(JSON.stringify(formatted), {
+          resolve: (count: number) => resolve(count),
+          reject: (err: any) => reject(err)
+        });
+      });
       return result;
     } catch (e) {
-      console.error('[NativeSqlite] batchInsert failed:', e);
+      console.warn('[NativeSqlite] insertBlePayloads failed:', e);
       return 0;
     }
   }
 
-  /**
-   * Insert BLE payloads - accepts payloads with nested payload object
-   */
-  async insertBlePayloads(
-    payloads: Array<{
-      device_id: string;
-      device_name?: string;
-      metric_type: string;
-      payload: object;
-      unit?: string;
-      timestamp: number;
-    }>,
-    userId?: string
-  ): Promise<number> {
-    try {
-      const result = await expoSqliteService.insertBlePayloads(payloads, userId ?? undefined);
-      console.log('[NativeSqlite] insertBlePayloads:', result, 'records inserted');
-      return result;
-    } catch (e) {
-      console.error('[NativeSqlite] insertBlePayloads failed:', e);
-      return 0;
+  async getUnsyncedPayloads(limit: number = 100): Promise<any[]> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return [];
     }
-  }
-
-  async getUnsyncedPayloads(
-    limit: number = 100,
-    userId?: string
-  ): Promise<NativePayloadRecord[]> {
     try {
-      const result = await expoSqliteService.getUnsyncedPayloads(limit, userId || undefined);
+      const result = await new Promise<any[]>((resolve, reject) => {
+        BleModule.getUnsyncedPayloads(limit, {
+          resolve: (data: any[]) => resolve(data || []),
+          reject: (err: any) => reject(err)
+        });
+      });
       return result;
     } catch (e) {
-      console.error('[NativeSqlite] getUnsyncedPayloads failed:', e);
+      console.warn('[NativeSqlite] getUnsyncedPayloads failed:', e);
       return [];
     }
   }
 
-  async markSynced(dbIds: number[]): Promise<number> {
+  async markSynced(ids: number[]): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
     try {
-      const result = await expoSqliteService.markSynced(dbIds);
+      const result = await new Promise<number>((resolve, reject) => {
+        BleModule.markPayloadsSynced(JSON.stringify(ids), {
+          resolve: (count: number) => resolve(count),
+          reject: (err: any) => reject(err)
+        });
+      });
       return result;
     } catch (e) {
-      console.error('[NativeSqlite] markSynced failed:', e);
+      console.warn('[NativeSqlite] markSynced failed:', e);
       return 0;
     }
   }
 
-  async cleanupSynced(daysOld: number = 7): Promise<number> {
-    try {
-      const result = await expoSqliteService.cleanupSynced(daysOld);
-      return result;
-    } catch (e) {
-      console.error('[NativeSqlite] cleanupSynced failed:', e);
-      return 0;
-    }
+  async cleanupSynced(_days?: number): Promise<number> {
+    return 0;
   }
 
-  async getUnsyncedCount(userId?: string): Promise<number> {
+  async getUnsyncedCount(): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
     try {
-      const result = await expoSqliteService.getUnsyncedCount(userId || undefined);
+      const result = await new Promise<number>((resolve, reject) => {
+        BleModule.getUnsyncedPayloadCount({
+          resolve: (count: number) => resolve(count),
+          reject: (err: any) => reject(err)
+        });
+      });
       return result;
     } catch (e) {
-      console.error('[NativeSqlite] getUnsyncedCount failed:', e);
+      console.warn('[NativeSqlite] getUnsyncedCount failed:', e);
       return 0;
     }
   }
 
   async databaseExists(): Promise<boolean> {
-    try {
-      return await expoSqliteService.databaseExists();
-    } catch (e) {
-      return false;
-    }
+    return true;
   }
 
   async deleteByDeviceId(deviceId: string): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
     try {
-      const result = await expoSqliteService.deleteByDeviceId(deviceId);
+      const result = await new Promise<number>((resolve, reject) => {
+        BleModule.deletePayloadsByDevice(deviceId, {
+          resolve: (count: number) => resolve(count),
+          reject: (err: any) => reject(err)
+        });
+      });
       return result;
     } catch (e) {
-      console.error('[NativeSqlite] deleteByDeviceId failed:', e);
+      console.warn('[NativeSqlite] deleteByDeviceId failed:', e);
       return 0;
     }
   }
 
-  // ─── Legacy methods for backward compatibility ─────────────────────────────────
-
-  /**
-   * Execute raw SQL (legacy - uses expo-sqlite now)
-   */
-  async executeSql(sql: string, params: any[] = []): Promise<any> {
-    try {
-      return await expoSqliteService.executeSql(sql, params);
-    } catch (e) {
-      console.error('[NativeSqlite] executeSql failed:', e);
-      throw e;
-    }
+  async executeSql(_sql: string, _params?: any[]): Promise<any[]> {
+    console.warn('[NativeSqlite] executeSql not supported');
+    return [];
   }
 
-  /**
-   * Ensure table exists (no-op, tables created in ExpoSqliteService.init)
-   */
-  async ensureTable(): Promise<void> {
-    await expoSqliteService.init();
-  }
+  async ensureTable(): Promise<void> {}
 }
 
 export const nativeSqlite = new NativeSqlite();
-
-// Alias for compatibility
-export const NativeSqliteModule = {
-  batchInsert: (payloads: string, userId: string) =>
-    nativeSqlite.batchInsert(JSON.parse(payloads), userId),
-  insertBlePayloads: (payloads: string, userId: string | null) =>
-    nativeSqlite.insertBlePayloads(JSON.parse(payloads), userId || undefined),
-  getUnsyncedPayloads: (limit: number, userId: string | null) =>
-    nativeSqlite.getUnsyncedPayloads(limit, userId || undefined),
-  markSynced: (ids: string) => nativeSqlite.markSynced(JSON.parse(ids)),
-  cleanupSynced: (daysOld: number) => nativeSqlite.cleanupSynced(daysOld),
-  getUnsyncedCount: (userId: string | null) =>
-    nativeSqlite.getUnsyncedCount(userId || undefined),
-  databaseExists: () => nativeSqlite.databaseExists(),
-  deleteByDeviceId: (deviceId: string) => nativeSqlite.deleteByDeviceId(deviceId),
-  executeSql: (sql: string, params: any[]) => nativeSqlite.executeSql(sql, params),
-  ensureTable: () => nativeSqlite.ensureTable(),
-};
-
 export default nativeSqlite;
+
+export const NativeSqliteModule = nativeSqlite;

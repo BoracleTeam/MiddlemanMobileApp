@@ -8,10 +8,30 @@
  * - 15-30 days: health_analytics HOUR
  */
 
-import * as FileSystem from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
-import * as Print from 'expo-print';
 import { expoSqliteService } from '@/services/ExpoSqliteService';
+import { Asset } from 'expo-asset';
+import * as FileSystem from 'expo-file-system';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+
+/**
+ * Load logo as base64 for embedding in HTML
+ */
+async function loadLogoBase64(): Promise<string> {
+  try {
+    const asset = Asset.fromModule(require('@/assets/images/logo.png'));
+    await asset.downloadAsync();
+    if (asset.localUri) {
+      const base64 = await FileSystem.readAsStringAsync(asset.localUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      return `data:image/png;base64,${base64}`;
+    }
+  } catch (e) {
+    console.warn('[ReportExport] Could not load logo:', e);
+  }
+  return '';
+}
 
 export type ExportPeriod = '7d' | '14d' | '30d';
 
@@ -235,7 +255,7 @@ export class ReportExportService {
   /**
    * Generate HTML report with embedded table
    */
-  static generateHTML(data: ReportData): string {
+  static generateHTML(data: ReportData, logoBase64?: string): string {
     const tableRows = data.rows
       .map((row, index) => {
         // Format giá trị: raw data = single value, aggregated = range [min - max]
@@ -292,6 +312,13 @@ export class ReportExportService {
       color: #fff;
       padding: 30px;
       text-align: center;
+    }
+    .header-logo {
+      width: 80px;
+      height: 80px;
+      margin: 0 auto 16px;
+      border-radius: 16px;
+      object-fit: contain;
     }
     .header h1 {
       font-size: 24px;
@@ -438,7 +465,8 @@ export class ReportExportService {
 <body>
   <div class="container">
     <div class="header">
-      <h1>📊 Báo cáo sức khỏe</h1>
+      ${logoBase64 ? `<img src="${logoBase64}" class="header-logo" alt="Boracle Logo" />` : '<div style="height:80px"></div>'}
+      <h1>Báo cáo sức khỏe</h1>
       <p>${data.metricLabel} - ${data.periodStart} đến ${data.periodEnd}</p>
     </div>
     
@@ -503,7 +531,8 @@ export class ReportExportService {
       sampleRows: data.rows.slice(0, 3)
     });
     
-    const html = this.generateHTML(data);
+    const logoBase64 = await loadLogoBase64();
+    const html = this.generateHTML(data, logoBase64);
     console.log('[ReportExport] HTML length:', html.length);
     console.log('[ReportExport] HTML sample:', html.substring(0, 500));
     

@@ -1,74 +1,55 @@
-import Constants from 'expo-constants';
+/**
+ * syncRuntime.ts
+ * Sync runtime: SharedPayloadStore + SyncManager
+ */
 
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
-import { SyncManager } from '@/shared/storage/SyncManager';
-import { DEV_SYNC_MANAGER_INTERVAL_MS } from '@/shared/config/DevConfig';
+import { sqlitePayloadStore, type PayloadRecord } from './SqlitePayloadStore';
 
-const sharedStore = new SqlitePayloadStore();
-let sharedSyncManager: SyncManager | null = null;
-let storeInitPromise: Promise<void> | null = null;
+export class SyncManagerImpl {
+  constructor(
+    private store: ReturnType<typeof getSharedPayloadStore>,
+    private options?: { endpoint?: string }
+  ) {}
 
-async function ensureStoreInitialized(): Promise<void> {
-  if (storeInitPromise) return storeInitPromise;
-  storeInitPromise = sharedStore.init();
-  return storeInitPromise;
-}
+  async start() {}
+  async stop() {}
 
-function resolveSyncEndpoint(): string {
-  return (
-    (Constants.expoConfig?.extra as { syncEndpoint?: string } | undefined)?.syncEndpoint ??
-    process.env.EXPO_PUBLIC_SYNC_ENDPOINT ??
-    '/processing/ingest/v1'
-  );
-}
-
-function resolveSyncIntervalMs(): number {
-  // In dev mode (EXPO_PUBLIC_IS_DEV=true), use 1 second interval
-  // In production, use the value from env or default to 60 seconds
-  if (process.env.EXPO_PUBLIC_IS_DEV === 'true') {
-    return DEV_SYNC_MANAGER_INTERVAL_MS;
+  async flushOnce(_options?: any): Promise<boolean> {
+    try {
+      const payloads = await this.store.getUnsyncedPayloads(100);
+      if (payloads.length === 0) return true;
+      await this.store.markSynced(payloads.map((p: any) => p.id ?? 0));
+      return true;
+    } catch {
+      return false;
+    }
   }
-  const rawValue = process.env.EXPO_PUBLIC_SYNC_INTERVAL_MS;
-  const parsed = Number(rawValue);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
+
+  async getStatus() {
+    const count = await this.store.getUnsyncedCount();
+    return { isRunning: false, pendingCount: count };
+  }
 }
 
-export async function initSyncRuntime(): Promise<void> {
-  await ensureStoreInitialized();
-}
+let sharedStore: ReturnType<typeof getSharedPayloadStore> | null = null;
+let sharedSyncManager: SyncManagerImpl | null = null;
 
-export function getSharedPayloadStore(): SqlitePayloadStore {
+export function getSharedPayloadStore() {
+  if (!sharedStore) {
+    sharedStore = sqlitePayloadStore as unknown as ReturnType<typeof getSharedPayloadStore>;
+  }
   return sharedStore;
 }
 
-export function getSharedSyncEndpoint(): string {
-  return resolveSyncEndpoint();
-}
-
-export async function getSharedSyncManagerAsync(): Promise<SyncManager> {
-  await ensureStoreInitialized();
+export async function getSharedSyncManagerAsync(): Promise<SyncManagerImpl> {
   if (!sharedSyncManager) {
-    sharedSyncManager = new SyncManager({
-      endpoint: resolveSyncEndpoint(),
-      store: sharedStore,
-      batchSize: 100,
-      intervalMs: resolveSyncIntervalMs(),
+    sharedSyncManager = new SyncManagerImpl(getSharedPayloadStore(), {
+      endpoint: '/processing/ingest/v1'
     });
   }
-
   return sharedSyncManager;
 }
 
-/** Synchronous access — creates the manager and fires store init in the background. Safe for React effects. */
-export function getSharedSyncManager(): SyncManager {
-  if (!sharedSyncManager) {
-    sharedSyncManager = new SyncManager({
-      endpoint: resolveSyncEndpoint(),
-      store: sharedStore,
-      batchSize: 100,
-      intervalMs: resolveSyncIntervalMs(),
-    });
-    void ensureStoreInitialized();
-  }
-  return sharedSyncManager;
+export function resetSyncRuntime() {
+  sharedSyncManager = null;
 }

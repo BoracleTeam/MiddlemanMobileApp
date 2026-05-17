@@ -1,16 +1,17 @@
-import { getApiBaseUrl } from '../config/api';
-import { deriveUserIdFromJwt, getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
-import { refreshAccessToken } from './authService';
-
 /**
+ * apiClient.ts
  * API Client với tự động handle:
  * 1. Thêm access token vào Authorization header
  * 2. Khi nhận 401 (token hết hạn): tự động refresh + retry request
  * 3. Khi refresh fail: logout user
  */
 
+import { getApiBaseUrl } from '../config/api';
+import { deriveUserIdFromJwt, getAccessToken, getRefreshToken, updateAuthTokens, clearAuthCredentials } from './tokenManager';
+import { refreshAccessToken } from './authService';
+
 interface RequestOptions extends RequestInit {
-  skipAuth?: boolean; // Bỏ qua authorization (dùng cho login/signup)
+  skipAuth?: boolean;
 }
 
 let refreshPromise: Promise<string | null> | null = null;
@@ -51,10 +52,16 @@ export async function apiCall<T = any>(
 ): Promise<T> {
   const { skipAuth = false, ...fetchOptions } = options;
 
-  const url = /^https?:\/\//i.test(endpoint) ? endpoint : `${getApiBaseUrl()}${endpoint}`;
+  const baseUrl = getApiBaseUrl();
+
+  // If no backend URL configured, throw so callers can fall back gracefully
+  if (!baseUrl || baseUrl === 'http://localhost:3000') {
+    throw new Error(`Backend not available: ${endpoint}`);
+  }
+
+  const url = /^https?:\/\//i.test(endpoint) ? endpoint : `${baseUrl}${endpoint}`;
   const headers = new Headers(fetchOptions.headers || {});
 
-  // Thêm access token nếu không skip
   if (!skipAuth) {
     let token = await getAccessToken();
     if (token && !deriveUserIdFromJwt(token)) {
@@ -73,9 +80,8 @@ export async function apiCall<T = any>(
   const bodyStr = fetchOptions.body as string | undefined;
   console.log(`[apiCall] --> ${method} ${url}`, bodyStr ? JSON.parse(bodyStr) : '');
 
-  // AbortController for timeout
   const controller = new AbortController();
-  const timeoutMs = 1000; // 1 second timeout - fast fail
+  const timeoutMs = 10000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
@@ -94,7 +100,6 @@ export async function apiCall<T = any>(
   }
   clearTimeout(timeoutId);
 
-  // Handle 401 - token expired
   if (response.status === 401 && !skipAuth) {
     const newToken = await refreshAccessTokenOnce();
     if (!newToken) {
@@ -144,10 +149,8 @@ export async function apiCall<T = any>(
 }
 
 function parseErrorMessage(status: number, data: unknown): string {
-  // Handle 422 validation errors (common format)
   if (status === 422) {
     const d = data as Record<string, unknown> | null;
-    // Try common validation error formats
     if (d?.errors && Array.isArray(d.errors)) {
       const errorMessages = d.errors.map((e: unknown) => {
         if (typeof e === 'string') return e;
@@ -162,7 +165,6 @@ function parseErrorMessage(status: number, data: unknown): string {
     if (typeof d?.detail === 'string' && d.detail) return d.detail;
   }
 
-  // Handle other errors
   const d = data as Record<string, unknown> | null;
   if (typeof d?.message === 'string' && d.message) return d.message;
   if (typeof d?.error === 'string' && d.error) return d.error;

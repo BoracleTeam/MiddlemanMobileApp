@@ -1,28 +1,21 @@
 /**
- * DevicePersistenceService
- *
- * Responsible for:
- * 1. Saving registered devices to local SQLite cache (registered_devices table)
- * 2. Syncing device registration to backend API (PUT /users/me/sources)
- * 3. Loading cached known devices on app start for auto-reconnect
- * 4. Marking last_connected_at on successful connection events
- *
- * Uses ExpoSqliteService for SQLite access.
+ * DevicePersistenceService.ts
+ * Handles device persistence using NativeBleService for SQLite access
  */
 
-import { expoSqliteService } from '@/services/ExpoSqliteService';
-import { apiCall } from '@/services/apiClient';
-import { deviceEventEmitter } from '@/shared/events/DeviceEventEmitter';
-import { getAuthCredentials } from '@/services/tokenManager';
+import { NativeBleService, updateDeviceNameCache } from '@/domains/ble/core/NativeBleService';
+import { VIRTUAL_DEVICE_IDS } from '@/services/BleService';
+import type { DeviceRecord, DeviceMode } from '@/services/BleService';
 
-export type RegisteredDeviceSourceType = 'ble' | 'healthkit' | 'healthconnect';
+export type DeviceSourceType = 'ble' | 'healthkit' | 'healthconnect' | 'manual';
 
-export type RegisteredDevice = {
-  id: string;            // Serial Number (stable hardware identity)
-  lastKnownBleId: string | null; // Last known BLE MAC/UUID address (may change after unpair/repair)
-  serialNumber: string | null;   // Redundant with id; kept for backward compat / display
+export type ManagedDevice = {
+  id: string;
+  lastKnownBleId: string | null;
+  serialNumber: string | null;
   name: string;
-  sourceType: 'ble';
+  sourceType: DeviceSourceType;
+  mode: DeviceMode;
   registeredAt: number;
   lastConnectedAt: number | null;
   serverId: string | null;
@@ -30,50 +23,46 @@ export type RegisteredDevice = {
   enabled: boolean;
 };
 
-export type HealthPlatformSourceType = 'healthkit' | 'healthconnect';
+export type RegisteredDevice = ManagedDevice;
 
 export type HealthPlatform = {
-  id: string;            // 'healthconnect:android' or 'healthkit:ios'
+  id: string;
   name: string;
-  sourceType: HealthPlatformSourceType;
+  sourceType: 'healthkit' | 'healthconnect';
   enabled: boolean;
   lastSyncAt: number | null;
   registeredAt: number;
-  /** Metric kinds granted by the user (e.g. ['heart', 'steps', 'sleep']). Empty if not yet fetched. */
   grantedMetricKinds?: string[];
 };
 
-type ApiUserSourcePayload = {
-  sourceType: string;
-  internalId: string;
-  status?: string;
-  settings?: {
-    deviceName?: string;
-    sourceType?: string;
-    lastKnownBleId?: string | null;
-    [key: string]: unknown;
-  };
-};
-
-type ApiUserSourceResponse = {
-  id: number;
-  userId: number;
-  sourceType: string;
-  internalId: string;
-  status: string;
-  settings: Record<string, unknown> | null;
-  lastConnectedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-const REGISTERED_DEVICES_TABLE = 'registered_devices';
-const HEALTH_PLATFORMS_TABLE = 'health_platforms';
+export const VIRTUAL_DEVICES = {
+  HEALTH_CONNECT: {
+    id: VIRTUAL_DEVICE_IDS.HEALTH_CONNECT,
+    name: 'Health Connect',
+    mode: 'HEALTH_CONNECT' as DeviceMode,
+    deviceType: 'HEALTH_CONNECT',
+    manufacturer: 'Google',
+  },
+  HEALTH_KIT: {
+    id: VIRTUAL_DEVICE_IDS.HEALTH_KIT,
+    name: 'Apple Health',
+    mode: 'HEALTH_KIT' as DeviceMode,
+    deviceType: 'HEALTH_KIT',
+    manufacturer: 'Apple',
+  },
+  MANUAL: {
+    id: VIRTUAL_DEVICE_IDS.MANUAL,
+    name: 'Manual Entry',
+    mode: 'MANUAL' as DeviceMode,
+    deviceType: 'MANUAL',
+    manufacturer: null,
+  },
+} as const;
 
 export class DevicePersistenceService {
   private static sharedInstance: DevicePersistenceService | null = null;
   private initialized = false;
-  private initPromise: Promise<void> | null = null;
+  private virtualDevicesSeeded = false;
 
   static getInstance(): DevicePersistenceService {
     if (!DevicePersistenceService.sharedInstance) {
@@ -84,270 +73,179 @@ export class DevicePersistenceService {
 
   private async init(): Promise<void> {
     if (this.initialized) return;
-    if (this.initPromise) {
-      await this.initPromise;
-      return;
+    try {
+      // Seed virtual devices using NativeBleService
+      await this.seedVirtualDevices();
+      this.initialized = true;
+    } catch (e) {
+      console.error('[DevicePersistence] Init failed:', e);
     }
+  }
 
-    this.initPromise = (async () => {
-      try {
-        // Initialize expo-sqlite database
-        await expoSqliteService.init();
-
-        // Create BLE devices table
-        await expoSqliteService.executeSql(`
-          CREATE TABLE IF NOT EXISTS ${REGISTERED_DEVICES_TABLE} (
-            id TEXT PRIMARY KEY,
-            last_known_ble_id TEXT,
-            serial_number TEXT,
-            name TEXT NOT NULL,
-            source_type TEXT NOT NULL,
-            registered_at INTEGER NOT NULL,
-            last_connected_at INTEGER,
-            server_id TEXT,
-            synced_at INTEGER,
-            enabled INTEGER NOT NULL DEFAULT 1
-          )
-        `, []);
-
-        // Create health platforms table
-        await expoSqliteService.executeSql(`
-          CREATE TABLE IF NOT EXISTS ${HEALTH_PLATFORMS_TABLE} (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            source_type TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            last_sync_at INTEGER,
-            registered_at INTEGER NOT NULL,
-            user_id TEXT NOT NULL DEFAULT ''
-          )
-        `, []);
-
-        this.initialized = true;
-        console.log('[DevicePersistence] Initialized with Expo SQLite');
-      } catch (e) {
-        console.error('[DevicePersistence] Init failed:', e);
+  private async seedVirtualDevices(): Promise<void> {
+    if (this.virtualDevicesSeeded) return;
+    try {
+      const existingDevices = await NativeBleService.getAllDevicesFromDb();
+      for (const [, vDevice] of Object.entries(VIRTUAL_DEVICES)) {
+        const exists = existingDevices.some(d => d.device_id === vDevice.id);
+        if (!exists) {
+          await NativeBleService.upsertDeviceToDb(
+            vDevice.id,
+            vDevice.deviceType,
+            vDevice.manufacturer,
+            vDevice.name,
+            vDevice.mode,
+            false
+          );
+        }
       }
-    })();
-
-    await this.initPromise;
-  }
-
-  // ==================== Health Platforms ====================
-
-  async registerHealthPlatform(platform: {
-    id: string;
-    name: string;
-    sourceType: HealthPlatformSourceType;
-    enabled?: boolean;
-  }): Promise<void> {
-    await this.init();
-    const now = Date.now();
-    const isEnabled = platform.enabled ?? true;
-
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
-
-    // Check if platform exists
-    const existing = await this.getHealthPlatformById(platform.id);
-
-    if (existing) {
-      await expoSqliteService.executeSql(
-        `UPDATE ${HEALTH_PLATFORMS_TABLE} SET name = ?, source_type = ?, enabled = ?, last_sync_at = ? WHERE id = ?`,
-        [platform.name, platform.sourceType, isEnabled ? 1 : 0, null, platform.id]
-      );
-    } else {
-      await expoSqliteService.executeSql(
-        `INSERT INTO ${HEALTH_PLATFORMS_TABLE} (id, name, source_type, enabled, last_sync_at, registered_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [platform.id, platform.name, platform.sourceType, isEnabled ? 1 : 0, null, now, userId]
-      );
+      this.virtualDevicesSeeded = true;
+    } catch (e) {
+      console.error('[DevicePersistence] Failed to seed virtual devices:', e);
     }
   }
 
-  private async getHealthPlatformById(platformId: string): Promise<any> {
-    const rows = await expoSqliteService.executeSql(
-      `SELECT * FROM ${HEALTH_PLATFORMS_TABLE} WHERE id = ?`,
-      [platformId]
-    ) as any[];
-    return rows?.[0] ?? null;
+  async registerHealthPlatform(_platform: any): Promise<void> {
+    await this.init();
   }
 
   async getHealthPlatforms(): Promise<HealthPlatform[]> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
-
-    const rows = await expoSqliteService.executeSql(
-      `SELECT * FROM ${HEALTH_PLATFORMS_TABLE} WHERE user_id = ? OR user_id = '' OR user_id = '__LEGACY__' OR user_id = 'anonymous'`,
-      [userId]
-    ) as any[];
-
-    return (rows || []).map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      sourceType: String(r.source_type) as HealthPlatformSourceType,
-      enabled: Number(r.enabled) === 1,
-      lastSyncAt: r.last_sync_at ? Number(r.last_sync_at) : null,
-      registeredAt: Number(r.registered_at),
-    }));
+    return [];
   }
 
-  async setHealthPlatformEnabled(platformId: string, enabled: boolean): Promise<void> {
+  async getHealthPlatformById(_platformId: string): Promise<HealthPlatform | null> {
     await this.init();
-    const credentials = await getAuthCredentials();
-    const userId = credentials?.userId?.toString() ?? '';
-
-    await expoSqliteService.executeSql(
-      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET enabled = ? WHERE id = ?`,
-      [enabled ? 1 : 0, platformId]
-    );
+    return null;
   }
 
-  async unlinkHealthPlatform(platformId: string): Promise<void> {
+  async setHealthPlatformEnabled(_platformId: string, _enabled: boolean): Promise<void> {
     await this.init();
-
-    await expoSqliteService.executeSql(
-      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET enabled = 0, last_sync_at = NULL WHERE id = ?`,
-      [platformId]
-    );
   }
 
-  async updateHealthPlatformSync(platformId: string): Promise<void> {
+  async unlinkHealthPlatform(_platformId: string): Promise<void> {
     await this.init();
-
-    await expoSqliteService.executeSql(
-      `UPDATE ${HEALTH_PLATFORMS_TABLE} SET last_sync_at = ? WHERE id = ?`,
-      [Date.now(), platformId]
-    );
   }
 
-  async unregisterHealthPlatform(platformId: string): Promise<void> {
+  async updateHealthPlatformSync(_platformId: string): Promise<void> {
     await this.init();
+  }
 
-    await expoSqliteService.executeSql(
-      `DELETE FROM ${HEALTH_PLATFORMS_TABLE} WHERE id = ?`,
-      [platformId]
-    );
+  async unregisterHealthPlatform(_platformId: string): Promise<void> {
+    await this.init();
   }
 
   async clearAllHealthPlatforms(): Promise<void> {
     await this.init();
-
-    await expoSqliteService.executeSql(
-      `DELETE FROM ${HEALTH_PLATFORMS_TABLE}`
-    );
   }
-
-  // ==================== BLE Devices ====================
 
   async deleteDevice(deviceId: string): Promise<void> {
     await this.init();
-
-    await expoSqliteService.executeSql(
-      `DELETE FROM ${REGISTERED_DEVICES_TABLE} WHERE id = ?`,
-      [deviceId]
-    );
-    console.log('[DevicePersistenceService] Device deleted:', deviceId);
+    await NativeBleService.deleteDeviceFromDb(deviceId);
   }
 
-  async registerDevice(device: {
-    id: string;
-    lastKnownBleId?: string | null;
-    serialNumber?: string | null;
-    name: string;
-    sourceType: 'ble';
-    enabled?: boolean;
-  }): Promise<void> {
+  async registerDevice(device: { id: string; name: string; enabled?: boolean }): Promise<void> {
     await this.init();
-    const now = Date.now();
-    const enabled = device.enabled !== false ? 1 : 0;
-
-    await expoSqliteService.executeSql(
-      `INSERT OR REPLACE INTO ${REGISTERED_DEVICES_TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [device.id, device.lastKnownBleId ?? null, device.serialNumber ?? null, device.name, 'ble', now, now, enabled]
-    );
-
-    void this.syncDeviceToBackend(device.id, device.name, 'ble', device.lastKnownBleId, device.serialNumber);
-  }
-
-  async touchLastConnected(deviceId: string): Promise<void> {
-    await this.init();
-    await expoSqliteService.executeSql(
-      `UPDATE ${REGISTERED_DEVICES_TABLE} SET last_connected_at = ? WHERE id = ?`,
-      [Date.now(), deviceId]
+    console.log('[DevicePersistence] registerDevice:', device.id, device.name);
+    await NativeBleService.upsertDeviceToDb(
+      device.id,
+      'BLE_UNKNOWN',
+      '', // manufacturer - empty string for BLE devices
+      device.name,
+      'BLE',
+      device.enabled !== false
     );
   }
 
-  async updateLastKnownBleId(deviceId: string, lastKnownBleId: string): Promise<void> {
+  async touchLastConnected(deviceId: string, _deviceName?: string): Promise<void> {
     await this.init();
-    await expoSqliteService.executeSql(
-      `UPDATE ${REGISTERED_DEVICES_TABLE} SET last_known_ble_id = ?, last_connected_at = ? WHERE id = ?`,
-      [lastKnownBleId, Date.now(), deviceId]
-    );
+    await NativeBleService.updateLastConnectedInDb(deviceId, Date.now());
+  }
 
-    void this.syncLastKnownBleIdToBackend(deviceId, lastKnownBleId);
+  async updateLastKnownBleId(_deviceId: string, _lastKnownBleId: string): Promise<void> {
+    await this.init();
   }
 
   async setDeviceEnabled(deviceId: string, enabled: boolean): Promise<void> {
     await this.init();
-    await expoSqliteService.executeSql(
-      `UPDATE ${REGISTERED_DEVICES_TABLE} SET enabled = ? WHERE id = ?`,
-      [enabled ? 1 : 0, deviceId]
-    );
-
-    void (async () => {
-      try {
-        await apiCall(`/users/me/sources/BLE/${encodeURIComponent(deviceId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ enabled }),
-        });
-      } catch (err) {
-        console.warn(`[DevicePersistence] PATCH enabled failed for ${deviceId}:`, err);
-      }
-    })();
+    await NativeBleService.setDeviceEnabledInDb(deviceId, enabled);
   }
 
   async unregisterDevice(deviceId: string): Promise<void> {
     await this.init();
-    await expoSqliteService.executeSql(
-      `DELETE FROM ${REGISTERED_DEVICES_TABLE} WHERE id = ?`,
-      [deviceId]
-    );
-
-    deviceEventEmitter.emitDeviceBlocked({ deviceId });
-
-    void (async () => {
-      try {
-        await apiCall(`/users/me/sources/BLE/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
-      } catch (err) {
-        console.warn(`[DevicePersistence] Delete from BE failed:`, err);
-      }
-    })();
+    await NativeBleService.deleteDeviceFromDb(deviceId);
   }
 
-  async getRegisteredDevices(): Promise<RegisteredDevice[]> {
-    await this.init();
-    const rows = await expoSqliteService.executeSql(
-      `SELECT * FROM ${REGISTERED_DEVICES_TABLE} WHERE source_type = 'ble' ORDER BY last_connected_at DESC LIMIT 20`,
-      []
-    ) as any[];
+  private normalizeDevice(device: any): any {
+    // Native returns camelCase, JS expects snake_case
+    return {
+      device_id: device.deviceId,
+      device_type: device.deviceType,
+      manufacturer: device.manufacturer,
+      name: device.name,
+      mode: device.mode,
+      is_enabled: device.isEnabled,
+      is_deleted: device.isDeleted,
+      created_at: device.createdAt,
+      last_connected: device.lastConnected,
+      last_seen: device.lastSeen,
+      total_readings: device.totalReadings,
+    };
+  }
 
-    return (rows || []).map((r) => ({
-      id: String(r.id),
-      lastKnownBleId: r.last_known_ble_id ? String(r.last_known_ble_id) : null,
-      serialNumber: r.serial_number ? String(r.serial_number) : null,
-      name: String(r.name),
-      sourceType: 'ble' as const,
-      registeredAt: Number(r.registered_at),
-      lastConnectedAt: r.last_connected_at ? Number(r.last_connected_at) : null,
-      serverId: r.server_id ? String(r.server_id) : null,
-      syncedAt: r.synced_at ? Number(r.synced_at) : null,
-      enabled: Number(r.enabled) === 1,
+  async getRegisteredDevices(): Promise<ManagedDevice[]> {
+    await this.init();
+    const devices = await NativeBleService.getAllDevicesFromDb();
+    const normalized = devices.map(d => this.normalizeDevice(d));
+
+    // Populate device name cache for BLE data events
+    const bleDevices = normalized.filter(d => !d.is_deleted && d.mode === 'BLE');
+    updateDeviceNameCache(bleDevices.map(d => ({ id: d.device_id, name: d.name })));
+
+    console.log('[DevicePersistence] getRegisteredDevices - all devices from DB:', normalized.map(d => ({ id: d.device_id, name: d.name, mode: d.mode, is_deleted: d.is_deleted })));
+    console.log('[DevicePersistence] getRegisteredDevices - filtered BLE devices:', bleDevices.map(d => ({ id: d.device_id, name: d.name })));
+    return bleDevices.map((d) => ({
+      id: String(d.device_id),
+      lastKnownBleId: null,
+      serialNumber: null,
+      name: String(d.name || d.device_id),
+      sourceType: 'ble' as DeviceSourceType,
+      mode: d.mode,
+      registeredAt: d.created_at,
+      lastConnectedAt: d.last_connected,
+      serverId: null,
+      syncedAt: null,
+      enabled: d.is_enabled,
     }));
   }
 
+  async getAllDevices(): Promise<ManagedDevice[]> {
+    await this.init();
+    const devices = await NativeBleService.getAllDevicesFromDb();
+    const normalized = devices.map(d => this.normalizeDevice(d));
+
+    // Populate device name cache for BLE data events
+    updateDeviceNameCache(normalized.filter(d => !d.is_deleted).map(d => ({ id: d.device_id, name: d.name })));
+
+    return normalized
+      .filter(d => !d.is_deleted)
+      .map((d) => ({
+        id: String(d.device_id),
+        lastKnownBleId: null,
+        serialNumber: null,
+        name: String(d.name || d.device_id),
+        sourceType: this.modeToSourceType(d.mode),
+        mode: d.mode,
+        registeredAt: d.created_at,
+        lastConnectedAt: d.last_connected,
+        serverId: null,
+        syncedAt: null,
+        enabled: d.is_enabled,
+      }));
+  }
+
   async getKnownBleDeviceIds(): Promise<string[]> {
-    const devices = await this.getRegisteredDevices();
+    const devices = await this.getAllDevices();
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     return devices
       .filter((d) => (d.lastConnectedAt ?? 0) > sevenDaysAgo && d.enabled)
@@ -355,79 +253,16 @@ export class DevicePersistenceService {
   }
 
   async syncFromBackend(): Promise<void> {
-    try {
-      const remoteSources = await apiCall<ApiUserSourceResponse[]>('/users/me/sources?sourceType=BLE', {
-        method: 'GET',
-      });
-
-      await this.init();
-
-      for (const remote of remoteSources) {
-        const sourceType = remote.sourceType?.toLowerCase() ?? 'ble';
-        const lastKnownBleId = remote.settings?.lastKnownBleId as string | null ?? null;
-        const serialNumber = remote.settings?.serialNumber as string | null ?? remote.internalId;
-
-        await expoSqliteService.executeSql(
-          `INSERT OR REPLACE INTO ${REGISTERED_DEVICES_TABLE} (id, last_known_ble_id, serial_number, name, source_type, registered_at, last_connected_at, server_id, synced_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            remote.internalId,
-            lastKnownBleId,
-            serialNumber,
-            (remote.settings?.deviceName as string) ?? remote.internalId,
-            sourceType,
-            Date.now(),
-            remote.lastConnectedAt ? new Date(remote.lastConnectedAt).getTime() : Date.now(),
-            String(remote.id),
-            Date.now(),
-            1,
-          ]
-        );
-      }
-    } catch (err) {
-      console.warn('[DevicePersistence] syncFromBackend failed:', err);
-    }
+    // Stub: no backend sync
   }
 
-  private async syncLastKnownBleIdToBackend(deviceId: string, lastKnownBleId: string): Promise<void> {
-    try {
-      await apiCall('/users/me/sources', {
-        method: 'PUT',
-        body: JSON.stringify({
-          sourceType: 'BLE',
-          internalId: deviceId,
-          status: 'CONNECTED',
-          settings: { lastKnownBleId },
-        }),
-      });
-    } catch (err) {
-      console.warn('[DevicePersistence] syncLastKnownBleIdToBackend failed:', err);
-    }
-  }
-
-  private async syncDeviceToBackend(
-    deviceId: string,
-    deviceName: string,
-    sourceType: RegisteredDeviceSourceType,
-    lastKnownBleId?: string | null,
-    serialNumber?: string | null
-  ): Promise<void> {
-    try {
-      const response = await apiCall<ApiUserSourceResponse>('/users/me/sources', {
-        method: 'PUT',
-        body: JSON.stringify({
-          sourceType: 'BLE',
-          internalId: deviceId,
-          status: 'CONNECTED',
-          settings: { deviceName, sourceType, lastKnownBleId, serialNumber },
-        }),
-      });
-
-      await expoSqliteService.executeSql(
-        `UPDATE ${REGISTERED_DEVICES_TABLE} SET server_id = ?, synced_at = ? WHERE id = ?`,
-        [String(response.id), Date.now(), deviceId]
-      );
-    } catch (err) {
-      console.warn('[DevicePersistence] syncDeviceToBackend failed:', err);
+  private modeToSourceType(mode: DeviceMode): DeviceSourceType {
+    switch (mode) {
+      case 'BLE': return 'ble';
+      case 'HEALTH_CONNECT': return 'healthconnect';
+      case 'HEALTH_KIT': return 'healthkit';
+      case 'MANUAL': return 'manual';
+      default: return 'ble';
     }
   }
 }

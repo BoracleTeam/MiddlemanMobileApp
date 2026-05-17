@@ -40,13 +40,14 @@ function mapNativeStatusToUIState(device: BleDevice): 'connected' | 'connecting'
       // Device is connecting/discovering services
       return 'connecting';
     case 'reconnecting':
-      return 'connecting';
     case 'disconnecting':
-      return 'connecting';
+      // Device is out of range / trying to reconnect
+      // Show "ngoài tầm" instead of "đang kết nối"
+      return device.isEnabled ? 'disconnected' : 'off';
     case 'disconnected':
       return device.isEnabled ? 'disconnected' : 'off';
     case 'error':
-      // Error devices show as disconnected but with retry indicator
+      // Error devices show as disconnected (out of range)
       return device.isEnabled ? 'disconnected' : 'off';
     default:
       if (device.isConnecting) return 'connecting';
@@ -136,6 +137,7 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   const loadRegisteredDevices = useCallback(async () => {
     try {
       const devices = await devicePersistenceService.getRegisteredDevices();
+      console.log('[useDeviceManager] loadRegisteredDevices - loaded devices:', devices);
       setRegisteredDevices(devices.map(d => ({
         id: d.id,
         name: d.name,
@@ -287,17 +289,21 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
         if (!existing) {
           // Add to registered devices immediately on connect (not after stability check)
           // This ensures device shows as "disconnected" if user disconnects before stability check
+          console.log('[useDeviceManager] Registering new device:', deviceId, deviceName);
           devicePersistenceService.registerDevice({
             id: deviceId,
             name: deviceName,
             sourceType: 'ble',
             enabled: true,
           }).then(() => {
+            console.log('[useDeviceManager] Device registered successfully:', deviceId);
             setRegisteredDevices(prev => {
               if (prev.some(d => d.id === deviceId)) return prev;
               return [...prev, { id: deviceId, name: deviceName, lastConnectedAt: Date.now(), enabled: true }];
             });
-          }).catch(console.warn);
+          }).catch((err) => {
+            console.warn('[useDeviceManager] registerDevice failed:', err);
+          });
 
           // Schedule stability check for additional validation (but device is already registered)
           if (!stability.stableCheckScheduled) {
@@ -313,14 +319,14 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
 
               if (!isStable && !stillConnected) {
                 // Disconnected during stability check - update lastConnectedAt to mark it as disconnected
-                devicePersistenceService.touchLastConnected(deviceId).catch(console.warn);
+                devicePersistenceService.touchLastConnected(deviceId, deviceName).catch(console.warn);
                 connectionStabilityRef.current.delete(deviceId);
               }
             }, STABLE_CONNECTION_MS);
           }
         } else {
           // Update last connected for existing device
-          devicePersistenceService.touchLastConnected(deviceId).catch(console.warn);
+          devicePersistenceService.touchLastConnected(deviceId, deviceName).catch(console.warn);
 
           // Update name if we now know the real name (not MAC/Unknown)
           const currentName = existing.name;
@@ -422,13 +428,38 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   }, [bleService.connectedDeviceIds]);
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // Computed: healthPlatforms
+  // Computed: healthPlatforms (from unified devices table)
   // ─────────────────────────────────────────────────────────────────────────────
 
-  const healthPlatforms = useMemo(() => {
-    // Simplified - Health Connect integration is optional
-    return [];
+  const [healthPlatforms, setHealthPlatforms] = useState<Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    lastSyncAt: number | null;
+    mode: 'HEALTH_CONNECT' | 'HEALTH_KIT' | 'MANUAL';
+  }>>([]);
+
+  const loadHealthPlatforms = useCallback(async () => {
+    try {
+      const allDevices = await devicePersistenceService.getAllDevices();
+      const platforms = allDevices.filter(d =>
+        d.mode === 'HEALTH_CONNECT' || d.mode === 'HEALTH_KIT' || d.mode === 'MANUAL'
+      );
+      setHealthPlatforms(platforms.map(p => ({
+        id: p.id,
+        name: p.name,
+        enabled: p.enabled,
+        lastSyncAt: p.lastConnectedAt,
+        mode: p.mode as 'HEALTH_CONNECT' | 'HEALTH_KIT' | 'MANUAL',
+      })));
+    } catch (e) {
+      console.warn('[useDeviceManager] Failed to load health platforms:', e);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadHealthPlatforms();
+  }, [loadHealthPlatforms]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Actions
@@ -460,10 +491,15 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
     }
   }, [bleService]);
 
-  const disconnectDevice = useCallback(async (deviceId: string, paused?: boolean) => {
+  const disconnectDevice = useCallback(async (deviceId: string, _paused?: boolean) => {
     setBusyMap(prev => ({ ...prev, [deviceId]: true }));
     try {
-      await bleService.disconnect(deviceId, paused);
+      // bleService.disconnect always disables the device via enableDevice(deviceId, false)
+      await bleService.disconnect(deviceId, false);
+      // Update registeredDevices immediately - bleService.disconnect disables device
+      setRegisteredDevices(prev =>
+        prev.map(d => d.id === deviceId ? { ...d, enabled: false } : d)
+      );
     } finally {
       setBusyMap(prev => ({ ...prev, [deviceId]: false }));
     }
@@ -515,6 +551,10 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
     setBusyMap(prev => ({ ...prev, [deviceId]: true }));
     try {
       const result = await bleService.enableDevice(deviceId, enabled);
+      // Update registeredDevices state immediately for correct UI display
+      setRegisteredDevices(prev =>
+        prev.map(d => d.id === deviceId ? { ...d, enabled } : d)
+      );
       return result;
     } finally {
       setBusyMap(prev => ({ ...prev, [deviceId]: false }));
@@ -534,25 +574,46 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
   }, [bleService]);
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // Health Connect
+  // Health Connect / Health Platform Actions
   // ─────────────────────────────────────────────────────────────────────────────
 
   const connectHealthConnect = useCallback(async () => {
     setBusyMap(prev => ({ ...prev, healthconnect: true }));
     try {
+      // Enable the virtual device in database
+      await devicePersistenceService.setHealthPlatformEnabled('HEALTH_CONNECT', true);
+      // Reload platforms
+      await loadHealthPlatforms();
+      // Request sync
       await healthConnect.requestSync();
     } finally {
       setBusyMap(prev => ({ ...prev, healthconnect: false }));
     }
-  }, [healthConnect]);
+  }, [healthConnect, loadHealthPlatforms]);
 
   const connectHealthKit = useCallback(async () => {
     // iOS HealthKit not implemented
   }, []);
 
   const disconnectHealthConnect = useCallback(async () => {
-    // Health Connect doesn't have a disconnect - just stop syncing
-  }, []);
+    // Disable the virtual device in database
+    await devicePersistenceService.setHealthPlatformEnabled('HEALTH_CONNECT', false);
+    await loadHealthPlatforms();
+  }, [loadHealthPlatforms]);
+
+  const toggleHealthPlatform = useCallback(async (platformId: string, enabled: boolean) => {
+    setBusyMap(prev => ({ ...prev, [platformId]: true }));
+    try {
+      await devicePersistenceService.setHealthPlatformEnabled(platformId, enabled);
+      await loadHealthPlatforms();
+    } finally {
+      setBusyMap(prev => ({ ...prev, [platformId]: false }));
+    }
+  }, [loadHealthPlatforms]);
+
+  const setHealthPlatformEnabled = useCallback(async (platformId: string, enabled: boolean) => {
+    await toggleHealthPlatform(platformId, enabled);
+  }, [toggleHealthPlatform]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Sync
@@ -634,10 +695,17 @@ export function useDeviceManager(options?: UseDeviceManagerOptions) {
     // Registered devices from SQLite
     registeredDevices,
 
-    // Health Connect helpers (stub for compatibility)
-    canConnectHealthConnect: false,
-    canConnectHealthKit: false,
-    healthPlatformSync: () => {},
+    // Health Connect helpers
+    canConnectHealthConnect: healthPlatforms.some(p => p.id === 'HEALTH_CONNECT' && p.enabled),
+    canConnectHealthKit: healthPlatforms.some(p => p.id === 'HEALTH_KIT' && p.enabled),
+    healthPlatformSync: async () => {
+      await triggerSync();
+      await healthConnect.requestSync();
+    },
+
+    // Health platform toggle
+    toggleHealthPlatform,
+    setHealthPlatformEnabled,
 
     // BLE Radio
     bleRadioState: bleService.bleRadioState ?? 'unknown',

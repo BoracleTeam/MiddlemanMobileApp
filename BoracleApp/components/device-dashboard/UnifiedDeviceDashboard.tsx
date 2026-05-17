@@ -9,6 +9,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 
 import { useDeviceManager } from '@/domains/device-dashboard/hooks/useDeviceManager';
+import { devicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import {
@@ -31,7 +32,8 @@ import {
   onBleScanStopped,
   NativeBleService,
 } from '@/domains/ble/core/BleServiceBridge';
-import { NativeModules, Platform } from 'react-native';
+import { Platform } from 'react-native';
+import { getNativeModule } from '@/services/NativeModuleBridge';
 import { onBleConnectionFailed } from '@/domains/ble/core/NativeBleService';
 import { blePermissionGuard, type BluetoothPermissionResultStatus } from '@/services/BlePermissionGuard';
 import { useDashboardTheme } from './DashboardTheme';
@@ -111,17 +113,20 @@ export function UnifiedDeviceDashboard() {
   const { available: hcAvailable, hasPermissions: hcHasPermissions, syncScheduled: hcSyncScheduled, refreshStatus: refreshHc } = useNativeHealthConnect();
   const [hcStatus, setHcStatus] = useState<HCSyncStatus | null>(null);
   const [hcLoading, setHcLoading] = useState(false);
-  // User preference: whether HC sync is enabled (checked by sync worker on wake)
+  // Health platform enabled state - loaded from devices table
   const [hcEnabled, setHcEnabled] = useState(false);
 
-  // Load HC enabled preference from storage
+  // Load HC enabled from devices table
   useEffect(() => {
-    const loadHcEnabled = async () => {
-      const { getHealthConnectEnabled } = await import('@/shared/preferences/AppPreferencesStore');
-      const enabled = await getHealthConnectEnabled();
-      setHcEnabled(enabled);
+    const loadPlatformStates = async () => {
+      try {
+        const hcPlatform = await devicePersistenceService.getHealthPlatformById('HEALTH_CONNECT');
+        setHcEnabled(hcPlatform?.enabled ?? false);
+      } catch (e) {
+        console.warn('[Dashboard] Failed to load platform states:', e);
+      }
     };
-    loadHcEnabled();
+    loadPlatformStates();
   }, []);
 
   // Modal state
@@ -248,8 +253,8 @@ export function UnifiedDeviceDashboard() {
     setPendingConnectDevice(null);
   };
 
-  const handleConnect = async (deviceId: string) => {
-    await connectById(deviceId);
+  const handleConnect = async (deviceId: string, deviceName?: string) => {
+    await connectById(deviceId, deviceName);
     setScanModalVisible(false);
   };
 
@@ -258,9 +263,9 @@ export function UnifiedDeviceDashboard() {
     void disconnectBle(deviceId);
   };
 
-  const handleReconnect = async (deviceId: string) => {
+  const handleReconnect = async (deviceId: string, deviceName?: string) => {
     setPendingOps(prev => ({ ...prev, [deviceId]: 'connecting' }));
-    void connectById(deviceId);
+    void connectById(deviceId, deviceName);
   };
 
   const handleToggleEnabled = async (deviceId: string, enabled: boolean) => {
@@ -303,7 +308,7 @@ export function UnifiedDeviceDashboard() {
     if (Platform.OS === 'android') {
       // Open Bluetooth settings
       try {
-        const { BluetoothAdapter } = NativeModules;
+        const BluetoothAdapter = getNativeModule('BluetoothAdapter');
         if (BluetoothAdapter && BluetoothAdapter.enable) {
           BluetoothAdapter.enable();
         } else {
@@ -344,6 +349,9 @@ export function UnifiedDeviceDashboard() {
     setHcLoading(true);
     setHcEnabled(enabled); // Update state immediately
     try {
+      // Save to devices table (unified)
+      await devicePersistenceService.setHealthPlatformEnabled('HEALTH_CONNECT', enabled);
+      // Also update legacy preference for backwards compatibility
       await setHealthConnectEnabled(enabled);
       await refreshHc();
     } catch (e) {
@@ -580,8 +588,7 @@ export function UnifiedDeviceDashboard() {
                           }}
                           onPress={() => {}}
                           onDisconnect={() => handleDisconnect(device.id)}
-                          onReconnect={() => handleConnect(device.id)}
-                          onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
+                          onReconnect={() => handleConnect(device.id, device.name)}
                           onDelete={() => handleRemove(device.id)}
                           theme={theme}
                           pendingState={pendingOps[device.id]}
@@ -606,7 +613,6 @@ export function UnifiedDeviceDashboard() {
                         onPress={() => {}}
                         onDisconnect={() => handleDisconnect(device.id)}
                         onDelete={() => handleRemove(device.id)}
-                        onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
                         theme={theme}
                         pendingState={pendingOps[device.id]}
                         isReconnecting={pendingOps[device.id] === 'connecting'}
@@ -629,8 +635,7 @@ export function UnifiedDeviceDashboard() {
                         key={device.id}
                         device={{ ...device, enabled: getDeviceEnabled(device.id, device.enabled) }}
                         onPress={() => {}}
-                        onReconnect={() => handleReconnect(device.id)}
-                        onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
+                        onReconnect={() => handleReconnect(device.id, device.name)}
                         onDelete={() => handleRemove(device.id)}
                         theme={theme}
                         pendingState={pendingOps[device.id]}
@@ -654,8 +659,7 @@ export function UnifiedDeviceDashboard() {
                         key={device.id}
                         device={{ ...device, enabled: getDeviceEnabled(device.id, device.enabled) }}
                         onPress={() => {}}
-                        onReconnect={() => handleReconnect(device.id)}
-                        onToggleEnabled={(enabled) => handleToggleEnabled(device.id, enabled)}
+                        onReconnect={() => handleReconnect(device.id, device.name)}
                         onDelete={() => handleRemove(device.id)}
                         theme={theme}
                         pendingState={pendingOps[device.id]}

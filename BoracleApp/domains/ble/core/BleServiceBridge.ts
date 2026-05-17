@@ -13,7 +13,7 @@
  * Module này chỉ chứa các helpers bổ sung.
  */
 
-import { NativeModules, NativeEventEmitter, Platform, AppState } from 'react-native';
+import { Platform, AppState } from 'react-native';
 import { NativeBleService, BleDevice, onBleStateChanged } from './NativeBleService';
 
 export { BleDevice };

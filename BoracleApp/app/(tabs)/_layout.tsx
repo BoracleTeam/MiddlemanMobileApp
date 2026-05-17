@@ -47,7 +47,7 @@ export default function TabLayout() {
         manager.start();
 
         // Start Downsampling Scheduler
-        const scheduler = getDownsamplingScheduler();
+        const scheduler = await getDownsamplingScheduler();
         await scheduler.start();
       } catch (error) {
         console.error("[TabLayout] Failed to start services:", error);
@@ -89,6 +89,8 @@ export default function TabLayout() {
           tabBarIcon: ({ color }) => (
             <MaterialIcons name="monitor-heart" size={28} color={color} />
           ),
+          // Temporarily disabled - vitals tab uses expo-sqlite
+          href: null,
         }}
       />
       <Tabs.Screen

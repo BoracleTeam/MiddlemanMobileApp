@@ -35,6 +35,23 @@ const MAX_ATTEMPTS = 8;                  // Stop retrying after 8 attempts
 const FAST_PATH_DELAY_MS = 500;         // Quick rescan when returning from background
 const STEADY_STATE_DEBOUNCE_MS = 3_000; // Debounce to avoid scan storms in foreground
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Jitter Configuration for concurrent reconnect
+// Adds random delay to avoid Bluetooth stack congestion on Android
+// ─────────────────────────────────────────────────────────────────────────────
+const RECONNECT_JITTER_CONFIG = {
+  minMs: 100,    // Minimum jitter (100ms)
+  maxMs: 300,    // Maximum jitter (300ms)
+};
+
+/**
+ * Calculate random jitter within configured range
+ */
+function getReconnectJitter(): number {
+  return Math.random() * (RECONNECT_JITTER_CONFIG.maxMs - RECONNECT_JITTER_CONFIG.minMs) 
+         + RECONNECT_JITTER_CONFIG.minMs;
+}
+
 export type BackgroundMonitorStatus =
   | "idle"
   | "watching"
@@ -184,9 +201,12 @@ export function useBackgroundMonitor({
 
     // Attempt reconnect with first candidate
     // Exponential backoff: 1.5s, 5s, 10s, 20s, 40s, 60s(max)
+    // Add jitter to avoid Bluetooth stack congestion on Android
     const target = reconnectCandidates[0];
     const attempt = attemptsRef.current;
-    const delay = nextRetryDelayMs(attempt);
+    const baseDelay = nextRetryDelayMs(attempt);
+    const jitter = getReconnectJitter();
+    const totalDelay = baseDelay + jitter;
 
     clearRetryTimer();
     retryTimerRef.current = setTimeout(() => {
@@ -196,14 +216,16 @@ export function useBackgroundMonitor({
       setStatus("reconnecting");
       console.log(
         `[BackgroundMonitor] Reconnect attempt ${attemptsRef.current}/${MAX_ATTEMPTS} ` +
-        `for device ${target.id} (delay: ${delay}ms)`,
+        `for device ${target.id} (baseDelay: ${baseDelay}ms, jitter: ${jitter.toFixed(0)}ms, total: ${totalDelay}ms)`,
       );
       // connectById is async; swallow BLE errors here — BackgroundMonitor will
       // retry on the next scan cycle via the exponential-backoff timer.
-      void (connectById(target.id) as unknown as Promise<unknown>).catch(() => {
+      // Use target.name from scanList if available, otherwise use placeholder
+      const deviceName = target.name || target.id;
+      void (connectById(target.id, deviceName) as unknown as Promise<unknown>).catch(() => {
         setStatus("watching");
       });
-    }, delay);
+    }, totalDelay);
   }, [
     clearRetryTimer,
     connectedDeviceIds,

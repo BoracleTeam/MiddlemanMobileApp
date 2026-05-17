@@ -7,7 +7,7 @@
  * Android sử dụng:
  * - BleModule + BleForegroundService (Singleton)
  * - Intent-based communication
- * - SQLite cho persistence (Single Source of Truth)
+ * - Room Database cho persistence (Single Source of Truth)
  *
  * Events:
  * - onBleStateChanged - Khi device state thay đổi
@@ -16,7 +16,30 @@
  * - onConnectionStatusChange - Khi connection status thay đổi (pending, stabilizing, stable, etc.)
  */
 
-import { NativeModules, NativeEventEmitter, Platform, AppState } from 'react-native';
+import { NativeEventEmitter, Platform, AppState } from 'react-native';
+import { getNativeModule } from '@/services/NativeModuleBridge';
+
+/**
+ * Normalize metric type to uppercase with underscores
+ */
+function normalizeMetricType(type: string): string {
+  const typeMap: Record<string, string> = {
+    'heart_rate': 'HEART_RATE',
+    'heartrate': 'HEART_RATE',
+    'spo2': 'SPO2',
+    'spO2': 'SPO2',
+    'temperature': 'TEMPERATURE',
+    'body_temperature': 'TEMPERATURE',
+    'blood_pressure': 'BLOOD_PRESSURE',
+    'bloodpressure': 'BLOOD_PRESSURE',
+    'step_count': 'STEP_COUNT',
+    'steps': 'STEP_COUNT',
+    'stepcount': 'STEP_COUNT',
+    'blood_glucose': 'BLOOD_GLUCOSE',
+    'glucose': 'BLOOD_GLUCOSE',
+  };
+  return typeMap[type.toLowerCase()] || type.toUpperCase();
+}
 
 // Connection Status từ Native (State Machine)
 export type BleConnectionStatus =
@@ -36,9 +59,17 @@ export interface BleDevice {
   isEnabled: boolean;
   isConnected: boolean;
   isConnecting: boolean;
+
+  // Dynamic metrics map - supports any metric type
+  // Key: metric type (e.g., "heart_rate", "spo2", "temperature")
+  // Value: last known value
+  metrics: Record<string, number>;
+
+  // Legacy individual fields for backward compatibility
   lastHeartRate: number;
   lastBattery: number;
   lastSpo2: number;
+
   lastSeen: number;
   connectedAt: number;
   stabilizedAt: number;
@@ -70,17 +101,41 @@ interface AndroidBleModule {
   // Service control
   startService(devices: any[]): Promise<boolean>;
   stopService(): Promise<boolean>;
-  
+
   // Scanning
   startScan(options?: { filterNames?: string[]; duration?: number }): Promise<boolean>;
   stopScan(): Promise<boolean>;
-  
+
   // Device management
   connect(macAddress: string, deviceName?: string): Promise<boolean>;
   disconnect(macAddress: string): Promise<boolean>;
   enableDevice(macAddress: string): Promise<boolean>;
   disableDevice(macAddress: string): Promise<boolean>;
-  
+
+  // Device persistence (SQLite via Room) - TurboModule: returns Promise directly
+  upsertDevice(
+    deviceId: string,
+    deviceType: string,
+    manufacturer: string,
+    name: string,
+    mode: string,
+    isEnabled: boolean
+  ): Promise<boolean>;
+  deleteDevice(deviceId: string): Promise<boolean>;
+  setDeviceEnabled(deviceId: string, enabled: boolean): Promise<boolean>;
+  updateDeviceLastConnected(deviceId: string, timestamp: number): Promise<boolean>;
+
+  // Device query
+  getAllDevices(): Promise<any[]>;
+
+  // Payload persistence (native Room) - using health_observations table
+  upsertPayloads(payloadsJson: string): Promise<number>;
+  getUnsyncedObservations(limit: number): Promise<any[]>;
+  markObservationsSynced(idsJson: string): Promise<number>;
+  getUnsyncedObservationCount(): Promise<number>;
+  deleteObservationsByDevice(deviceId: string): Promise<boolean>;
+  getTodayLatestObservations(): Promise<any[]>;
+
   // State
   getServiceStatus(): Promise<{
     isRunning: boolean;
@@ -88,11 +143,11 @@ interface AndroidBleModule {
     devices: BleDevice[];
   }>;
   enable(): Promise<'already_enabled' | 'enabled' | 'request_sent' | 'error'>;
-  
+
   // Permissions
   checkPermissions(): Promise<{ bluetooth?: boolean; scan?: boolean; location?: boolean; bluetoothEnabled: boolean }>;
   requestPermissions(): Promise<boolean>;
-  
+
   // Legacy support
   addDevice(deviceId: string, deviceName: string): Promise<boolean>;
   removeDevice(deviceId: string): Promise<boolean>;
@@ -110,19 +165,33 @@ interface IOSBleModule {
   isRunning(): Promise<boolean>;
 }
 
-// Native Modules - Sử dụng BleModule (không phải BleServiceModule)
-const AndroidModule = NativeModules.BleModule as AndroidBleModule | undefined;
-const IOSModule = NativeModules.NativeBleService as IOSBleModule | undefined;
+// Native Modules - Using lazy accessor to avoid Metro bundler freeze issues
+const AndroidModule = getNativeModule<AndroidBleModule>('BleModule');
+const IOSModule = getNativeModule<IOSBleModule>('NativeBleService');
 
 // Event emitter
 let eventEmitter: NativeEventEmitter | null = null;
 const stateChangeListeners = new Set<(devices: BleDevice[]) => void>();
+const batchDataReceivedListeners = new Set<(batch: { mac: string; types: string[]; values: number[]; count: number; timestamp: number }) => void>();
+// Legacy: Keep dataReceivedListeners for backward compatibility with existing code
 const dataReceivedListeners = new Set<(data: BleDataEvent) => void>();
 const deviceDiscoveredListeners = new Set<(device: { id: string; name: string; rssi?: number }) => void>();
 const connectionStatusListeners = new Set<(event: BleConnectionStatusEvent) => void>();
-const heartRateListeners = new Set<(data: { mac: string; bpm: number }) => void>();
-const spo2Listeners = new Set<(data: { mac: string; spo2: number }) => void>();
 const bluetoothStateListeners = new Set<(event: { state: string; isEnabled: boolean }) => void>();
+
+// Cache device names by MAC address
+const deviceNameCache = new Map<string, string>();
+
+/**
+ * Update device name cache from loaded devices
+ */
+export function updateDeviceNameCache(devices: Array<{ id: string; name: string }>): void {
+  for (const device of devices) {
+    if (device.id && device.name) {
+      deviceNameCache.set(device.id, device.name);
+    }
+  }
+}
 
 function getEventEmitter(): NativeEventEmitter | null {
   if (Platform.OS === 'android' && AndroidModule) {
@@ -142,6 +211,14 @@ function getEventEmitter(): NativeEventEmitter | null {
 
 // Convert native device to BleDevice
 function toBleDevice(native: any): BleDevice {
+  // Cache device name for later use in batch data events
+  if (native.id && native.name) {
+    deviceNameCache.set(native.id, native.name);
+  }
+  if (native.mac && native.name) {
+    deviceNameCache.set(native.mac, native.name);
+  }
+
   // Map status từ Native
   let status: BleConnectionStatus = 'disconnected';
   if (native.status) {
@@ -187,6 +264,37 @@ function toBleDevice(native: any): BleDevice {
     }
   }
 
+  // Debug logging
+  console.log('[NativeBleService] toBleDevice - native.metrics:', native.metrics, 'native.lastHeartRate:', native.lastHeartRate);
+
+  // Parse dynamic metrics - support both string format and pre-parsed object
+  const metrics: Record<string, number> = {};
+
+  if (native.metrics) {
+    if (typeof native.metrics === 'string') {
+      // Parse JSON string format: "heart_rate:84,spo2:98,battery:75"
+      native.metrics.split(',').forEach((pair: string) => {
+        const [key, value] = pair.split(':');
+        if (key && value) {
+          metrics[key.trim()] = parseFloat(value);
+        }
+      });
+    } else if (typeof native.metrics === 'object') {
+      // Already parsed by React Native bridge - use directly
+      Object.assign(metrics, native.metrics);
+    }
+  }
+
+  // Fallback: try legacy individual fields if metrics object is empty
+  if (Object.keys(metrics).length === 0) {
+    console.log('[NativeBleService] Metrics empty, trying legacy fields:', { lastHeartRate: native.lastHeartRate, lastSpo2: native.lastSpo2, lastBattery: native.lastBattery });
+    if (native.lastHeartRate > 0) metrics['heart_rate'] = native.lastHeartRate;
+    if (native.lastSpo2 > 0) metrics['spo2'] = native.lastSpo2;
+    if (native.lastBattery > 0) metrics['battery'] = native.lastBattery;
+  }
+
+  console.log('[NativeBleService] Final metrics:', metrics);
+
   return {
     id: native.id || native.mac || '',
     name: native.name || native.id || '',
@@ -194,9 +302,11 @@ function toBleDevice(native: any): BleDevice {
     isEnabled: native.isEnabled ?? true,
     isConnected: native.isConnected ?? false,
     isConnecting: native.isConnecting ?? false,
-    lastHeartRate: native.lastHeartRate ?? 0,
-    lastBattery: native.lastBattery ?? 0,
-    lastSpo2: native.lastSpo2 ?? 0,
+    metrics: metrics,
+    // Legacy individual fields
+    lastHeartRate: metrics['heart_rate'] ?? native.lastHeartRate ?? 0,
+    lastBattery: metrics['battery'] ?? native.lastBattery ?? 0,
+    lastSpo2: metrics['spo2'] ?? native.lastSpo2 ?? 0,
     lastSeen: native.lastSeen ?? 0,
     connectedAt: native.connectedAt ?? 0,
     stabilizedAt: native.stabilizedAt ?? 0,
@@ -245,71 +355,72 @@ function setupEventListeners() {
     stateChangeListeners.forEach(cb => cb(devices));
   });
 
-  // BLE DATA RECEIVED from BleForegroundService broadcast (native sends this for heart rate and spo2)
-  emitter.addListener('com.sangquangnqs.BLE_DATA_RECEIVED', (data: any) => {
-    const deviceId = data.mac || data.deviceId;
-    const types: string[] = data.types || ['unknown'];
-    const values: number[] = data.values || [data.value || 0];
-    const timestamp = data.timestamp || Date.now();
-
-    console.log('[NativeBleService] BLE_DATA_RECEIVED:', { deviceId, types, values });
-
-    // Emit one event per metric type
-    types.forEach((type: string, index: number) => {
-      const value = values[index] ?? values[0] ?? 0;
-      const event: BleDataEvent = {
-        deviceId: deviceId,
-        deviceName: '',
-        metricType: type,
-        value: value,
-        timestamp: timestamp,
-      };
-      dataReceivedListeners.forEach(cb => cb(event));
-
-      // Also emit to specific listeners
-      if (type === 'heart_rate' || type === 'heartRate') {
-        heartRateListeners.forEach(cb => cb({ mac: deviceId, bpm: value }));
-      } else if (type === 'spo2' || type === 'spO2') {
-        spo2Listeners.forEach(cb => cb({ mac: deviceId, spo2: value }));
-      }
-    });
-  });
-
-  // Data received
-  emitter.addListener('onHeartRateUpdate', (data: any) => {
-    const event: BleDataEvent = {
-      deviceId: data.mac || data.deviceId,
-      deviceName: '',
-      metricType: 'heart_rate',
-      value: data.bpm || data.value,
-      timestamp: Date.now(),
-    };
-    dataReceivedListeners.forEach(cb => cb(event));
-    heartRateListeners.forEach(cb => cb({ mac: data.mac, bpm: data.bpm || data.value }));
-  });
-
-  emitter.addListener('onSpo2Update', (data: any) => {
-    const event: BleDataEvent = {
-      deviceId: data.mac || data.deviceId,
-      deviceName: '',
-      metricType: 'spo2',
-      value: data.spo2 || data.value,
-      timestamp: Date.now(),
-    };
-    dataReceivedListeners.forEach(cb => cb(event));
-    spo2Listeners.forEach(cb => cb({ mac: data.mac, spo2: data.spo2 || data.value }));
-  });
-
-  // Legacy: onBleDataReceived
-  emitter.addListener('onBleDataReceived', (data: any) => {
-    const event: BleDataEvent = {
-      deviceId: data.deviceId || data.mac,
-      deviceName: data.deviceName || '',
-      metricType: data.metricType || data.type || 'unknown',
-      value: data.value,
+  // Handle batch data from native buffer
+  emitter.addListener('onBleBatchDataReceived', (data: any) => {
+    const batch = {
+      mac: data.mac,
+      types: data.types || [],
+      values: data.values || [],
+      count: data.count || 0,
       timestamp: data.timestamp || Date.now(),
     };
-    dataReceivedListeners.forEach(cb => cb(event));
+
+    console.log('[NativeBleService] Batch data received:', batch.count, 'items from', batch.mac);
+
+    // Notify batch listeners for efficient processing
+    batchDataReceivedListeners.forEach(cb => cb(batch));
+
+    // Also emit individual events for backward compatibility with existing listeners
+    // Use cached device name if available
+    const cachedName = deviceNameCache.get(batch.mac) || '';
+    for (let i = 0; i < batch.types.length; i++) {
+      const event: BleDataEvent = {
+        deviceId: batch.mac,
+        deviceName: cachedName,
+        metricType: batch.types[i],
+        value: batch.values[i],
+        timestamp: batch.timestamp,
+      };
+      dataReceivedListeners.forEach(cb => cb(event));
+    }
+  });
+
+  // Handle metrics batch from native - insert directly into native Room DB
+  emitter.addListener('onBleMetricsBatch', async (data: any) => {
+    const count = data.count || 0;
+    const deviceIds = data.deviceIds || [];
+    const types = data.types || [];
+    const values = data.values || [];
+    const units = data.units || [];
+    const timestamps = data.timestamps || [];
+
+    if (count === 0) return;
+
+    console.log('[NativeBleService] Metrics batch for native insertion:', count, 'items');
+
+    // Build payloads for native Room DB
+    const payloads = [];
+    for (let i = 0; i < count; i++) {
+      // Use cached device name if available
+      const cachedName = deviceNameCache.get(deviceIds[i]) || deviceIds[i];
+      payloads.push({
+        deviceId: deviceIds[i],
+        deviceName: cachedName,
+        metricType: normalizeMetricType(types[i]),
+        value: values[i],
+        unit: units[i] || '',
+        timestamp: timestamps[i],
+      });
+    }
+
+    // Insert into native Room DB
+    try {
+      const payloadsJson = JSON.stringify(payloads);
+      const inserted = await AndroidModule?.upsertPayloads(payloadsJson);
+      console.log('[NativeBleService] Inserted', inserted, 'payloads into native DB');
+    } catch (e) {
+      console.error('[NativeBleService] Failed to insert payloads:', e);
+    }
   });
 
   // Device discovered
@@ -324,9 +435,17 @@ function setupEventListeners() {
 
   // BLE Scan Result from BleForegroundService
   emitter.addListener('com.sangquangnqs.BLE_SCAN_RESULT', (device: any) => {
+    const deviceId = device.address || device.mac || device.id;
+    const deviceName = device.name || '';
+
+    // Cache device name
+    if (deviceId && deviceName) {
+      deviceNameCache.set(deviceId, deviceName);
+    }
+
     const normalizedDevice = {
-      id: device.address || device.mac || device.id,
-      name: device.name || '',
+      id: deviceId,
+      name: deviceName,
       rssi: device.rssi || -100,
       serviceUUIDs: device.serviceUUIDs || [],
     };
@@ -350,6 +469,7 @@ function setupEventListeners() {
       isEnabled: true,
       isConnected: event.status === 'stable',
       isConnecting: event.status === 'pending' || event.status === 'stabilizing',
+      metrics: {},
       lastHeartRate: 0,
       lastBattery: event.battery || 0,
       lastSpo2: 0,
@@ -500,6 +620,11 @@ export const NativeBleService = {
     console.log('[NativeBleService] AndroidModule exists:', !!AndroidModule);
     console.log('[NativeBleService] AndroidModule.connect:', typeof AndroidModule?.connect);
 
+    // Cache device name before connecting
+    if (deviceName) {
+      deviceNameCache.set(macAddress, deviceName);
+    }
+
     if (Platform.OS === 'android' && AndroidModule) {
       try {
         console.log('[NativeBleService] Calling AndroidModule.connect...');
@@ -539,6 +664,11 @@ export const NativeBleService = {
    */
   async addDevice(deviceId: string, deviceName: string): Promise<boolean> {
     console.log('[NativeBleService] addDevice:', deviceId, deviceName);
+
+    // Cache device name
+    if (deviceId && deviceName) {
+      deviceNameCache.set(deviceId, deviceName);
+    }
 
     if (Platform.OS === 'android' && AndroidModule) {
       try {
@@ -786,6 +916,99 @@ export const NativeBleService = {
     }
     return false;
   },
+
+  /**
+   * Get all devices from SQLite database (Android only)
+   */
+  async getAllDevicesFromDb(): Promise<any[]> {
+    console.log('[NativeBleService] getAllDevicesFromDb called');
+    if (Platform.OS === 'android' && AndroidModule) {
+      try {
+        const devices = await AndroidModule.getAllDevices();
+        console.log('[NativeBleService] getAllDevicesFromDb result:', devices);
+        return devices || [];
+      } catch (err) {
+        console.warn('[NativeBleService] getAllDevicesFromDb failed:', err);
+        return [];
+      }
+    }
+    return [];
+  },
+
+  /**
+   * Insert or update device in SQLite database (Android only)
+   */
+  async upsertDeviceToDb(
+    deviceId: string,
+    deviceType: string,
+    manufacturer: string,
+    name: string,
+    mode: string,
+    isEnabled: boolean
+  ): Promise<boolean> {
+    console.log('[NativeBleService] upsertDeviceToDb:', deviceId, name, mode);
+    if (Platform.OS === 'android' && AndroidModule) {
+      try {
+        // TurboModule: direct Promise return
+        return await AndroidModule.upsertDevice(deviceId, deviceType, manufacturer, name, mode, isEnabled);
+      } catch (err) {
+        console.warn('[NativeBleService] upsertDeviceToDb failed:', err);
+        return false;
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Delete device from SQLite database (Android only)
+   */
+  async deleteDeviceFromDb(deviceId: string): Promise<boolean> {
+    console.log('[NativeBleService] deleteDeviceFromDb:', deviceId);
+    if (Platform.OS === 'android' && AndroidModule) {
+      try {
+        // TurboModule: direct Promise return
+        return await AndroidModule.deleteDevice(deviceId);
+      } catch (err) {
+        console.warn('[NativeBleService] deleteDeviceFromDb failed:', err);
+        return false;
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Update device enabled status in SQLite database (Android only)
+   */
+  async setDeviceEnabledInDb(deviceId: string, enabled: boolean): Promise<boolean> {
+    console.log('[NativeBleService] setDeviceEnabledInDb:', deviceId, enabled);
+    if (Platform.OS === 'android' && AndroidModule) {
+      try {
+        // TurboModule: direct Promise return
+        return await AndroidModule.setDeviceEnabled(deviceId, enabled);
+      } catch (err) {
+        console.warn('[NativeBleService] setDeviceEnabledInDb failed:', err);
+        return false;
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Update device last connected timestamp in SQLite database (Android only)
+   */
+  async updateLastConnectedInDb(deviceId: string, timestamp: number): Promise<boolean> {
+    console.log('[NativeBleService] updateLastConnectedInDb:', deviceId, timestamp);
+    if (Platform.OS === 'android' && AndroidModule) {
+      try {
+        // TurboModule: direct Promise return
+        return await AndroidModule.updateDeviceLastConnected(deviceId, timestamp);
+      } catch (err) {
+        console.warn('[NativeBleService] updateLastConnectedInDb failed:', err);
+        return false;
+      }
+    }
+    return false;
+  },
 };
 
 /**
@@ -802,7 +1025,21 @@ export function onBleStateChanged(
 }
 
 /**
- * Subscribe to BLE data received events
+ * Subscribe to BLE batch data events (efficient processing from native buffer)
+ */
+export function onBleBatchDataReceived(
+  callback: (batch: { mac: string; types: string[]; values: number[]; count: number; timestamp: number }) => void
+): () => void {
+  batchDataReceivedListeners.add(callback);
+
+  return () => {
+    batchDataReceivedListeners.delete(callback);
+  };
+}
+
+/**
+ * Subscribe to BLE data received events (legacy - for backward compatibility)
+ * Note: Prefer using onBleBatchDataReceived for better performance
  */
 export function onBleDataReceived(
   callback: (data: BleDataEvent) => void
@@ -837,32 +1074,6 @@ export function onConnectionStatusChange(
 
   return () => {
     connectionStatusListeners.delete(callback);
-  };
-}
-
-/**
- * Subscribe to heart rate update events (real-time)
- */
-export function onHeartRateUpdate(
-  callback: (data: { mac: string; bpm: number }) => void
-): () => void {
-  heartRateListeners.add(callback);
-
-  return () => {
-    heartRateListeners.delete(callback);
-  };
-}
-
-/**
- * Subscribe to SpO2 update events (real-time)
- */
-export function onSpo2Update(
-  callback: (data: { mac: string; spo2: number }) => void
-): () => void {
-  spo2Listeners.add(callback);
-
-  return () => {
-    spo2Listeners.delete(callback);
   };
 }
 

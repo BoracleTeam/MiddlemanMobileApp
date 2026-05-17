@@ -22,7 +22,7 @@ type HealthPlatformCardProps = {
   platform: {
     id: string;
     name: string;
-    sourceType: "healthconnect" | "healthkit";
+    sourceType: "healthconnect" | "healthkit" | "manual";
     enabled: boolean;
     lastSyncAt: number | null;
     grantedMetricKinds?: string[];
@@ -119,12 +119,15 @@ export function HealthPlatformCard({
 
   const isHealthConnect = platform.sourceType === "healthconnect";
   const isHealthKit = platform.sourceType === "healthkit";
-  const platformName = isHealthConnect ? "Health Connect" : isHealthKit ? "Apple Health" : platform.name;
-  const platformColor = isHealthConnect ? "#34a853" : "#ea4335";
+  const isManual = platform.sourceType === "manual";
+  const platformName = isHealthConnect ? "Health Connect" : isHealthKit ? "Apple Health" : isManual ? (vi ? "Nhập liệu thủ công" : "Manual Entry") : platform.name;
+  const platformColor = isHealthConnect ? "#34a853" : isHealthKit ? "#ea4335" : isManual ? "#7c3aed" : "#6b7280";
 
   const defaultKinds = isHealthConnect
     ? (["heart", "steps", "spo2"] as DeviceMetricKind[])
-    : (["heart", "steps", "sleep"] as DeviceMetricKind[]);
+    : isHealthKit
+    ? (["heart", "steps", "sleep"] as DeviceMetricKind[])
+    : (["heart"] as DeviceMetricKind[]);
   const metricKinds = (platform.grantedMetricKinds?.length ?? 0) > 0
     ? platform.grantedMetricKinds!.filter(k => ALL_KINDS.includes(k as DeviceMetricKind)) as DeviceMetricKind[]
     : defaultKinds;
@@ -161,15 +164,31 @@ export function HealthPlatformCard({
         <View style={s.deviceMainRow}>
           {/* Platform Icon */}
           <View style={[s.deviceIconContainer, { backgroundColor: isEnabled ? `${platformColor}15` : `${ui.neutral}10` }]}>
-            <Image source={isHealthConnect ? HC_LOGO : HK_LOGO} style={styles.platformLogo} resizeMode="contain" />
+            {isManual ? (
+              <MaterialIcons name="edit-note" size={28} color={platformColor} />
+            ) : (
+              <Image source={isHealthConnect ? HC_LOGO : HK_LOGO} style={styles.platformLogo} resizeMode="contain" />
+            )}
             <View style={[s.deviceStatusDot, { backgroundColor: isEnabled ? ui.success : ui.neutral, borderColor: ui.cardBackground }]} />
           </View>
 
           {/* Info */}
           <View style={s.deviceInfoCol}>
-            <Text style={[s.deviceName, { color: ui.textPrimary }]} numberOfLines={1}>
-              {platformName}
-            </Text>
+            <View style={s.nameRow}>
+              <Text style={[s.deviceName, { color: ui.textPrimary }]} numberOfLines={1}>
+                {platformName}
+              </Text>
+              {onToggleEnabled && (
+                <Switch
+                  value={isEnabled}
+                  onValueChange={onToggleEnabled}
+                  trackColor={{ false: ui.neutral, true: platformColor }}
+                  thumbColor="#ffffff"
+                  ios_backgroundColor={ui.neutral}
+                  style={s.inlineSwitch}
+                />
+              )}
+            </View>
             <Text style={[s.deviceId, { color: ui.textSecondary }]} numberOfLines={1}>
               {isEnabled
                 ? vi ? "Đã kết nối" : "Connected"
@@ -179,7 +198,7 @@ export function HealthPlatformCard({
               <View style={[s.metaChip, { backgroundColor: `${platformColor}15` }]}>
                 <MaterialIcons name="verified" size={11} color={platformColor} />
                 <Text style={[s.metaChipText, { color: platformColor }]}>
-                  {isHealthConnect ? "Android" : "iOS"}
+                  {isHealthConnect ? "Android" : isHealthKit ? "iOS" : isManual ? (vi ? "Thủ công" : "Manual") : ""}
                 </Text>
               </View>
               {platform.lastSyncAt && (
@@ -191,25 +210,6 @@ export function HealthPlatformCard({
                 </View>
               )}
             </View>
-          </View>
-
-          {/* Status + Toggle */}
-          <View style={s.statusToggleRow}>
-            <View style={[s.statusBadgeContainer, { backgroundColor: isEnabled ? `${ui.success}15` : `${ui.neutral}10` }]}>
-              <View style={[s.statusDotMini, { backgroundColor: isEnabled ? platformColor : ui.neutral }]} />
-              <Text style={[s.statusBadgeText, { color: isEnabled ? platformColor : ui.neutral }]}>
-                {isEnabled ? tr('Hoạt động', 'Active') : tr('Tạm dừng', 'Paused')}
-              </Text>
-            </View>
-            {onToggleEnabled && (
-              <Switch
-                value={isEnabled}
-                onValueChange={onToggleEnabled}
-                trackColor={{ false: ui.neutral, true: platformColor }}
-                thumbColor="#ffffff"
-                ios_backgroundColor={ui.neutral}
-              />
-            )}
           </View>
         </View>
 

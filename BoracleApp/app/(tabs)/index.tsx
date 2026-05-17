@@ -48,6 +48,12 @@ import {
   type ChartSeriesResponse,
 } from '@/services/chartService';
 import { getRemoteProfile } from '@/services/userService';
+import {
+  getTodaySummary,
+  subscribeToDBUpdated,
+  type TodaySummaryResult,
+  METRIC_KEYS,
+} from '@/services/HealthDB';
 
 /* ============================================================
    Types
@@ -238,14 +244,6 @@ function numberValue(payload: BoraclePayload | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function detectSource(deviceId: string): DataSource {
-  if (deviceId.startsWith('healthkit:')) return 'healthkit';
-  if (deviceId.startsWith('healthconnect:')) return 'healthconnect';
-  if (deviceId.startsWith('manual:') || deviceId === 'MANUAL_ENTRY') return 'manual';
-  if (deviceId.startsWith('ble:')) return 'ble';
-  return 'ble';
-}
-
 function detectBackendSource(source: string | null | undefined): { source: DataSource; sourceLabel: string } {
   const normalized = (source ?? '').toUpperCase();
   if (normalized.includes('HEALTH_KIT') || normalized.includes('HEALTHKIT') || normalized.includes('APPLE')) {
@@ -261,6 +259,20 @@ function detectBackendSource(source: string | null | undefined): { source: DataS
     return { source: 'ble', sourceLabel: normalized.includes('POLAR') ? 'Polar H10' : 'BLE' };
   }
   return { source: 'unknown', sourceLabel: source || 'Boracle Platform' };
+}
+
+/**
+ * Simple helper to get source label from deviceId.
+ * Just checks prefixes - no complex logic.
+ */
+function getSourceLabel(deviceId: string | null | undefined): string {
+  const id = (deviceId ?? '').toLowerCase().trim();
+  if (id.startsWith('healthconnect:')) return 'Health Connect';
+  if (id.startsWith('healthkit:')) return 'HealthKit';
+  if (id.startsWith('manual:') || id === 'manual_entry') return 'Manual';
+  if (id.startsWith('pol_')) return 'Polar H10';
+  if (id.includes('ble') || id.includes(':')) return 'BLE Device';
+  return id || 'Unknown';
 }
 
 function toShortDeviceId(deviceId: string): string {
@@ -433,11 +445,11 @@ async function loadHomeProfile(isLoggedIn: boolean, token: string | undefined) {
       email: remote.email || local?.email,
       phoneNumber: remote.phoneNumber || local?.phoneNumber,
       avatarUri: remote.avatarUrl || local?.avatarUri,
-      gender: remote.gender as any,
-      birthDate: remote.birthDate,
-      height: remote.height,
-      weight: remote.weight,
-      goal: remote.goal,
+      gender: remote.gender || local?.gender,
+      birthDate: remote.birthDate || local?.birthDate,
+      height: remote.height ?? local?.height,
+      weight: remote.weight ?? local?.weight,
+      goal: remote.goal || local?.goal,
       role: local?.role || 'USER',
     };
     await setCurrentUserProfile(updated);
@@ -1351,7 +1363,6 @@ export default function HomeScreen() {
       async function fetchLatestForType(
         metricType: string
       ): Promise<ResolvedMetric | null> {
-        // Only need the single newest record for today — no bucket window.
         const records = await storeInstance.recentByMetric(
           metricType as any,
           1,
@@ -1359,18 +1370,9 @@ export default function HomeScreen() {
         );
         if (records.length === 0) return null;
 
-        const winner = records[0];
-        const source = detectSource(winner.device_id);
-        const sourceLabel =
-          source === 'ble'
-            ? 'BLE'
-            : source === 'healthkit'
-            ? 'HealthKit'
-            : source === 'healthconnect'
-            ? 'Health Connect'
-            : source === 'manual'
-            ? 'Manual'
-            : 'Unknown';
+        const winner = records[0] as any;
+        const deviceId = winner.deviceId ?? winner.device_id ?? null;
+        const sourceLabel = getSourceLabel(deviceId);
 
         const val = numberValue(winner);
         const unit = winner.unit ?? '';
@@ -1379,7 +1381,7 @@ export default function HomeScreen() {
           value: val ?? null,
           unit,
           timestamp: winner.timestamp,
-          source,
+          source: 'ble', // for UI styling
           sourceLabel,
         };
       }
@@ -1399,12 +1401,20 @@ export default function HomeScreen() {
         ]);
 
       // bloodPressure needs both systolic + diastolic
+      // Must match by timestamp (within 5 seconds) AND deviceId to ensure same reading
       let bp: ResolvedMetric | null = null;
-      if (bpSys?.value != null && bpDia?.value != null) {
+      const sysTs = bpSys?.timestamp ?? 0;
+      const diaTs = bpDia?.timestamp ?? 0;
+      const sysDeviceId = bpSys?.sourceLabel ?? '';
+      const diaDeviceId = bpDia?.sourceLabel ?? '';
+      const timeDiff = Math.abs(sysTs - diaTs);
+      const sameDevice = sysDeviceId === diaDeviceId && sysDeviceId !== '';
+
+      if (bpSys?.value != null && bpDia?.value != null && timeDiff <= 5000 && sameDevice) {
         bp = {
           value: `${Math.round(bpSys.value as number)}/${Math.round(bpDia.value as number)}` as unknown as number,
           unit: 'mmHg',
-          timestamp: Math.max(bpSys.timestamp ?? 0, bpDia.timestamp ?? 0),
+          timestamp: Math.max(sysTs, diaTs),
           source: bpSys.source,
           sourceLabel: bpSys.sourceLabel,
         };
@@ -1468,7 +1478,142 @@ export default function HomeScreen() {
   );
 
   /* ================================================================
-     Main refresh function
+     Native DB Resolution (Primary path for "Bức tranh hôm nay")
+     Queries Room DB directly via NativeModules.HealthDBModule
+     Returns latest value + stats for each metric from today.
+     ================================================================ */
+  const resolveFromNativeDB = useCallback(async (): Promise<TodaySummaryResult | null> => {
+    try {
+      const summary = await getTodaySummary();
+      return summary;
+    } catch (e) {
+      console.warn('[HomeScreen] resolveFromNativeDB failed:', e);
+      return null;
+    }
+  }, []);
+
+  /**
+   * Convert native DB summary to ResolvedMetric format for HomeScreen
+   */
+  const nativeSummaryToResolved = useCallback(
+    (summary: TodaySummaryResult | null): Record<MetricKind, ResolvedMetric | null> => {
+      if (!summary) {
+        return {
+          heartRate: null, bloodPressure: null, spo2: null, temperature: null,
+          steps: null, calories: null, hrv: null, respiratoryRate: null,
+          bmi: null, bodyFat: null, vo2Max: null,
+        };
+      }
+
+      const { metrics } = summary;
+
+      function toResolved(dbMetricRaw: any, fallbackUnit: string): ResolvedMetric {
+        if (!dbMetricRaw?.latest?.value) {
+          return { value: null, unit: fallbackUnit, timestamp: null, source: 'ble', sourceLabel: 'BLE Device' };
+        }
+        const deviceId = (dbMetricRaw.latest as any)?.deviceId ?? (dbMetricRaw.latest as any)?.device_id ?? (dbMetricRaw as any)?.deviceId ?? (dbMetricRaw as any)?.device_id ?? null;
+        const sourceLabel = getSourceLabel(deviceId);
+        const val = parseFloat(dbMetricRaw.latest.value);
+        return {
+          value: isNaN(val) ? dbMetricRaw.latest.value : val,
+          unit: dbMetricRaw.latest.unit || fallbackUnit,
+          timestamp: dbMetricRaw.latest.capturedAt ? dbMetricRaw.latest.capturedAt : null,
+          source: 'ble', // for UI styling
+          sourceLabel,
+        };
+      }
+
+      const hr = metrics[METRIC_KEYS.HEART_RATE];
+      const spo2 = metrics[METRIC_KEYS.SPO2];
+      const temp = metrics[METRIC_KEYS.TEMPERATURE];
+      const steps = metrics[METRIC_KEYS.STEP_COUNT];
+      const calories = metrics[METRIC_KEYS.ACTIVE_ENERGY_BURNED];
+      const hrv = metrics[METRIC_KEYS.HEART_RATE_VARIABILITY_SDNN];
+      const respRate = metrics[METRIC_KEYS.RESPIRATION_RATE];
+      const bpSys = metrics[METRIC_KEYS.BLOOD_PRESSURE_SYSTOLIC];
+      const bpDia = metrics[METRIC_KEYS.BLOOD_PRESSURE_DIASTOLIC];
+
+      // Blood pressure: combine systolic + diastolic
+      // Must match by timestamp (within 5 seconds) AND same deviceId
+      let bp: ResolvedMetric | null = null;
+      if (bpSys?.latest?.value && bpDia?.latest?.value) {
+        const sysTs = bpSys.latest.capturedAt || 0;
+        const diaTs = bpDia.latest.capturedAt || 0;
+        const sysDeviceId = (bpSys.latest as any)?.deviceId ?? (bpSys.latest as any)?.device_id ?? '';
+        const diaDeviceId = (bpDia.latest as any)?.deviceId ?? (bpDia.latest as any)?.device_id ?? '';
+        const timeDiff = Math.abs(sysTs - diaTs);
+        const sameDevice = sysDeviceId === diaDeviceId && sysDeviceId !== '';
+
+        if (timeDiff <= 5000 && sameDevice) {
+          const sys = Math.round(parseFloat(bpSys.latest.value));
+          const dia = Math.round(parseFloat(bpDia.latest.value));
+          const latestTs = Math.max(sysTs, diaTs);
+          const sourceLabel = getSourceLabel(sysDeviceId);
+          bp = { value: `${sys}/${dia}` as unknown as number, unit: 'mmHg', timestamp: latestTs, source: 'ble', sourceLabel };
+        } else if (bpSys?.latest?.value) {
+          bp = toResolved(bpSys, 'mmHg');
+        } else if (bpDia?.latest?.value) {
+          bp = toResolved(bpDia, 'mmHg');
+        }
+      } else if (bpSys?.latest?.value) {
+        bp = toResolved(bpSys, 'mmHg');
+      } else if (bpDia?.latest?.value) {
+        bp = toResolved(bpDia, 'mmHg');
+      }
+
+      return {
+        heartRate: hr ? toResolved(hr, 'bpm') : null,
+        bloodPressure: bp,
+        spo2: spo2 ? toResolved(spo2, '%') : null,
+        temperature: temp ? toResolved(temp, '°C') : null,
+        steps: steps ? toResolved(steps, 'steps') : null,
+        calories: calories ? toResolved(calories, 'kcal') : null,
+        hrv: hrv ? toResolved(hrv, 'ms') : null,
+        respiratoryRate: respRate ? toResolved(respRate, 'breaths/min') : null,
+        bmi: null,
+        bodyFat: null,
+        vo2Max: null,
+      };
+    },
+    []
+  );
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Real-time refresh (lightweight - no profile/backend calls)
+  // Re-fetches from Native Room DB when triggered by DB_UPDATED event
+  // ─────────────────────────────────────────────────────────────────────────────
+  const refreshMetricsOnly = useCallback(async () => {
+    try {
+      await store.init();
+      await syncFromSqliteStore(store);
+
+      const dbSizeBytes = await store.getDatabaseSizeBytes().catch(() => 0);
+      setDbBytes(dbSizeBytes);
+
+      // Primary: query native Room DB for today's summary
+      const nativeSummary = await resolveFromNativeDB();
+      if (nativeSummary && nativeSummary.summary.totalObservations > 0) {
+        const resolved = nativeSummaryToResolved(nativeSummary);
+        setMetrics(resolved);
+        const steps = typeof resolved.steps?.value === 'number' ? Math.round(resolved.steps.value) : 0;
+        const calories = typeof resolved.calories?.value === 'number' ? Math.round(resolved.calories.value) : 0;
+        setActivitySteps(steps);
+        setActivityCalories(calories);
+      } else {
+        // Fallback: store-based resolution
+        const localResolved = await resolveAllMetrics(store);
+        setMetrics(localResolved);
+        const activity = await resolveActivityStats(store);
+        setActivitySteps(typeof localResolved.steps?.value === 'number' ? Math.round(localResolved.steps.value) : activity.steps);
+        setActivityCalories(typeof localResolved.calories?.value === 'number' ? Math.round(localResolved.calories.value) : activity.calories);
+      }
+    } catch (e) {
+      console.warn('[HomeScreen] refreshMetricsOnly error:', e);
+    }
+  }, [resolveFromNativeDB, nativeSummaryToResolved]);
+
+  /* ================================================================
+     Main refresh function (full refresh with profile + backend)
      ================================================================ */
   const refreshHome = useCallback(async () => {
     try {
@@ -1515,9 +1660,25 @@ export default function HomeScreen() {
     // Only dbBytes is local to this screen.
     setDbBytes(dbSizeBytes);
 
-    // Data-fusion resolved metrics.
-    const localResolved = await resolveAllMetrics(store);
-    const resolved = mergeBackendTodayChartIntoHome(localResolved, backendTodaySeries);
+    // ── "Bức tranh hôm nay" — Primary source: Native Room DB ───────────────────
+    // Uses NativeModules.HealthDBModule.getTodaySummary() for direct Room query.
+    // Falls back to store-based resolution if native bridge unavailable.
+    let nativeSummary: TodaySummaryResult | null = null;
+    try {
+      nativeSummary = await resolveFromNativeDB();
+    } catch (e) {
+      console.warn('[HomeScreen] NativeDB unavailable, falling back to store:', e);
+    }
+
+    let resolved: Record<MetricKind, ResolvedMetric | null>;
+    if (nativeSummary && nativeSummary.summary.totalObservations > 0) {
+      // Primary path: use native Room DB query
+      resolved = nativeSummaryToResolved(nativeSummary);
+    } else {
+      // Fallback: use existing store-based resolution + backend merge
+      const localResolved = await resolveAllMetrics(store);
+      resolved = mergeBackendTodayChartIntoHome(localResolved, backendTodaySeries);
+    }
     setMetrics(resolved);
 
     // Today's activity aggregates.
@@ -1657,13 +1818,13 @@ export default function HomeScreen() {
     } catch (error) {
       console.warn('[HomeScreen] refresh failed, keeping previous snapshot:', error);
     }
-  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, goals, language, notificationPrefs, user?.token]);
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, resolveFromNativeDB, nativeSummaryToResolved, goals, language, notificationPrefs, user?.token]);
 
   /* ================================================================
-     Reactive UI: 3 triggers for refreshing data
+     Reactive UI: 3 triggers for refreshing "Bức tranh hôm nay"
      1. useFocusEffect  → app opened / tab focused
      2. MetricEventEmitter → real-time data landed in SQLite (BLE, HealthKit, worker)
-     3. Pull-to-refresh  → user manually triggers
+     3. DB_UPDATED Event → BLE Buffer Flush (50 records) or Health Connect Sync
      ================================================================ */
   // Luồng 1: Mở App / Focus Tab
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1673,16 +1834,27 @@ export default function HomeScreen() {
     }, [refreshHome])
   );
 
-              // Luồng 2: Real-time Event-Driven — lắng nghe event từ BLE / HealthKit / Worker
+  // Luồng 2: Real-time Event-Driven — chỉ refresh metrics, không reload profile
   useEffect(() => {
     const sub = metricEventEmitter.addListener((event) => {
-      // Re-query SQLite whenever new data lands
-      void refreshHome();
+      void refreshMetricsOnly();
     });
     return () => {
       sub.remove();
     };
-  }, [refreshHome]);
+  }, [refreshMetricsOnly]);
+
+  // Luồng 3: DB_UPDATED Event — khi BLE Buffer Flush thành công hoặc HC Sync xong
+  // Kotlin bắn event này sau khi ghi 50 bản ghi xuống Room DB
+  useEffect(() => {
+    const unsubscribe = subscribeToDBUpdated((event) => {
+      console.info('[HomeScreen] DB_UPDATED from', event.source, '- refreshing metrics');
+      void refreshMetricsOnly();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [refreshMetricsOnly]);
 
   /* ---- Force Sync ---- */
   // Uses SyncHub: network check + locking are handled inside forceSync().

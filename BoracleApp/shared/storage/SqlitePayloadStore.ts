@@ -1,461 +1,194 @@
 /**
- * SQLite-backed persistent storage using Expo SQLite for Boracle payloads.
- * Batch inserts from RAM buffer every 10s or 50 items.
- * SyncManager drains payloads for backend upload.
- * Synced rows are soft-deleted (synced_at set) — never hard-deleted.
- * The device DB is the local source of truth; server is only a backup.
- *
- * Architecture: Uses ExpoSqliteService for direct SQLite access.
- * This ensures data is shared between JS sync and native background sync.
- *
- * Resolution: After batch insert, LocalResolutionEngine processes new payloads
- * through the 5-rule resolution pipeline and stores results in local_resolved_points.
+ * SqlitePayloadStore.ts
+ * Wrapper for native Room DB - delegates all operations to native layer via TurboModule
+ * Uses health_observations table for all data (BLE and Health Connect)
  */
+import { NativeModules, Platform } from 'react-native';
 
-import { expoSqliteService } from '@/services/ExpoSqliteService';
-import { validateAndNormalizeBoraclePayload, type BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-import { getLocalResolutionEngine } from './LocalResolutionEngine';
+const { BleModule } = NativeModules;
 
-const SYNC_BACKOFF_STATE_KEY = 'sync_backoff_state_v1';
-const STORAGE_PRESSURE_STATE_KEY = 'sync_storage_pressure_v1';
-
-export type SyncBackoffState = {
-  consecutiveFailures: number;
-  nextAllowedSyncAt: number;
-};
-
-export type StoragePressureState = {
-  capBytes: number;
-  dbBytesBefore: number;
-  dbBytesAfter: number;
-  action: 'drop_oldest' | 'quarantine_oldest';
-  affectedCount: number;
-  unsyncedBefore: number;
-  unsyncedAfter: number;
-  lastAppliedAt: number;
-};
-
-interface DrainedPayload extends BoraclePayload {
-  db_id: number;
+export interface HealthObservationRecord {
+  observationId?: string;
+  deviceId?: string;
+  metricType?: string;
+  metricKey?: string;
+  value?: number;
+  unit?: string | null;
+  timestamp?: number;
 }
 
-function buildManualIdempotencyKey(payload: BoraclePayload): string {
-  const fingerprint = stableHash(JSON.stringify({
-    value: payload.payload?.value ?? null,
-    secondary_values: payload.payload?.secondary_values ?? {},
-    unit: payload.unit ?? null,
-  }));
-  return `manual:${payload.metric_type}:${payload.timestamp}:${fingerprint}`;
-}
-
-function stableHash(input: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
-}
-
-/**
- * SQLite-backed persistent storage for Boracle payloads.
- * Uses ExpoSqliteService to write directly to SQLite database,
- * ensuring data is accessible by both JS sync and native BLE service.
- */
 export class SqlitePayloadStore {
   private currentUserId: string | null = null;
   private initDone = false;
 
   async init(): Promise<void> {
     if (this.initDone) return;
-    try {
-      // Initialize expo-sqlite (creates tables if not exist)
-      await expoSqliteService.init();
-      this.initDone = true;
-      console.info('[SqlitePayloadStore] Initialized with Expo SQLite');
-    } catch (e) {
-      console.error('[SqlitePayloadStore] Initialization failed:', e);
-      throw e;
-    }
+    this.initDone = true;
   }
 
-  setCurrentUserId(userId: string | null): void {
+  setCurrentUserId(userId: string) {
     this.currentUserId = userId;
-    console.info('[SqlitePayloadStore] Current userId set to:', userId ?? 'anonymous');
   }
 
-  getCurrentUserId(): string | null {
-    return this.currentUserId;
+  // Insert observations (used by both BLE and Health Connect)
+  async insertBlePayloads(payloads: any[]): Promise<number> {
+    return this.insertHealthObservations(payloads);
   }
 
-  /**
-   * Batch insert payloads from RAM buffer.
-   */
-  async batchInsert(payloads: BoraclePayload[], opts?: { skipContractValidation?: boolean; userId?: string | null }): Promise<number> {
-    if (payloads.length === 0) return 0;
-    const skipValidation = opts?.skipContractValidation ?? false;
-    const userId = opts?.userId ?? this.currentUserId;
-
+  async insertHealthObservations(observations: any[]): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
     try {
-      const payloadsToInsert: BoraclePayload[] = [];
-
-      for (const p of payloads) {
-        // Generate idempotency key for this payload.
-        // - MANUAL_ENTRY: deterministic key from metric_type + timestamp + content.
-        //   Edits often keep the original timestamp, so content must be part of the key
-        //   or the backend will treat the replacement as a duplicate of the deleted row.
-        // - Others: random UUID (each payload is unique)
-        const isManual = p.device_id === 'MANUAL_ENTRY';
-        const idempotencyKey = isManual
-          ? buildManualIdempotencyKey(p)
-          : `${p.device_id}:${p.metric_type}:${p.timestamp}:${Math.random().toString(36).slice(2)}`;
-
-        if (skipValidation) {
-          payloadsToInsert.push(p);
-          continue;
-        }
-
-        const validation = validateAndNormalizeBoraclePayload(p);
-        if (!validation.ok || !validation.normalizedPayload) {
-          console.warn('[SqlitePayloadStore] skipped invalid payload:', {
-            metric_type: p.metric_type,
-            issues: validation.issues,
-          });
-          continue;
-        }
-
-        payloadsToInsert.push(validation.normalizedPayload);
-      }
-
-      if (payloadsToInsert.length === 0) return 0;
-
-      // Use expoSqliteService batchInsert
-      const count = await expoSqliteService.batchInsert(payloadsToInsert, userId ?? '');
-
-      // Run resolution pipeline for newly inserted payloads
-      // This applies the 5-rule conflict resolution and stores results in local_resolved_points
-      if (count > 0) {
-        await this.runResolutionForPayloads(payloadsToInsert);
-      }
-
-      console.debug(`[SqlitePayloadStore] batchInsert: inserted ${count} records`);
-      return count;
+      const formatted = observations.map(obs => ({
+        deviceId: obs.deviceId || obs.device_id || 'healthconnect:android',
+        metricKey: obs.metricType || obs.metric_type || obs.metricKey || obs.metric_type || '',
+        value: typeof obs.value === 'number' ? obs.value :
+               (obs.payload?.value != null ? obs.payload.value :
+               (obs.payload_json && typeof obs.payload_json === 'string' ? JSON.parse(obs.payload_json).value : 0)),
+        unit: obs.unit || '',
+        timestamp: obs.timestamp || obs.captured_at || Date.now(),
+      }));
+      console.log('[SqlitePayloadStore] insertHealthObservations: count=' + formatted.length + ', first=' + JSON.stringify(formatted[0]));
+      const result = await BleModule.upsertHealthObservations(JSON.stringify(formatted));
+      return typeof result === 'number' ? result : 0;
     } catch (e) {
-      console.error('[SqlitePayloadStore] batchInsert failed:', e);
+      console.warn('[SqlitePayloadStore] insertHealthObservations failed:', e);
       return 0;
     }
   }
 
-  /**
-   * Run LocalResolutionEngine for newly inserted payloads.
-   * This processes raw payloads through the 5-rule resolution pipeline:
-   * 1. Load raw points from payloads table (within time window)
-   * 2. Apply physiological plausibility noise filter
-   * 3. Group by 30-second conflict windows
-   * 4. Apply 5-rule resolution (CriticalOverride → SourcePriority → DataQuality → AntiSpike → Recency)
-   * 5. Store resolved points in local_resolved_points table
-   * 
-   * OPTIMIZATION: Engine only processes data newer than last resolution time,
-   * so the window parameter here is just a fallback for initial resolution.
-   */
-  private async runResolutionForPayloads(payloads: BoraclePayload[]): Promise<void> {
-    try {
-      const engine = await getLocalResolutionEngine();
+  async getUnsyncedPayloads(limit: number = 100): Promise<HealthObservationRecord[]> {
+    return this.getUnsyncedHealthObservations(limit);
+  }
 
-      // Get unique metric types from inserted payloads
-      const metricTypes = [...new Set(payloads.map(p => p.metric_type))];
-
-      // Calculate time window: use payload timestamps to determine window
-      // This is a fallback - engine will optimize based on last resolved time
-      const timestamps = payloads.map(p => p.timestamp);
-      const minTs = Math.min(...timestamps);
-      const maxTs = Math.max(...timestamps);
-      
-      // Add small buffer for context (5 minutes before first payload)
-      const bufferMs = 5 * 60 * 1000;
-      const sinceMs = minTs - bufferMs;
-      const untilMs = maxTs + 60000; // 1 min buffer after
-
-      // Run resolution for each metric type
-      for (const metricType of metricTypes) {
-        await engine.resolveForMetric(metricType, sinceMs, untilMs, true);
-      }
-
-      console.debug(`[SqlitePayloadStore] Resolution completed for ${metricTypes.length} metric types`);
-    } catch (e) {
-      // Resolution failure should not fail the batch insert
-      // Log warning and continue - data is still in payloads table
-      console.warn('[SqlitePayloadStore] Resolution failed:', e);
+  async getUnsyncedHealthObservations(limit: number = 100): Promise<HealthObservationRecord[]> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return [];
     }
-  }
-
-  async batchInsertLegacy(payloads: BoraclePayload[], opts?: { skipContractValidation?: boolean }): Promise<number> {
-    return this.batchInsert(payloads, opts);
-  }
-
-  /**
-   * Drain unsynced payloads for backend upload.
-   */
-  async drainForSync(limit: number = 100, userId?: string | null): Promise<DrainedPayload[]> {
     try {
-      const rows = await expoSqliteService.getUnsyncedPayloads(limit, userId ?? undefined);
-
-      return rows.map((row) => ({
-        db_id: row.db_id,
-        device_id: row.device_id,
-        device_name: row.device_name || 'Unknown',
-        metric_type: row.metric_type,
-        payload: JSON.parse(row.payload_json),
-        unit: row.unit || 'raw',
-        timestamp: row.timestamp,
-        user_id: row.user_id,
-        idempotency_key: row.idempotency_key,
+      const result: any[] = await BleModule.getUnsyncedHealthObservations(limit);
+      return (result || []).map(obs => ({
+        observationId: obs.observationId,
+        deviceId: obs.deviceId,
+        metricKey: obs.metricKey,
+        value: parseFloat(obs.value),
+        unit: obs.unit,
+        timestamp: obs.capturedAt,
       }));
     } catch (e) {
-      console.error('[SqlitePayloadStore] drainForSync failed:', e);
+      console.warn('[SqlitePayloadStore] getUnsyncedHealthObservations failed:', e);
       return [];
     }
   }
 
-  /**
-   * Get unsynced payloads WITHOUT marking them as synced.
-   */
-  async getUnsyncedPayloads(limit: number = 100, userId?: string | null): Promise<DrainedPayload[]> {
-    return this.drainForSync(limit, userId);
+  async markSynced(ids: string[]): Promise<number> {
+    return this.markHealthObservationsSynced(ids);
   }
 
-  /**
-   * Mark rows as synced after backend HTTP 200.
-   */
-  async markSyncedAndDelete(dbIds: number[]): Promise<void> {
-    if (dbIds.length === 0) return;
-
-    try {
-      await expoSqliteService.markSynced(dbIds);
-    } catch (e) {
-      console.error('[SqlitePayloadStore] markSyncedAndDelete failed:', e);
-    }
-  }
-
-  async softDeletePayload(dbId: number): Promise<void> {
-    try {
-      await expoSqliteService.executeSql(
-        `UPDATE payloads SET deleted_at = ? WHERE id = ?`,
-        [Date.now(), dbId]
-      );
-    } catch (e) {
-      console.error('[SqlitePayloadStore] softDeletePayload failed:', e);
-    }
-  }
-
-  async markRejectedAndMaybeQuarantine(
-    dbIds: number[],
-    options: {
-      errorCode?: string;
-      errorMessage?: string;
-      quarantineReason: string;
-      maxRetryCount: number;
-    }
-  ): Promise<{ retriedCount: number; quarantinedCount: number }> {
-    // Simplified implementation - just mark as synced for now
-    if (dbIds.length > 0) {
-      await this.markSyncedAndDelete(dbIds);
-    }
-    return { retriedCount: 0, quarantinedCount: dbIds.length };
-  }
-
-  async unsyncedCount(userId?: string | null): Promise<number> {
-    try {
-      return await expoSqliteService.getUnsyncedCount(userId ?? undefined);
-    } catch {
+  async markHealthObservationsSynced(observationIds: string[]): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
       return 0;
     }
+    try {
+      const result = await BleModule.markHealthObservationsSynced(JSON.stringify(observationIds));
+      return typeof result === 'number' ? result : 0;
+    } catch (e) {
+      console.warn('[SqlitePayloadStore] markHealthObservationsSynced failed:', e);
+      return 0;
+    }
+  }
+
+  async getUnsyncedCount(): Promise<number> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return 0;
+    }
+    try {
+      const result = await BleModule.getUnsyncedHealthObservationsCount();
+      return typeof result === 'number' ? result : 0;
+    } catch (e) {
+      console.warn('[SqlitePayloadStore] getUnsyncedCount failed:', e);
+      return 0;
+    }
+  }
+
+  async cleanupSynced(_daysOld?: number): Promise<number> {
+    return 0;
+  }
+
+  async databaseExists(): Promise<boolean> {
+    return true;
+  }
+
+  async deleteByDeviceId(deviceId: string): Promise<number> {
+    return 0;
+  }
+
+  async executeSql(_sql: string, _params?: any[]): Promise<any> {
+    console.warn('[SqlitePayloadStore] executeSql not supported');
+    return [];
+  }
+
+  async ensureTable(): Promise<void> {}
+
+  async getDatabaseSizeBytes(): Promise<number> {
+    return 0;
+  }
+
+  // Read observations for charts (used by HomeScreen)
+  async recentByMetric(metricType: string, limit: number, since: number): Promise<any[]> {
+    if (Platform.OS !== 'android' || !BleModule) {
+      return [];
+    }
+    try {
+      const endTime = Date.now();
+      // Get all observations (synced + unsynced) for this metric since the given time
+      const result: any[] = await BleModule.getObservationsForChart('all', metricType, since, endTime);
+      console.log(`[SqlitePayloadStore] recentByMetric ${metricType}: received ${result.length} records, since=${since} (${new Date(since).toISOString()}), end=${endTime} (${new Date(endTime).toISOString()})`);
+      if (result.length > 0) {
+        console.log(`[SqlitePayloadStore] first record keys: ${Object.keys(result[0]).join(', ')}, metricKey=${result[0].metricKey}`);
+      }
+      return (result || [])
+        .filter(obs => {
+          const ts = obs.capturedAt ?? obs.timestamp;
+          return obs.metricKey === metricType && ts >= since;
+        })
+        .sort((a, b) => {
+          const aTs = a.capturedAt ?? a.timestamp;
+          const bTs = b.capturedAt ?? b.timestamp;
+          return bTs - aTs;
+        })
+        .slice(0, limit)
+        .map(obs => ({
+          timestamp: obs.capturedAt ?? obs.timestamp,
+          value: obs.value,
+          unit: obs.unit,
+          device_id: obs.deviceId,
+        }));
+    } catch (e) {
+      console.warn('[SqlitePayloadStore] recentByMetric failed:', e);
+      return [];
+    }
+  }
+
+  async totalPayloadCount(): Promise<number> {
+    return 0;
   }
 
   async quarantinedCount(): Promise<number> {
-    return 0; // Not implemented
+    return 0;
   }
 
-  async loadSyncBackoffState(): Promise<SyncBackoffState | null> {
-    return null; // Not implemented
+  async latestPayloadTimestamp(): Promise<number | null> {
+    return null;
   }
 
-  async loadStoragePressureState(): Promise<StoragePressureState | null> {
-    return null; // Not implemented
+  async distinctDeviceCount(): Promise<number> {
+    return 0;
   }
 
-  async saveSyncBackoffState(state: SyncBackoffState): Promise<void> {
-    // Not implemented
-  }
-
-  async clearSyncBackoffState(): Promise<void> {
-    // Not implemented
-  }
-
-  async clearStoragePressureState(): Promise<void> {
-    // Not implemented
-  }
-
-  getDbMaxSizeBytes(): number {
-    return 64 * 1024 * 1024; // 64MB default
-  }
-
-  getStoragePressurePolicy(): 'drop_oldest' | 'quarantine_oldest' {
-    return 'drop_oldest';
-  }
-
-  async getDatabaseSizeBytes(): Promise<number> {
-    return 0; // Not implemented
-  }
-
-  async distinctDeviceCount(userId?: string | null): Promise<number> {
-    return 0; // Not implemented
-  }
-
-  async countByTimestampRange(startMs: number, endMs: number, userId?: string | null): Promise<number> {
-    return 0; // Not implemented
-  }
-
-  async latestPayloadTimestamp(userId?: string | null): Promise<number | null> {
-    try {
-      const rows = await expoSqliteService.executeSql(
-        `SELECT MAX(timestamp) as latest FROM payloads WHERE deleted_at IS NULL`,
-        []
-      ) as any[];
-      return rows[0]?.latest ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  async totalPayloadCount(userId?: string | null): Promise<number> {
-    return this.unsyncedCount(userId);
-  }
-
-  async recentDevices(limit: number = 5, userId?: string | null): Promise<{ deviceId: string; deviceName: string | null; lastSeen: number; samples: number }[]> {
-    return []; // Not implemented
-  }
-
-  async clearAllPayloads(): Promise<void> {
-    // Not implemented
-  }
-
-  async latestPayload(): Promise<BoraclePayload | null> {
-    try {
-      const rows = await expoSqliteService.executeSql(
-        `SELECT * FROM payloads WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
-        []
-      ) as any[];
-
-      if (!rows || rows.length === 0) return null;
-
-      const result = rows[0];
-      return {
-        db_id: result.id,
-        device_id: result.device_id,
-        device_name: result.device_name || 'Unknown',
-        metric_type: result.metric_type,
-        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
-        unit: result.unit || 'raw',
-        timestamp: result.timestamp,
-        user_id: result.user_id,
-      } as BoraclePayload & { db_id?: number };
-    } catch (e) {
-      console.error('[SqlitePayloadStore] latestPayload failed:', e);
-      return null;
-    }
-  }
-
-  async latestByMetric(metricType: BoraclePayload['metric_type']): Promise<BoraclePayload | null> {
-    try {
-      // Use UPPER() for case-insensitive comparison
-      const rows = await expoSqliteService.executeSql(
-        `SELECT * FROM payloads WHERE UPPER(metric_type) = UPPER(?) AND deleted_at IS NULL ORDER BY timestamp DESC LIMIT 1`,
-        [metricType]
-      ) as any[];
-
-      if (!rows || rows.length === 0) return null;
-
-      const result = rows[0];
-      return {
-        db_id: result.id,
-        device_id: result.device_id,
-        device_name: result.device_name || 'Unknown',
-        metric_type: result.metric_type,
-        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
-        unit: result.unit || 'raw',
-        timestamp: result.timestamp,
-        user_id: result.user_id,
-      } as BoraclePayload & { db_id?: number };
-    } catch (e) {
-      console.error('[SqlitePayloadStore] latestByMetric failed:', e);
-      return null;
-    }
-  }
-
-  async recentByMetric(
-    metricType: BoraclePayload['metric_type'],
-    limit: number,
-    sinceMs?: number
-  ): Promise<(BoraclePayload & { db_id?: number })[]> {
-    try {
-      const since = sinceMs ?? (Date.now() - 24 * 60 * 60 * 1000); // Default: last 24h
-      // Use UPPER() for case-insensitive comparison to handle both 'HEART_RATE' and 'heart_rate'
-      const rows = await expoSqliteService.executeSql(
-        `SELECT * FROM payloads WHERE UPPER(metric_type) = UPPER(?) AND timestamp >= ? AND deleted_at IS NULL ORDER BY timestamp ASC LIMIT ?`,
-        [metricType, since, limit]
-      ) as any[];
-      if (!Array.isArray(rows)) return [];
-
-      return rows.map((result) => ({
-        db_id: result.id,
-        device_id: result.device_id,
-        device_name: result.device_name || 'Unknown',
-        metric_type: result.metric_type,
-        payload: typeof result.payload_json === 'string' ? JSON.parse(result.payload_json) : result.payload_json,
-        unit: result.unit || 'raw',
-        timestamp: result.timestamp,
-        user_id: result.user_id,
-      }));
-    } catch (e) {
-      console.error('[SqlitePayloadStore] recentByMetric failed:', e);
-      return [];
-    }
-  }
-
-  async cleanupOldSynced(olderThanDays: number = 7): Promise<void> {
-    try {
-      await expoSqliteService.cleanupSynced(olderThanDays);
-    } catch (e) {
-      console.error('[SqlitePayloadStore] cleanupOldSynced failed:', e);
-    }
-  }
-
-  async deleteByDeviceId(deviceId: string): Promise<void> {
-    try {
-      const deleted = await expoSqliteService.deleteByDeviceId(deviceId);
-      console.log(`[SqlitePayloadStore] deleteByDeviceId: deleted ${deleted} records for device: ${deviceId}`);
-    } catch (e) {
-      console.error('[SqlitePayloadStore] deleteByDeviceId failed:', e);
-    }
-  }
-
-  async assignUserIdToUnsyncedData(userId: string, batchSize: number = 1000): Promise<number> {
-    return 0; // Not implemented
-  }
-
-  async countUnsyncedWithoutUser(): Promise<number> {
-    return this.unsyncedCount(null);
-  }
-
-  async getUnsyncedCountByUser(): Promise<Map<string, number>> {
-    return new Map();
-  }
-
-  async hasUnsyncedDataForUser(userId: string): Promise<boolean> {
-    const count = await this.unsyncedCount(userId);
-    const anonymousCount = await this.unsyncedCount(null);
-    return count > 0 || anonymousCount > 0;
+  async countByTimestampRange(start: number, end: number): Promise<number> {
+    return 0;
   }
 }
 

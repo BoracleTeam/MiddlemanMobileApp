@@ -16,6 +16,47 @@ export interface DiscoveredDevice {
   id: string;
   name: string;
   rssi?: number;
+  serviceUUIDs?: string[];
+}
+
+// Non-BLE IDs to filter out from discovery results
+const NON_BLE_DEVICE_IDS = [
+  'healthconnect:android',
+  'HEALTH_CONNECT',
+  'HEALTH_KIT',
+  'MANUAL_ENTRY',
+  'manual',
+  'healthconnect',
+  'healthkit',
+];
+
+// Health Device Service UUIDs (standard BLE Health Device Profile)
+const HEALTH_SERVICE_UUIDS = [
+  '180d',    // Heart Rate
+  '1822',    // SpO2
+  '1810',    // Blood Pressure
+  '1809',    // Temperature
+  '181a',    // Environmental Sensing
+  '181d',    // Weight Scale
+  '1808',    // Glucose
+];
+
+function isNonBleDevice(device: DiscoveredDevice): boolean {
+  const id = device.id.toLowerCase();
+  const name = device.name?.toLowerCase() || '';
+  return NON_BLE_DEVICE_IDS.some(
+    pattern => id.includes(pattern.toLowerCase()) || name.includes(pattern.toLowerCase())
+  );
+}
+
+// Check if device has health-related services
+function hasHealthServices(device: DiscoveredDevice): boolean {
+  const uuids = device.serviceUUIDs || [];
+  if (uuids.length === 0) return true; // Show devices without UUID data
+  return uuids.some(uuid => {
+    const lower = uuid.toLowerCase();
+    return HEALTH_SERVICE_UUIDS.some(huuid => lower.includes(huuid));
+  });
 }
 
 export interface ScanModalProps {
@@ -70,8 +111,11 @@ export function ScanModal({
   const displayedDevices = showAllDevices
     ? discoveredDevices
     : discoveredDevices.filter(d => {
-        const name = d.name || '';
-        return name.toLowerCase() !== 'unknown' && name.trim().length > 0;
+        // Filter out non-BLE devices (Health Connect, Health Kit, Manual)
+        if (isNonBleDevice(d)) return false;
+        // Filter to only health-related devices
+        if (!hasHealthServices(d)) return false;
+        return true;
       });
 
   // Start scanning
@@ -292,12 +336,14 @@ export function ScanModal({
                     <MaterialIcons name="watch" size={20} color={theme.accent} />
                   </View>
                   <View style={styles.deviceInfo}>
-                    <Text style={[styles.deviceName, { color: theme.textPrimary }]}>
-                      {item.name || item.id}
-                    </Text>
+                    <View style={styles.deviceNameContainer}>
+                      <Text style={[styles.deviceName, { color: theme.textPrimary }]} numberOfLines={1}>
+                        {item.name || item.id}
+                      </Text>
+                    </View>
                     {item.rssi !== undefined && (
                       <Text style={[styles.rssi, { color: theme.textSecondary }]}>
-                        RSSI: {item.rssi} dBm
+                        {item.rssi} dBm
                       </Text>
                     )}
                   </View>
@@ -429,13 +475,20 @@ const styles = StyleSheet.create({
   deviceInfo: {
     flex: 1,
     marginLeft: 12,
+    marginRight: 8,
   },
   deviceName: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
+    maxWidth: '100%',
+  },
+  deviceNameContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    maxWidth: '100%',
   },
   rssi: {
-    fontSize: 12,
+    fontSize: 11,
     marginTop: 2,
   },
 });

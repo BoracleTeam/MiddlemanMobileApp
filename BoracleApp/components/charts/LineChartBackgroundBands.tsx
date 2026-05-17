@@ -47,7 +47,7 @@ export const LineChartBackgroundBands: React.FC<LineChartBackgroundBandsProps> =
   expandedUw,
   height,
   range,
-  opacity = 0.15,
+  opacity = 0,
   bucketTimestamps = []
 }) => {
   const periodMs = until - since;

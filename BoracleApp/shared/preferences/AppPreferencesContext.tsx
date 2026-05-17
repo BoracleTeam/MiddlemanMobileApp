@@ -22,7 +22,6 @@ type AppTranslationKey =
   | 'home.greeting.morning'
   | 'home.greeting.afternoon'
   | 'home.greeting.evening'
-  | 'home.userFallback'
   | 'home.subtitle'
   | 'home.healthScoreLabel'
   | 'home.searchPlaceholder'
@@ -283,7 +282,6 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.greeting.morning': 'Chào buổi sáng',
     'home.greeting.afternoon': 'Chào buổi chiều',
     'home.greeting.evening': 'Chào buổi tối',
-    'home.userFallback': 'Người dùng Boracle',
     'home.subtitle': 'Dữ liệu của bạn - Tiến độ của bạn - Hành trình của bạn',
     'home.healthScoreLabel': 'Điểm sức khỏe',
     'home.searchPlaceholder': 'Tìm kiếm ...',
@@ -543,7 +541,6 @@ const MESSAGES: Record<AppLanguage, Record<AppTranslationKey, string>> = {
     'home.greeting.morning': 'Good morning',
     'home.greeting.afternoon': 'Good afternoon',
     'home.greeting.evening': 'Good evening',
-    'home.userFallback': 'Boracle User',
     'home.subtitle': 'Your data - Your progress - Your path',
     'home.healthScoreLabel': 'Health Score',
     'home.searchPlaceholder': 'Search ...',

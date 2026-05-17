@@ -1,0 +1,57 @@
+{
+    "schemaVersion": 1,
+    "envelopeId": "830b5c97-053e-40d2-aad6-35937fbdf50e",
+    "idempotencyKey": "ble-f121190d0d2c9709a661dc0b7f78137f8c71a09b40e6f4a69eee12dca322d9ec",
+    "userId": "16",
+    "source": "BLE",
+    "sourceVersion": "ble-adapter-1.0.0",
+    "sentAt": "2026-05-09T06:01:08.845Z",
+    "trace": {
+      "platform": "ANDROID",
+      "syncMode": "BATCH",
+      "networkType": "cellular",
+      "retryCount": 0
+    },
+    "syncContext": {
+      "appVersion": "1.0.0",
+      "platform": "ANDROID",
+      "osVersion": "14",
+      "syncMode": "BATCH",
+      "timezone": "Asia/Ho_Chi_Minh"
+    },
+    "device": {
+      "deviceId": "24:AC:AC:05:2A:C2",
+      "deviceType": "BLE_UNKNOWN",
+      "manufacturer": "Android",
+      "model": "BLE Device"
+    },
+    "observations": [
+      {
+        "observationId": "3fb14feb-84e3-483c-8333-a8f4285204da",
+        "metricKey": "heart_rate",
+        "valueType": "NUMBER",
+        "value": 98,
+        "unit": "BPM",
+        "capturedAt": "2026-05-09T06:00:39.293Z",
+        "rawRef": "raw-packet-uuid-001"
+      }
+      // ... các điểm dữ liệu khác
+    ],
+    "rawPayload": {
+        "sourceRawType": "BLE_GATT_PACKET",
+        "payload": {
+        "packets": [
+            {
+            "rawRef": "raw-packet-uuid-001", // ⬅️ Khớp với (1) và (2)
+            "encoding": "base64",
+            "value": "E1oABgCBAA==" // Gói thô số 1
+            },
+            {
+            "rawRef": "raw-packet-uuid-002", // ⬅️ Khớp với (3)
+            "encoding": "base64",
+            "value": "A2xCBgCBAA==" // Gói thô số 2
+            }
+        ]
+        }
+    }
+  }

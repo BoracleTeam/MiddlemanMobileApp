@@ -1,0 +1,186 @@
+/**
+ * NativeDatabaseBridge - TypeScript wrapper cho Room Database Bridge
+ * 
+ * Architecture:
+ * Native (Room) → Bridge → JS (display only)
+ * 
+ * - Native nhận BLE data → Insert vào Room
+ * - JS gọi Bridge methods để lấy data hiển thị
+ * - JS KHÔNG insert trực tiếp (trừ trường hợp Expo Go)
+ */
+
+import { Platform } from 'react-native';
+import { getBleModule } from '@/services/NativeModuleBridge';
+
+export interface ObservationDTO {
+  id: string;
+  deviceId: string;
+  metricKey: string;
+  value: number;
+  unit?: string;
+  timestamp: number;
+  createdAt?: number;
+  synced?: boolean;
+  rawRef?: string;
+}
+
+export interface ChartObservation extends ObservationDTO {
+  value: number;
+}
+
+class NativeDatabaseBridge {
+  /**
+   * Get observations for chart rendering
+   */
+  async getObservationsForChart(
+    deviceId: string,
+    metricKey: string,
+    startTime: number,
+    endTime: number
+  ): Promise<ChartObservation[]> {
+    if (Platform.OS !== 'android') {
+      console.warn('[NativeDatabaseBridge] Only Android supported');
+      return [];
+    }
+
+    try {
+      const results = await getBleModule().getObservationsForChart(
+        deviceId,
+        metricKey,
+        startTime,
+        endTime
+      );
+
+      return (results || []).map((obs: any) => ({
+        id: obs.id || obs.observationId,
+        deviceId: obs.deviceId,
+        metricKey: obs.metricKey || obs.metricType,
+        value: obs.value || 0,
+        unit: obs.unit || '',
+        timestamp: obs.timestamp || obs.capturedAt,
+        createdAt: obs.createdAt,
+        synced: obs.synced || obs.syncStatus === 1,
+        rawRef: obs.rawRef,
+      }));
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getObservationsForChart failed:', e);
+      return [];
+    }
+  }
+
+  /**
+   * Get latest observation for a metric
+   */
+  async getLatestObservation(deviceId: string, metricKey: string): Promise<ObservationDTO | null> {
+    if (Platform.OS !== 'android') return null;
+
+    try {
+      const result = await getBleModule().getLatestObservation(deviceId, metricKey);
+      if (!result) return null;
+
+      return {
+        id: result.id || result.observationId,
+        deviceId: result.deviceId,
+        metricKey: result.metricKey || result.metricType,
+        value: result.value || 0,
+        unit: result.unit || '',
+        timestamp: result.timestamp || result.capturedAt,
+        synced: result.synced || result.syncStatus === 1,
+      };
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getLatestObservation failed:', e);
+      return null;
+    }
+  }
+
+  /**
+   * Get unsynced observations for upload
+   */
+  async getUnsyncedObservations(limit: number = 100): Promise<ObservationDTO[]> {
+    if (Platform.OS !== 'android') return [];
+
+    try {
+      const results = await getBleModule().getUnsyncedObservations(limit);
+      return (results || []).map((obs: any) => ({
+        id: obs.id || obs.observationId,
+        deviceId: obs.deviceId,
+        metricKey: obs.metricKey,
+        value: obs.value || 0,
+        unit: obs.unit || '',
+        timestamp: obs.timestamp || obs.capturedAt,
+        synced: obs.syncStatus === 1,
+        rawRef: obs.rawRef,
+      }));
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getUnsyncedObservations failed:', e);
+      return [];
+    }
+  }
+
+  /**
+   * Mark observations as synced
+   */
+  async markObservationsSynced(ids: string[]): Promise<number> {
+    if (Platform.OS !== 'android') return 0;
+
+    try {
+      return await getBleModule().markObservationsSynced(ids.join(','));
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] markObservationsSynced failed:', e);
+      return 0;
+    }
+  }
+
+  /**
+   * Get observations in time range (all devices)
+   */
+  async getObservationsInRange(startTime: number, endTime: number): Promise<ObservationDTO[]> {
+    if (Platform.OS !== 'android') return [];
+
+    try {
+      const results = await getBleModule().getObservationsInRange(startTime, endTime);
+      return (results || []).map((obs: any) => ({
+        id: obs.id || obs.observationId,
+        deviceId: obs.deviceId,
+        metricKey: obs.metricKey,
+        value: obs.value || 0,
+        unit: obs.unit || '',
+        timestamp: obs.timestamp || obs.capturedAt,
+        synced: obs.syncStatus === 1,
+      }));
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getObservationsInRange failed:', e);
+      return [];
+    }
+  }
+
+  /**
+   * Get unsynced count
+   */
+  async getUnsyncedCount(): Promise<number> {
+    if (Platform.OS !== 'android') return 0;
+
+    try {
+      return await getBleModule().getUnsyncedCount();
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getUnsyncedCount failed:', e);
+      return 0;
+    }
+  }
+
+  /**
+   * Get total observation count
+   */
+  async getTotalObservationCount(): Promise<number> {
+    if (Platform.OS !== 'android') return 0;
+
+    try {
+      return await getBleModule().getTotalObservationCount();
+    } catch (e) {
+      console.error('[NativeDatabaseBridge] getTotalObservationCount failed:', e);
+      return 0;
+    }
+  }
+}
+
+export const nativeDatabaseBridge = new NativeDatabaseBridge();

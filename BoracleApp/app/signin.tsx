@@ -5,7 +5,6 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -44,7 +43,7 @@ import {
   setCurrentUserProfile,
   setRegisteredUserProfile,
 } from "../shared/storage/UserProfileStore";
-import { setIntroOnboardingCompleted, getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
+import { getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
 
 export default function SignInScreen() {
@@ -142,10 +141,9 @@ export default function SignInScreen() {
 
   React.useEffect(() => {
     async function hydrateBiometricQuickLoginState() {
-      const [support, biometricEnabled, savedCredentials] = await Promise.all([
+      const [support, biometricEnabled] = await Promise.all([
         getBiometricHardwareSupport(),
         isBiometricLoginEnabled(),
-        getBiometricLoginCredentials(),
       ]);
 
       if (support.supportedTypes.includes("facial")) {
@@ -156,16 +154,21 @@ export default function SignInScreen() {
         setBiometricLabel("Biometric");
       }
 
-      const canUseQuickLogin =
+      // Show fingerprint button if biometric is enabled AND device supports it
+      // Note: We don't require saved credentials here - those are checked on click
+      const canUseBiometric =
         biometricEnabled &&
         support.hasHardware &&
-        support.isEnrolled &&
-        Boolean(savedCredentials?.email && savedCredentials.password);
+        support.isEnrolled;
 
-      setBiometricEnabledForLogin(canUseQuickLogin);
+      setBiometricEnabledForLogin(canUseBiometric);
 
-      if (!email && savedCredentials?.email) {
-        setEmail(savedCredentials.email);
+      // Only auto-fill email from credentials if no email param provided
+      if (!email) {
+        const savedCredentials = await getBiometricLoginCredentials();
+        if (savedCredentials?.email) {
+          setEmail(savedCredentials.email);
+        }
       }
     }
 
@@ -312,7 +315,7 @@ export default function SignInScreen() {
       }
 
       const credentials = await getBiometricLoginCredentials();
-      if (!credentials) {
+      if (!credentials || !credentials.email || !credentials.password) {
         Alert.alert(
           "No Saved Credentials",
           "Sign in once with email/password after enabling biometric to use quick login.",
@@ -513,15 +516,6 @@ export default function SignInScreen() {
     }
   };
 
-  const handleResetOnboarding = async () => {
-    try {
-      await setIntroOnboardingCompleted(false);
-      router.replace("/onboarding");
-    } catch {
-      Alert.alert("Error", "Failed to reset onboarding");
-    }
-  };
-
   return (
     <KeyboardAvoidingView
       style={styles.keyboardAvoid}
@@ -535,18 +529,7 @@ export default function SignInScreen() {
       >
         <View style={styles.container}>
           <View style={styles.header}>
-            <View style={styles.backButton} />
             <Text style={styles.headerTitle}>SIGN IN</Text>
-            <Pressable
-              onPress={handleResetOnboarding}
-              style={({ pressed }) => [
-                styles.headerButton,
-                pressed && { opacity: 0.6 },
-              ]}
-              hitSlop={8}
-            >
-              <Text style={styles.headerButtonText}>Test Demo</Text>
-            </Pressable>
           </View>
 
           <View style={styles.logoContainer}>
@@ -748,31 +731,14 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
     paddingTop: 50,
     paddingBottom: 20,
-  },
-  backButton: {
-    width: 40,
-    height: 40,
-    justifyContent: "center",
-    alignItems: "center",
   },
   headerTitle: {
     fontSize: 20,
     fontWeight: "700",
     color: "#00008B",
-  },
-  headerButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: "#F0F0F0",
-    borderRadius: 8,
-  },
-  headerButtonText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#666666",
   },
   logoContainer: {
     alignItems: "center",

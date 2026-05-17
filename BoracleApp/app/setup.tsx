@@ -49,7 +49,6 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 import { router } from 'expo-router';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { updateProfile } from '@/services/userService';
 import { setCurrentUserProfile, getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 
 // ---------------------------------------------------------------------------
@@ -443,43 +442,19 @@ export default function SetupScreen() {
   const handleSubmit = useCallback(async () => {
     setIsSubmitting(true);
     try {
-      const payload: Parameters<typeof updateProfile>[0] = {};
-
-      if (birthDate) {
-        payload.birthDate = toIsoDate(birthDate);
-      }
-      if (gender) {
-        payload.gender = gender;
-      }
-      if (height) {
-        payload.height = parseFloat(height);
-      }
-      if (weight) {
-        payload.weight = parseFloat(weight);
-      }
-      if (goal) {
-        payload.goal = goal;
-      }
-
-      await updateProfile(payload);
-
-      // Sync local store with backend response
       const current = await getCurrentUserProfile();
-      if (current) {
-        await setCurrentUserProfile({
-          ...current,
-          dateOfBirth: payload.birthDate ?? current.dateOfBirth,
-          birthDate: payload.birthDate ?? current.birthDate,
-          gender: (payload.gender as 'male' | 'female' | 'other' | undefined) ?? current.gender,
-          height: payload.height ?? current.height,
-          weight: payload.weight ?? current.weight,
-          goal: payload.goal ?? current.goal,
-        });
-      }
 
-      // Mark setup complete so this screen is skipped on next login
+      await setCurrentUserProfile({
+        ...(current || { fullName: '', email: '' }),
+        dateOfBirth: birthDate ? toIsoDate(birthDate) : current?.dateOfBirth,
+        birthDate: birthDate ? toIsoDate(birthDate) : current?.birthDate,
+        gender: (gender as 'male' | 'female' | 'other' | undefined) ?? current?.gender,
+        height: height ? parseFloat(height) : current?.height,
+        weight: weight ? parseFloat(weight) : current?.weight,
+        goal: goal ?? current?.goal,
+      });
+
       await setOnboardingCompleted(true);
-
       router.replace('/(tabs)');
     } catch (err) {
       const msg = err instanceof Error ? err.message : tr('Đã xảy ra lỗi.', 'An error occurred.');

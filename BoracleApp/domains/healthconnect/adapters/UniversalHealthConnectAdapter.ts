@@ -2,18 +2,16 @@
  * UniversalHealthConnectAdapter — maps HealthConnectMetric → BoraclePayload.
  * Mirrors UniversalHealthKitAdapter for the Android Health Connect platform.
  *
- * Supported metrics:
- * - Vitals: HEART_RATE, RESTING_HEART_RATE, HEART_RATE_VARIABILITY, BLOOD_PRESSURE,
- *           SPO2, BODY_TEMPERATURE, RESPIRATORY_RATE
- * - Body: WEIGHT, HEIGHT, BODY_FAT_PERCENTAGE, BODY_MASS_INDEX, LEAN_BODY_MASS,
- *         BASAL_METABOLIC_RATE
- * - Activity: STEPS, DISTANCE, ACTIVE_CALORIES, BASAL_CALORIES, FLOORS_CLIMBED
+ * Supported metrics (UPPERCASE format):
+ * - Vitals: HEART_RATE, RESTING_HEART_RATE, BLOOD_PRESSURE, OXYGEN_SATURATION,
+ *           BODY_TEMPERATURE, RESPIRATORY_RATE
+ * - Body: WEIGHT, HEIGHT, BODY_FAT, BASAL_METABOLIC_RATE
+ * - Activity: STEPS, DISTANCE, ACTIVE_CALORIES, FLOORS_CLIMBED
  * - Sleep: SLEEP
  * - Nutrition: HYDRATION
  */
 
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-
 import type { HealthConnectMetric } from '../services/HealthConnectService';
 
 const HC_DEVICE_ID = 'healthconnect:android';
@@ -22,32 +20,43 @@ const HC_DEVICE_NAME = 'Health Connect (Android)';
 export class UniversalHealthConnectAdapter {
   /**
    * Maps a HealthConnectMetric into the BoraclePayload V1 contract.
+   * Blood pressure returns 2 records (systolic + diastolic) for proper matching.
    */
-  static mapMetric(metric: HealthConnectMetric): BoraclePayload {
+  static mapMetric(metric: HealthConnectMetric): BoraclePayload | BoraclePayload[] {
+    // Blood pressure: return 2 separate records (systolic + diastolic)
+    // so they can be matched by timestamp + deviceId later
+    if (metric.type === 'BLOOD_PRESSURE') {
+      const timestamp = metric.timestamp;
+      return [
+        {
+          device_id: HC_DEVICE_ID,
+          device_name: HC_DEVICE_NAME,
+          metric_type: 'BLOOD_PRESSURE_SYSTOLIC' as any,
+          payload: { value: metric.value, secondary_values: { source: metric.source ?? 'Health Connect', original_type: metric.type } },
+          unit: 'mmHg',
+          timestamp,
+        },
+        {
+          device_id: HC_DEVICE_ID,
+          device_name: HC_DEVICE_NAME,
+          metric_type: 'BLOOD_PRESSURE_DIASTOLIC' as any,
+          payload: {
+            value: 'diastolicValue' in metric ? (metric as any).diastolicValue : metric.value,
+            secondary_values: { source: metric.source ?? 'Health Connect', original_type: metric.type }
+          },
+          unit: 'mmHg',
+          timestamp,
+        },
+      ];
+    }
+
+    // Normal single-record metrics
     const { metric_type, unit, value } = this.resolveMetricTypeAndUnit(metric);
-    const secondaryValues: Record<string, unknown> = {
-      source: metric.source ?? 'Health Connect',
-      original_type: metric.type,
-    };
-
-    // Blood pressure: store diastolic as secondary value
-    if (metric.type === 'BLOOD_PRESSURE' && 'secondaryValue' in metric && metric.secondaryValue != null) {
-      secondaryValues.diastolic = metric.secondaryValue;
-    }
-
-    // Sleep: store sleep stage as secondary value
-    if (metric.type === 'SLEEP' && 'sleepStage' in metric && metric.sleepStage) {
-      secondaryValues.sleep_stage = metric.sleepStage;
-    }
-
     return {
       device_id: HC_DEVICE_ID,
       device_name: HC_DEVICE_NAME,
       metric_type: metric_type as any,
-      payload: {
-        value,
-        secondary_values: secondaryValues,
-      },
+      payload: { value, secondary_values: { source: metric.source ?? 'Health Connect', original_type: metric.type } },
       unit: unit as any,
       timestamp: metric.timestamp,
     };
@@ -65,13 +74,8 @@ export class UniversalHealthConnectAdapter {
     if (type === 'RESTING_HEART_RATE') {
       return { metric_type: 'RESTING_HEART_RATE', unit: 'bpm', value: Math.round(metric.value) };
     }
-    if (type === 'HEART_RATE_VARIABILITY') {
-      return { metric_type: 'HEART_RATE_VARIABILITY', unit: 'ms', value: metric.value };
-    }
-    if (type === 'BLOOD_PRESSURE') {
-      return { metric_type: 'BLOOD_PRESSURE_SYSTOLIC', unit: 'mmHg', value: metric.value };
-    }
-    if (type === 'SPO2') {
+    // Blood pressure is handled above (returns array)
+    if (type === 'OXYGEN_SATURATION') {
       return { metric_type: 'SPO2', unit: '%', value: metric.value };
     }
     if (type === 'BODY_TEMPERATURE') {
@@ -88,14 +92,8 @@ export class UniversalHealthConnectAdapter {
     if (type === 'HEIGHT') {
       return { metric_type: 'HEIGHT', unit: 'm', value: metric.value };
     }
-    if (type === 'BODY_FAT_PERCENTAGE') {
+    if (type === 'BODY_FAT') {
       return { metric_type: 'BODY_FAT_PERCENTAGE', unit: '%', value: metric.value };
-    }
-    if (type === 'BODY_MASS_INDEX') {
-      return { metric_type: 'BODY_MASS_INDEX', unit: 'raw', value: metric.value };
-    }
-    if (type === 'LEAN_BODY_MASS') {
-      return { metric_type: 'LEAN_BODY_MASS', unit: 'kg', value: metric.value };
     }
     if (type === 'BASAL_METABOLIC_RATE') {
       return { metric_type: 'BASAL_METABOLIC_RATE', unit: 'kcal/day', value: Math.round(metric.value) };
@@ -110,9 +108,6 @@ export class UniversalHealthConnectAdapter {
     }
     if (type === 'ACTIVE_CALORIES') {
       return { metric_type: 'ACTIVE_ENERGY_BURNED', unit: 'kcal', value: Math.round(metric.value) };
-    }
-    if (type === 'BASAL_CALORIES') {
-      return { metric_type: 'BASAL_ENERGY_BURNED', unit: 'kcal', value: Math.round(metric.value) };
     }
     if (type === 'FLOORS_CLIMBED') {
       return { metric_type: 'FLOORS_CLIMBED', unit: 'count', value: Math.round(metric.value) };

@@ -13,7 +13,9 @@ import {
   Modal,
   FlatList,
   KeyboardAvoidingView,
+  StatusBar,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Picker } from '@react-native-picker/picker';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -22,17 +24,16 @@ import { Image } from 'expo-image';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { apiCall } from '@/services/apiClient';
-import { updateProfile, updateAvatar } from '@/services/userService';
 import {
-	canUploadAvatarToCloudinary,
-	uploadAvatarToCloudinary,
-	validateAvatarFileOrThrow,
+  canUploadAvatarToCloudinary,
+  uploadAvatarToCloudinary,
+  validateAvatarFileOrThrow,
 } from '@/services/avatarUploadService';
-import { UserResponse } from '@/services/authService';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { FormValidator, useFormValidation } from '@/shared/validation/formValidation';
+import { toast } from '@/components/ui/ToastNotification';
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
 
@@ -58,7 +59,7 @@ export default function EditProfileScreen() {
 	const params = useLocalSearchParams<{ focus?: string }>();
 	const ui = useProfileTheme();
 	const { language } = useAppPreferences();
-	const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
+	const tr = React.useCallback((vi: string, en: string) => (language === 'vi' ? vi : en), [language]);
 
 	const scrollRef = React.useRef<ScrollView | null>(null);
 	const sectionOffsetsRef = React.useRef<Record<string, number>>({});
@@ -84,6 +85,11 @@ export default function EditProfileScreen() {
 	const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 	const [activeSelector, setActiveSelector] = useState<SelectorKind>(null);
 
+	// Validation
+	const { validateField, validateAll } = useFormValidation(language);
+	const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+	const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+
 	const genderOptions: OptionItem[] = useMemo(
 		() => [
 			{ value: 'male', labelVi: 'Nam', labelEn: 'Male' },
@@ -108,7 +114,7 @@ export default function EditProfileScreen() {
 
 	const heightOptions: OptionItem[] = useMemo(
 		() =>
-			Array.from({ length: 101 }, (_, idx) => 120 + idx).map((v) => ({
+			Array.from({ length: 101 }, (_, idx) => 150 + idx).map((v) => ({
 				value: String(v),
 				labelVi: `${v} cm`,
 				labelEn: `${v} cm`,
@@ -118,7 +124,7 @@ export default function EditProfileScreen() {
 
 	const weightOptions: OptionItem[] = useMemo(
 		() =>
-			Array.from({ length: 151 }, (_, idx) => 30 + idx).map((v) => ({
+			Array.from({ length: 141 }, (_, idx) => 60 + idx).map((v) => ({
 				value: String(v),
 				labelVi: `${v} kg`,
 				labelEn: `${v} kg`,
@@ -213,14 +219,23 @@ export default function EditProfileScreen() {
 	const fetchProfile = useCallback(
 		async (silent = false) => {
 			try {
-				const data = await apiCall<UserResponse>('/users/me');
-				applyProfileData(data);
+				const local = await getCurrentUserProfile();
+				if (local) {
+					setFullName(local.fullName || '');
+					setEmail(local.email || '');
+					setPhoneNumber(local.phoneNumber || '');
+					setGender(local.gender || '');
+					setHeightValue(local.height ? String(Math.round(local.height)) : '');
+					setWeightValue(local.weight ? String(Math.round(local.weight)) : '');
+					setGoal(local.goal || '');
+					setAvatarUrl(local.avatarUri || '');
+					setBirthDate(local.birthDate ? new Date(local.birthDate + 'T00:00:00') : null);
+				}
 			} catch (err: any) {
 				if (!silent) Alert.alert(tr('Lỗi tải', 'Load Error'), err.message);
-				throw err;
 			}
 		},
-		[applyProfileData, language]
+		[tr]
 	);
 
 	const optimizeAvatar = useCallback(async (uri: string) => {
@@ -246,13 +261,6 @@ export default function EditProfileScreen() {
 		};
 	}, [fetchProfile]);
 
-	useFocusEffect(
-		useCallback(() => {
-			if (loadingInitial) return;
-			void fetchProfile(true);
-		}, [fetchProfile, loadingInitial])
-	);
-
 	useEffect(() => {
 		if (loadingInitial) return;
 		const focus = typeof params.focus === 'string' ? params.focus : null;
@@ -271,9 +279,23 @@ export default function EditProfileScreen() {
 	}, []);
 
 	const handleSave = useCallback(async () => {
-		const cleanedName = fullName.trim();
-		if (!cleanedName) {
-			Alert.alert(tr('Thiếu thông tin', 'Missing Information'), tr('Vui lòng nhập họ và tên.', 'Please enter your full name.'));
+		// Validate all fields first
+		const allErrors: Record<string, string> = {};
+		
+		const fullNameError = validateField('fullName', fullName);
+		if (fullNameError) allErrors.fullName = fullNameError;
+		
+		const heightError = validateField('height', heightValue);
+		if (heightError) allErrors.height = heightError;
+		
+		const weightError = validateField('weight', weightValue);
+		if (weightError) allErrors.weight = weightError;
+		
+		// Mark all fields as touched and set errors
+		setTouchedFields({ fullName: true, height: true, weight: true });
+		setFieldErrors(allErrors);
+		
+		if (Object.keys(allErrors).length > 0) {
 			return;
 		}
 
@@ -303,35 +325,25 @@ export default function EditProfileScreen() {
 				}
 			}
 
-			if (avatarChanged && finalAvatarUrl && /^https?:\/\//i.test(finalAvatarUrl)) {
-				const avatarRes = await updateAvatar({ avatarUrl: finalAvatarUrl });
-				finalAvatarUrl = avatarRes.avatarUrl;
-			}
-
-		const updatedUser = await updateProfile({
-			fullName: cleanedName,
-			birthDate: birthDate ? birthDate.toISOString().split('T')[0] : undefined,
-			gender: gender || undefined,
-			height: heightValue ? parseFloat(heightValue) : undefined,
-			weight: weightValue ? parseFloat(weightValue) : undefined,
-			goal: goal || undefined,
-		});
-
 			const localProfile = await getCurrentUserProfile();
-			if (localProfile) {
-				await setCurrentUserProfile({
-					...localProfile,
-					fullName: updatedUser.fullName,
-					phoneNumber: phoneNumber || updatedUser.phoneNumber,
-					avatarUri: finalAvatarUrl || updatedUser.avatarUrl,
-					gender: updatedUser.gender as any,
-				});
-			}
+			const cleanedName = fullName.trim();
+			const updatedProfile = {
+				...(localProfile || { fullName: cleanedName, email: email || '' }),
+				fullName: cleanedName,
+				phoneNumber: phoneNumber || localProfile?.phoneNumber,
+				avatarUri: finalAvatarUrl || localProfile?.avatarUri,
+				gender: (gender as 'male' | 'female' | 'other' | undefined) ?? localProfile?.gender,
+				birthDate: birthDate ? birthDate.toISOString().split('T')[0] : localProfile?.birthDate,
+				height: heightValue ? parseFloat(heightValue) : localProfile?.height,
+				weight: weightValue ? parseFloat(weightValue) : localProfile?.weight,
+				goal: goal || localProfile?.goal,
+			};
+			await setCurrentUserProfile(updatedProfile);
 
-			Alert.alert(tr('Thành công', 'Success'), tr('Lưu hồ sơ thành công!', 'Profile saved successfully!'));
+			toast.success(tr('Lưu hồ sơ thành công!', 'Profile saved successfully!'));
 			router.back();
 		} catch (err: any) {
-			Alert.alert(tr('Lỗi', 'Error'), err.message);
+			toast.error(err.message || tr('Có lỗi xảy ra', 'An error occurred'));
 		} finally {
 			setUploadProgress(null);
 			setSaving(false);
@@ -346,7 +358,6 @@ export default function EditProfileScreen() {
 		phoneNumber,
 		router,
 		tr,
-		user?.avatarUrl,
 		weightValue,
 	]);
 
@@ -479,12 +490,18 @@ export default function EditProfileScreen() {
 
 	return (
 		<>
-			<KeyboardAvoidingView
-				style={{ flex: 1 }}
-				behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-				keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
-			>
-				<ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
+			<SafeAreaView style={{ flex: 1, backgroundColor: ui.pageBackground }}>
+				<StatusBar
+					barStyle={ui.isDark ? 'light-content' : 'dark-content'}
+					backgroundColor={ui.pageBackground}
+					translucent={false}
+				/>
+				<KeyboardAvoidingView
+					style={{ flex: 1 }}
+					behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+					keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+				>
+					<ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: ui.pageBackground }]} contentContainerStyle={styles.content}>
 				<View style={styles.header}>
 					<Pressable onPress={() => router.back()} style={styles.backButton}>
 						<MaterialIcons name="arrow-back-ios" size={18} color={ui.textPrimary} />
@@ -520,10 +537,10 @@ export default function EditProfileScreen() {
 						</View>
 						<View style={styles.avatarMeta}>
 							<Text style={[styles.avatarName, { color: ui.textPrimary }]} numberOfLines={1}>
-								{fullName || tr('Người dùng Boracle', 'Boracle User')}
+								{fullName}
 							</Text>
 							<Text style={[styles.avatarEmail, { color: ui.textSecondary }]} numberOfLines={1}>
-								{email || 'user@boracle.app'}
+								{email}
 							</Text>
 							<Pressable onPress={handleSelectAvatar} style={[styles.uploadBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}> 
 								<MaterialIcons name="photo-camera" size={16} color={ui.primaryButton} />
@@ -556,15 +573,47 @@ export default function EditProfileScreen() {
 					<Text style={[styles.sectionTitle, { color: ui.textPrimary }]}>{tr('Thông tin cơ bản', 'Basic Information')}</Text>
 
 					<View style={styles.inputWrap} onLayout={setSectionOffset('full-name')}>
-						<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{tr('Họ và tên', 'Full name')}</Text>
+						<View style={styles.editableLabelRow}>
+							<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{tr('Họ và tên', 'Full name')}</Text>
+							<MaterialIcons name="edit" size={12} color={ui.primaryButton} />
+						</View>
 						<TextInput
 							ref={fullNameRef}
-							style={[styles.inputField, { backgroundColor: ui.inputBackground, borderColor: ui.divider, color: ui.textPrimary }]}
+							style={[
+								styles.inputField,
+								{
+									backgroundColor: ui.inputBackground,
+									borderColor: fieldErrors.fullName ? ui.errorColor : ui.primaryButton,
+									color: ui.textPrimary,
+								},
+							]}
 							value={fullName}
-							onChangeText={setFullName}
+							onChangeText={(text) => {
+								setFullName(text);
+								if (touchedFields.fullName) {
+									const error = validateField('fullName', text);
+									setFieldErrors((prev) => ({ ...prev, fullName: error || '' }));
+								}
+							}}
+							onBlur={() => {
+								setTouchedFields((prev) => ({ ...prev, fullName: true }));
+								const error = validateField('fullName', fullName);
+								setFieldErrors((prev) => ({ ...prev, fullName: error || '' }));
+							}}
 							placeholder={tr('Nhập họ và tên', 'Enter full name')}
 							placeholderTextColor={ui.textMuted}
+							autoCorrect={false}
+							autoCapitalize="words"
+							keyboardType="default"
+							blurOnSubmit={false}
+							showSoftInputOnFocus={true}
 						/>
+						{touchedFields.fullName && fieldErrors.fullName && (
+							<View style={styles.errorRow}>
+								<MaterialIcons name="error-outline" size={14} color={ui.errorColor} />
+								<Text style={[styles.errorText, { color: ui.errorColor }]}>{fieldErrors.fullName}</Text>
+							</View>
+						)}
 					</View>
 
 					<ReadonlyField
@@ -607,8 +656,8 @@ export default function EditProfileScreen() {
 					/>
 
 					{showDatePicker && (
-						<View style={[styles.datePickerWrap, { backgroundColor: ui.cardBackground, borderColor: ui.divider }]}> 
-							<View style={[styles.datePickerHeader, { borderBottomColor: ui.divider }]}> 
+						<View style={[styles.datePickerWrap, { backgroundColor: ui.cardBackground, borderColor: ui.divider }]}>
+							<View style={[styles.datePickerHeader, { borderBottomColor: ui.divider }]}>
 								<MaterialIcons name="event" size={16} color={ui.primaryButton} />
 								<Text style={[styles.datePickerTitle, { color: ui.textPrimary }]}>{tr('Chọn ngày sinh', 'Pick date of birth')}</Text>
 							</View>
@@ -625,7 +674,7 @@ export default function EditProfileScreen() {
 							/>
 							{Platform.OS === 'ios' && (
 								<View style={styles.iosDateActions}>
-									<Pressable onPress={() => setShowDatePicker(false)} style={[styles.iosDateBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}> 
+									<Pressable onPress={() => setShowDatePicker(false)} style={[styles.iosDateBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}>
 										<Text style={[styles.iosDateBtnText, { color: ui.textPrimary }]}>{tr('Xong', 'Done')}</Text>
 									</Pressable>
 								</View>
@@ -651,6 +700,7 @@ export default function EditProfileScreen() {
 							onPress={() => openSelector('height')}
 							onLayout={setSectionOffset('height')}
 							compact
+							error={touchedFields.height ? fieldErrors.height : undefined}
 						/>
 
 						<SelectField
@@ -661,6 +711,7 @@ export default function EditProfileScreen() {
 							onPress={() => openSelector('weight')}
 							onLayout={setSectionOffset('weight')}
 							compact
+							error={touchedFields.weight ? fieldErrors.weight : undefined}
 						/>
 					</View>
 
@@ -687,9 +738,10 @@ export default function EditProfileScreen() {
 					)}
 				</Pressable>
 			</ScrollView>
-			</KeyboardAvoidingView>
+				</KeyboardAvoidingView>
+			</SafeAreaView>
 
-		{/* Modal for Height & Weight — native iOS wheel picker */}
+			{/* Modal for Height & Weight — native iOS wheel picker */}
 		<HeightWeightModal
 			visible={activeSelector === 'height'}
 			mode="height"
@@ -765,7 +817,10 @@ export default function EditProfileScreen() {
 function ReadonlyField({ label, value, icon, ui, onLayout }: any) {
 	return (
 		<View style={styles.inputWrap} onLayout={onLayout}>
-			<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+			<View style={styles.readonlyLabelRow}>
+				<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+				<MaterialIcons name="lock" size={12} color={ui.textMuted} />
+			</View>
 			<View style={[styles.readonlyField, { backgroundColor: ui.inputBackground, borderColor: ui.divider }]}> 
 				<MaterialIcons name={icon} size={15} color={ui.textMuted} />
 				<Text style={[styles.readonlyText, { color: ui.textPrimary }]} numberOfLines={1}>
@@ -776,15 +831,18 @@ function ReadonlyField({ label, value, icon, ui, onLayout }: any) {
 	);
 }
 
-function SelectField({ label, value, icon, ui, onPress, onLayout, compact }: any) {
+function SelectField({ label, value, icon, ui, onPress, onLayout, compact, error }: any) {
 	return (
 		<View style={[styles.inputWrap, compact && { flex: 1 }]} onLayout={onLayout}>
-			<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+			<View style={styles.editableLabelRow}>
+				<Text style={[styles.inputLabel, { color: ui.textSecondary }]}>{label}</Text>
+				<MaterialIcons name="edit" size={12} color={ui.primaryButton} />
+			</View>
 			<Pressable
 				onPress={onPress}
 				style={({ pressed }) => [
 					styles.selectField,
-					{ backgroundColor: ui.inputBackground, borderColor: ui.divider },
+					{ backgroundColor: ui.inputBackground, borderColor: error ? ui.errorColor : ui.primaryButton },
 					pressed && { opacity: 0.86 },
 				]}
 			>
@@ -796,6 +854,12 @@ function SelectField({ label, value, icon, ui, onPress, onLayout, compact }: any
 				</View>
 				<MaterialIcons name="keyboard-arrow-down" size={20} color={ui.textSecondary} />
 			</Pressable>
+			{error && (
+				<View style={styles.errorRow}>
+					<MaterialIcons name="error-outline" size={14} color={ui.errorColor} />
+					<Text style={[styles.errorText, { color: ui.errorColor }]}>{error}</Text>
+				</View>
+			)}
 		</View>
 	);
 }
@@ -847,8 +911,8 @@ function HeightWeightModal({
 	ui: ReturnType<typeof useProfileTheme>;
 	language: 'vi' | 'en';
 }) {
-	const min = mode === 'height' ? 120 : 30;
-	const max = mode === 'height' ? 220 : 200;
+	const min = mode === 'height' ? 150 : 60;
+	const max = mode === 'height' ? 250 : 200;
 	const unit = mode === 'height' ? 'cm' : 'kg';
 
 	// The picker controls its own selected value internally.
@@ -1050,6 +1114,21 @@ const styles = StyleSheet.create({
 	},
 	inputWrap: { gap: 6 },
 	inputLabel: { fontSize: 12, fontWeight: '700' },
+	editableLabelRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 4,
+	},
+	errorRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 4,
+		marginTop: 2,
+	},
+	errorText: {
+		fontSize: 11,
+		fontWeight: '600',
+	},
 	inputField: {
 		borderWidth: 1,
 		borderRadius: 12,
@@ -1066,11 +1145,18 @@ const styles = StyleSheet.create({
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 8,
+		opacity: 0.75,
+	},
+	readonlyLabelRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 4,
 	},
 	readonlyText: {
 		flex: 1,
 		fontSize: 14,
 		fontWeight: '600',
+		fontStyle: 'italic',
 	},
 	linkBtn: {
 		marginTop: 8,
@@ -1111,6 +1197,8 @@ const styles = StyleSheet.create({
 	rowGrid: {
 		flexDirection: 'row',
 		gap: 10,
+		marginTop: 8,
+		marginBottom: 16,
 	},
 	datePickerWrap: {
 		borderWidth: 1,
@@ -1281,7 +1369,7 @@ const styles = StyleSheet.create({
 		fontWeight: '700',
 	},
 	hwmPickerWrap: {
-		height: 220,
+		height: 180,
 		overflow: 'hidden',
 	},
 	hwmActions: {

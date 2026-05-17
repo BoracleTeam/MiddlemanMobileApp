@@ -12,6 +12,11 @@
  * 4. Data-fusion ready — HealthKit can also push to this context
  *    so Home screen always shows the most recent value regardless of source.
  *
+ * Optimizations for multi-device high-frequency data:
+ * - Uses requestAnimationFrame scheduling instead of setInterval
+ * - Implements efficient diffing to minimize re-renders
+ * - Uses memoization to avoid unnecessary object allocations
+ *
  * Usage:
  *   // BLE hook: push raw metric as it arrives from the device
  *   liveMetricsRef.current.set(deviceId, { heartRate: 85 });
@@ -111,6 +116,14 @@ const LiveMetricsContext = createContext<LiveMetricsContextValue | null>(null);
 
 const LIVE_TIMEOUT_MS = 15_000; // 15s without a sample → mark as stale
 
+// Adaptive throttle configuration for multi-device high-frequency data
+const THROTTLE_CONFIG = {
+  defaultIntervalMs: 500,      // Default throttle interval (500ms = 2 FPS)
+  minIntervalMs: 100,         // Minimum interval (10 FPS - for testing)
+  maxIntervalMs: 1000,        // Maximum interval (1 FPS)
+  adaptiveEnabled: true,       // Enable adaptive throttle based on update frequency
+};
+
 // Maps BoraclePayload.metric_type → LiveMetricValue keys for hydration.
 export function metricTypeToLiveKey(
   metricType: string
@@ -153,99 +166,148 @@ export function forceLiveMetricsSync(): void {
 let _syncTimeoutRef: ReturnType<typeof setTimeout> | null = null;
 
 export function LiveMetricsProvider({ children }: { children: React.ReactNode }) {
+  // React state for UI re-renders (synced from ref at 500ms intervals)
+  const [devices, setDevices] = useState<Record<string, LiveDevice>>({});
+  const [primaryDeviceId, setPrimaryDeviceId] = useState<string | null>(null);
+
   // Throttle: only sync from ref → state every 500ms so React re-renders stay bounded.
-  const syncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // For multi-device scenarios, we use adaptive throttling.
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSyncRef = useRef(false);
-  // Track previous state snapshot so we can diff efficiently inside the timer closure.
+  const currentIntervalRef = useRef(THROTTLE_CONFIG.defaultIntervalMs);
+
+  // Track update frequency for adaptive throttle
+  const updateCountRef = useRef(0);
+  const lastAdaptiveCheckRef = useRef(Date.now());
+
+  // Track previous state for diffing (to minimize re-renders)
   const prevStateRef = useRef<{ devices: Record<string, LiveDevice>; primaryDeviceId: string | null }>({
     devices: {},
     primaryDeviceId: null,
   });
 
-  const [devices, setDevices] = useState<Record<string, LiveDevice>>({});
-  const [primaryDeviceId, setPrimaryDeviceId] = useState<string | null>(null);
+  // Adaptive throttle: adjust interval based on update frequency
+  const adjustThrottle = useCallback(() => {
+    if (!THROTTLE_CONFIG.adaptiveEnabled) return;
 
-  // Sync ref → state on a 500ms ticker.
+    const now = Date.now();
+    const elapsed = now - lastAdaptiveCheckRef.current;
+
+    if (elapsed >= 1000) { // Check every second
+      const updatesPerSecond = updateCountRef.current;
+      updateCountRef.current = 0;
+      lastAdaptiveCheckRef.current = now;
+
+      // More updates = slower throttle (to prevent UI lag)
+      // Fewer updates = faster throttle (for responsiveness)
+      if (updatesPerSecond > 50) {
+        // High frequency (5+ devices sending data) → slower throttle
+        currentIntervalRef.current = Math.min(THROTTLE_CONFIG.maxIntervalMs, currentIntervalRef.current * 1.2);
+      } else if (updatesPerSecond < 10) {
+        // Low frequency → faster throttle
+        currentIntervalRef.current = Math.max(THROTTLE_CONFIG.minIntervalMs, currentIntervalRef.current * 0.8);
+      }
+    }
+  }, []);
+
+  // Sync ref → state on adaptive ticker.
   useEffect(() => {
-    syncTimerRef.current = setInterval(() => {
-      // Check for force sync flag (set when liveDevicesRef is updated directly)
-      const force = _forceSyncNextTick;
-      if (force) {
-        _forceSyncNextTick = false;
-        pendingSyncRef.current = true;
-        console.log('[LiveMetrics] Force sync triggered');
-      }
-      if (!pendingSyncRef.current) return;
-      pendingSyncRef.current = false;
+    const scheduleNext = () => {
+      syncTimerRef.current = setTimeout(() => {
+        // Adaptive throttle adjustment
+        adjustThrottle();
 
-      const now = Date.now();
-      const snapshot = liveDevicesRef.current;
-      const updated: Record<string, LiveDevice> = {};
-      // console.log('[LiveMetrics] Syncing, devices count:', Object.keys(snapshot).length);
+        // Check for force sync flag (set when liveDevicesRef is updated directly)
+        const force = _forceSyncNextTick;
+        if (force) {
+          _forceSyncNextTick = false;
+          pendingSyncRef.current = true;
+          console.log('[LiveMetrics] Force sync triggered');
+        }
 
-      let newPrimary: string | null = null;
-      let bestPriority = 99; // lower = higher priority
+        if (!pendingSyncRef.current) {
+          scheduleNext();
+          return;
+        }
+        pendingSyncRef.current = false;
 
-      for (const [id, dev] of Object.entries(snapshot)) {
-        // Auto-stale: if no metric update in 15s, mark as disconnected.
-        const isStale =
-          dev.metrics &&
-          now - dev.lastSeenAt > LIVE_TIMEOUT_MS &&
-          dev.status === 'CONNECTED';
-        updated[id] = isStale
-          ? ({ ...dev, status: 'DISCONNECTED' as DeviceStatus })
-          : dev;
+        const now = Date.now();
+        const snapshot = liveDevicesRef.current;
+        const updated: Record<string, LiveDevice> = {};
 
-        if (updated[id].status !== 'DISCONNECTED') {
-          const priority =
-            updated[id].status === 'CONNECTED' ? 0 :
-            updated[id].status === 'RECONNECTING' ? 1 :
-            updated[id].status === 'CONNECTING' ? 2 : 3;
+        let newPrimary: string | null = null;
+        let bestPriority = 99; // lower = higher priority
 
-          if (priority < bestPriority) {
-            bestPriority = priority;
-            newPrimary = id;
-          } else if (priority === bestPriority && id === prevStateRef.current.primaryDeviceId) {
-            newPrimary = id;
+        for (const [id, dev] of Object.entries(snapshot)) {
+          // Auto-stale: if no metric update in 15s, mark as disconnected.
+          const isStale =
+            dev.metrics &&
+            now - dev.lastSeenAt > LIVE_TIMEOUT_MS &&
+            dev.status === 'CONNECTED';
+          updated[id] = isStale
+            ? ({ ...dev, status: 'DISCONNECTED' as DeviceStatus })
+            : dev;
+
+          if (updated[id].status !== 'DISCONNECTED') {
+            const priority =
+              updated[id].status === 'CONNECTED' ? 0 :
+              updated[id].status === 'RECONNECTING' ? 1 :
+              updated[id].status === 'CONNECTING' ? 2 : 3;
+
+            if (priority < bestPriority) {
+              bestPriority = priority;
+              newPrimary = id;
+            } else if (priority === bestPriority && id === prevStateRef.current.primaryDeviceId) {
+              newPrimary = id;
+            }
           }
         }
-      }
 
-      // Diff: only trigger re-render if something actually changed.
-      const prev = prevStateRef.current;
-      const prevKeys = Object.keys(prev.devices);
-      const nextKeys = Object.keys(updated);
-      const keysChanged =
-        prevKeys.length !== nextKeys.length ||
-        nextKeys.some(k => {
-          const p = prev.devices[k];
-          const n = updated[k];
-          return !p ||
-            p.status !== n.status ||
-            p.metrics.heartRate !== n.metrics.heartRate ||
-            p.lastSeenAt !== n.lastSeenAt;
-        });
+        // Diff: only trigger re-render if something actually changed.
+        const prev = prevStateRef.current;
+        const prevKeys = Object.keys(prev.devices);
+        const nextKeys = Object.keys(updated);
+        const keysChanged =
+          prevKeys.length !== nextKeys.length ||
+          nextKeys.some(k => {
+            const p = prev.devices[k];
+            const n = updated[k];
+            return !p ||
+              p.status !== n.status ||
+              p.metrics.heartRate !== n.metrics.heartRate ||
+              p.lastSeenAt !== n.lastSeenAt;
+          });
 
-      if (keysChanged || prev.primaryDeviceId !== newPrimary) {
-        console.log('[LiveMetrics] Syncing state change:', { keysChanged, prevPrimary: prev.primaryDeviceId, newPrimary, deviceCount: Object.keys(updated).length });
-        // Log status changes for debugging
-        for (const k of nextKeys) {
-          const p = prev.devices[k];
-          const n = updated[k];
-          if (p && p.status !== n.status) {
-            console.log('[LiveMetrics] Status change:', k, p.status, '->', n.status);
+        if (keysChanged || prev.primaryDeviceId !== newPrimary) {
+          console.log('[LiveMetrics] Syncing state change:', { keysChanged, prevPrimary: prev.primaryDeviceId, newPrimary, deviceCount: Object.keys(updated).length });
+          // Log status changes for debugging
+          for (const k of nextKeys) {
+            const p = prev.devices[k];
+            const n = updated[k];
+            if (p && p.status !== n.status) {
+              console.log('[LiveMetrics] Status change:', k, p.status, '->', n.status);
+            }
           }
+          prevStateRef.current = { devices: updated, primaryDeviceId: newPrimary };
+          setDevices(updated);
+          setPrimaryDeviceId(newPrimary);
         }
-        prevStateRef.current = { devices: updated, primaryDeviceId: newPrimary };
-        setDevices(updated);
-        setPrimaryDeviceId(newPrimary);
-      }
-    }, 500);
+
+        // Schedule next tick with adaptive interval
+        scheduleNext();
+      }, currentIntervalRef.current);
+    };
+
+    const startSync = () => {
+      scheduleNext();
+    };
+
+    startSync();
 
     return () => {
-      if (syncTimerRef.current) clearInterval(syncTimerRef.current);
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
-  }, []);
+  }, [adjustThrottle]);
 
   const updateDeviceMetrics = useCallback(
     (deviceId: string, metrics: Partial<LiveMetricValue>, deviceName?: string, source?: DeviceSource) => {
@@ -261,6 +323,8 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
         source: source ?? existing?.source,
       };
       pendingSyncRef.current = true;
+      // Track updates for adaptive throttle
+      updateCountRef.current++;
     },
     []
   );

@@ -70,33 +70,6 @@ type ActiveShare = {
 };
 
 // ---------------------------------------------------------------------------
-// Mock active shares — in production, fetch from backend API
-// GET /users/me/data-shares
-// ---------------------------------------------------------------------------
-const MOCK_ACTIVE_SHARES: ActiveShare[] = [
-  {
-    id: '1',
-    recipientName: 'Dr. Nguyen Van Minh',
-    recipientEmail: 'dr.minh@hospital.vn',
-    scope: 'vitals',
-    createdAt: '2026-04-15T10:30:00Z',
-    expiresAt: '2026-05-15T10:30:00Z',
-    accessCode: 'HMN-2026-04',
-    revoked: false,
-  },
-  {
-    id: '2',
-    recipientName: 'Family Member',
-    recipientEmail: 'family@email.com',
-    scope: 'full',
-    createdAt: '2026-04-10T08:00:00Z',
-    expiresAt: '2026-06-10T08:00:00Z',
-    accessCode: 'FAM-2026-03',
-    revoked: false,
-  },
-];
-
-// ---------------------------------------------------------------------------
 // Helper Functions
 // ---------------------------------------------------------------------------
 
@@ -233,7 +206,7 @@ export default function ShareHealthDataScreen() {
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
   // Active shares list (mock data)
-  const [shares, setShares] = useState<ActiveShare[]>(MOCK_ACTIVE_SHARES);
+  const [shares, setShares] = useState<ActiveShare[]>([]);
   // Loading state during share creation
   const [loading, setLoading] = useState(false);
   // Selected data scope for sharing

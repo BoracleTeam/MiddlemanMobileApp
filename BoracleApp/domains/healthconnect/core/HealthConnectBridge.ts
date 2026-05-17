@@ -10,8 +10,14 @@ import {
   getGrantedPermissions,
   revokeAllPermissions,
 } from 'react-native-health-connect';
-import { getSdkStatus, type SdkAvailabilityStatus } from 'react-native-health-connect';
+import { getSdkStatus } from 'react-native-health-connect';
 import { isHealthConnectInstalled } from './HealthConnectSettingsModule';
+
+// SDK status constants for react-native-health-connect v3
+// getSdkStatus() returns a NUMBER: 1=SDK_UNAVAILABLE, 2=SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED, 3=SDK_AVAILABLE
+const SDK_AVAILABLE = 3;
+const SDK_UNAVAILABLE = 1;
+const SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED = 2;
 
 export type HealthConnectStatus = 'available' | 'unavailable' | 'update_required' | 'unknown';
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'permission_required';
@@ -73,11 +79,11 @@ export async function getHealthConnectSdkStatus(): Promise<HealthConnectSdkStatu
     // getSdkStatus returns a NUMBER: 1=SDK_UNAVAILABLE, 2=SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED, 3=SDK_AVAILABLE
     const statusNum = Number(status);
     let sdkStatus: 'AVAILABLE' | 'NOT_AVAILABLE' | 'NOT_INSTALLED' | 'NOT_SUPPORTED' | 'UNKNOWN' | 'UPDATE_REQUIRED' = 'UNKNOWN';
-    if (statusNum === SdkAvailabilityStatus.SDK_AVAILABLE) {
+    if (statusNum === SDK_AVAILABLE) {
       sdkStatus = 'AVAILABLE';
-    } else if (statusNum === SdkAvailabilityStatus.SDK_UNAVAILABLE) {
+    } else if (statusNum === SDK_UNAVAILABLE) {
       sdkStatus = 'NOT_AVAILABLE';
-    } else if (statusNum === SdkAvailabilityStatus.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) {
+    } else if (statusNum === SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) {
       sdkStatus = 'UPDATE_REQUIRED';
     } else {
       console.log('[HealthConnectBridge] Unknown SDK status number:', statusNum);

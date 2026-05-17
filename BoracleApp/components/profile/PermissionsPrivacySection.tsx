@@ -60,6 +60,7 @@ import {
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -79,10 +80,14 @@ import {
   authenticateWithBiometric,
   clearBiometricLoginCredentials,
   getBiometricHardwareSupport,
+  getBiometricLoginCredentials,
   isBiometricLoginEnabled,
   isPinCodeSet,
+  saveBiometricLoginCredentials,
   setBiometricLoginEnabled,
 } from '@/services/securityService';
+import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { blePermissionGuard } from '@/services/BlePermissionGuard';
 import { deleteAccount } from '@/services/userService';
 
 // ---------------------------------------------------------------------------
@@ -120,52 +125,6 @@ const PERMISSION_CONFIGS: PermissionItemConfig[] = [
     hintVi: 'Quét thiết bị đo sức khỏe qua BLE',
     hintEn: 'Scan health measurement devices via BLE',
     defaultValue: true,
-    // Note: This only toggles the app's BLE feature, NOT the phone's Bluetooth radio
-  },
-  {
-    key: 'location',
-    icon: 'location-on',
-    labelVi: 'Vị trí',
-    labelEn: 'Location',
-    hintVi: 'Cần thiết để quét thiết bị BLE gần đây',
-    hintEn: 'Required to scan nearby BLE devices',
-    defaultValue: false,
-  },
-  {
-    key: 'health',
-    icon: 'favorite',
-    labelVi: 'Đồng bộ sức khỏe',
-    labelEn: 'Health Platform',
-    hintVi: 'Đồng bộ dữ liệu với Apple Health / Health Connect',
-    hintEn: 'Sync data with Apple Health / Health Connect',
-    defaultValue: true,
-    // Tapping this opens the health platform when enabled
-    onToggle: async (enabled: boolean) => {
-      if (enabled && Platform.OS === 'ios') {
-        try {
-          await Linking.openURL('x-apple-health://');
-        } catch {
-          await Linking.openSettings();
-        }
-      } else if (enabled && Platform.OS === 'android') {
-        await Linking.openSettings();
-      }
-    },
-  },
-  {
-    key: 'push',
-    icon: 'notifications',
-    labelVi: 'Thông báo',
-    labelEn: 'Notifications',
-    hintVi: 'Nhận thông báo từ Boracle',
-    hintEn: 'Receive notifications from Boracle',
-    defaultValue: true,
-    // Tapping opens system notification settings
-    onToggle: async (enabled: boolean) => {
-      if (enabled) {
-        await Linking.openSettings();
-      }
-    },
   },
 ];
 
@@ -179,12 +138,13 @@ type PermissionRowProps = {
   onChange: (key: PermissionKey, enabled: boolean) => Promise<void>;
   language: 'vi' | 'en';
   ui: ReturnType<typeof useProfileTheme>;
+  customHint?: string;
 };
 
-function PermissionRow({ config, value, onChange, language, ui }: PermissionRowProps) {
+function PermissionRow({ config, value, onChange, language, ui, customHint }: PermissionRowProps) {
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
   const label = uiString(config.labelVi, config.labelEn);
-  const hint = uiString(config.hintVi, config.hintEn);
+  const hint = customHint ?? uiString(config.hintVi, config.hintEn);
 
   const handleToggle = useCallback(
     async (enabled: boolean) => {
@@ -339,7 +299,7 @@ function ActionRow({
 
 export function PermissionsPrivacySection() {
   const { language } = useAppPreferences();
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const ui = useProfileTheme();
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
@@ -348,11 +308,14 @@ export function PermissionsPrivacySection() {
   // ------------------------------------------------------------------
   const [permissions, setPermissions] = useState<Record<PermissionKey, boolean>>({
     ble: false,
-    location: false,
-    health: false,
     push: false,
   });
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
+
+  // ------------------------------------------------------------------
+  // Real-time BLE permission state (from OS)
+  // ------------------------------------------------------------------
+  const [blePermissionStatus, setBlePermissionStatus] = useState<'ready' | 'bluetooth_disabled' | 'missing_permissions' | 'permanent_denied' | 'unavailable'>('missing_permissions');
 
   // ------------------------------------------------------------------
   // Biometric state
@@ -367,6 +330,11 @@ export function PermissionsPrivacySection() {
   const [pinEnabled, setPinEnabled] = useState(false);
 
   // ------------------------------------------------------------------
+  // Real-time notification permission state (from OS)
+  // ------------------------------------------------------------------
+  const [notificationPermissionGranted, setNotificationPermissionGranted] = useState(false);
+
+  // ------------------------------------------------------------------
   // Load all preferences on mount
   // ------------------------------------------------------------------
   useEffect(() => {
@@ -378,7 +346,22 @@ export function PermissionsPrivacySection() {
         const savedNotificationPrefs = await getNotificationPreferences();
         setNotificationPrefs(savedNotificationPrefs);
 
-        // 2. Check biometric availability
+        // 2. Check real BLE permission from OS
+        const bleResult = await blePermissionGuard.checkAll();
+        setBlePermissionStatus(bleResult.status);
+        // Sync BLE toggle with real OS state
+        setPermissions(prev => ({ ...prev, ble: bleResult.canUseBluetooth }));
+
+        // 3. Check real notification permission from OS
+        const { status } = await Notifications.getPermissionsAsync();
+        const notifGranted = status === 'granted';
+        setNotificationPermissionGranted(notifGranted);
+        // Sync notification toggle with real OS state
+        if (!notifGranted) {
+          setNotificationPrefs(prev => ({ ...prev, enabled: false }));
+        }
+
+        // 4. Check biometric availability
         const support = await getBiometricHardwareSupport();
         setBiometricAvailable(support.isEnrolled && support.hasHardware);
         const savedBiometricEnabled = await isBiometricLoginEnabled();
@@ -392,7 +375,7 @@ export function PermissionsPrivacySection() {
           setBiometricLabel(language === 'vi' ? 'Sinh trắc học' : 'Biometric');
         }
 
-        // 3. Check if PIN is set
+        // 5. Check if PIN is set
         const hasPin = await isPinCodeSet();
         setPinEnabled(hasPin);
       } catch (err) {
@@ -402,6 +385,70 @@ export function PermissionsPrivacySection() {
 
     loadPreferences();
   }, [language]);
+
+  // ------------------------------------------------------------------
+  // Handler: BLE toggle — checks real permission from OS
+  // ------------------------------------------------------------------
+  const handleBleToggle = useCallback(
+    async (enabled: boolean) => {
+      if (enabled) {
+        // Check if we can use BLE
+        const result = await blePermissionGuard.checkAll();
+        if (!result.canUseBluetooth) {
+          // Show appropriate message based on status
+          if (result.status === 'bluetooth_disabled') {
+            Alert.alert(
+              uiString('Bluetooth đang tắt', 'Bluetooth is off'),
+              uiString(
+                'Vui lòng bật Bluetooth trong Cài đặt để sử dụng.',
+                'Please turn on Bluetooth in Settings to use.',
+              ),
+              [
+                { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+                { text: uiString('Mở Cài đặt', 'Open Settings'), onPress: () => Linking.openSettings() },
+              ],
+            );
+          } else if (result.status === 'missing_permissions') {
+            // Request permissions
+            const requestResult = await blePermissionGuard.requestAllPermissions();
+            if (requestResult.granted) {
+              setBlePermissionStatus('ready');
+              setPermissions((prev) => ({ ...prev, ble: true }));
+              await setPermissionPreference('ble', true);
+            } else {
+              // Re-check status
+              const recheck = await blePermissionGuard.checkAll();
+              setBlePermissionStatus(recheck.status);
+            }
+          } else {
+            // permanent_denied or unavailable — open settings
+            Alert.alert(
+              uiString('Cần quyền Bluetooth', 'Bluetooth Permission Required'),
+              uiString(
+                'Vui lòng cấp quyền Bluetooth trong Cài đặt.',
+                'Please grant Bluetooth permission in Settings.',
+              ),
+              [
+                { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+                { text: uiString('Mở Cài đặt', 'Open Settings'), onPress: () => Linking.openSettings() },
+              ],
+            );
+          }
+          return;
+        }
+        // BLE is ready
+        setBlePermissionStatus('ready');
+        setPermissions((prev) => ({ ...prev, ble: true }));
+        await setPermissionPreference('ble', true);
+      } else {
+        // User wants to disable
+        setBlePermissionStatus('missing_permissions');
+        setPermissions((prev) => ({ ...prev, ble: false }));
+        await setPermissionPreference('ble', false);
+      }
+    },
+    [uiString]
+  );
 
   // ------------------------------------------------------------------
   // Handler: permission toggle changed
@@ -423,7 +470,7 @@ export function PermissionsPrivacySection() {
   const handleBiometricToggle = useCallback(
     async (enabled: boolean) => {
       if (enabled) {
-        // User wants to enable biometric — authenticate first
+        // User wants to enable biometric — authenticate with biometrics first
         const result = await authenticateWithBiometric(
           uiString('Kích hoạt sinh trắc học', 'Enable Biometric'),
           uiString(
@@ -433,15 +480,31 @@ export function PermissionsPrivacySection() {
         );
 
         if (result.success) {
-          await setBiometricLoginEnabled(true);
-          setBiometricEnabled(true);
-          Alert.alert(
-            uiString('Thành công', 'Success'),
-            uiString('Đã bật đăng nhập sinh trắc học.', 'Biometric login enabled.'),
-          );
-        } else if (result.status === 'cancelled') {
-          // User cancelled — do nothing
-        } else {
+          // Check if we already have saved credentials from previous sign-in
+          const existingCredentials = await getBiometricLoginCredentials();
+
+          if (existingCredentials?.email && existingCredentials?.password) {
+            // Already have credentials, just enable biometric
+            await setBiometricLoginEnabled(true);
+            setBiometricEnabled(true);
+            Alert.alert(
+              uiString('Thành công', 'Success'),
+              uiString('Đã bật đăng nhập sinh trắc học.', 'Biometric login enabled.'),
+            );
+          } else {
+            // No credentials yet — enable biometric but prompt for credentials
+            // We'll save them after next successful sign-in
+            await setBiometricLoginEnabled(true);
+            setBiometricEnabled(true);
+            Alert.alert(
+              uiString('Thành công', 'Success'),
+              uiString(
+                'Đã bật đăng nhập sinh trắc học. Credentials sẽ được lưu sau khi bạn đăng nhập lại.',
+                'Biometric login enabled. Credentials will be saved after your next sign-in.',
+              ),
+            );
+          }
+        } else if (result.status !== 'cancelled') {
           Alert.alert(
             uiString('Không thể bật', 'Cannot enable'),
             result.message,
@@ -471,12 +534,6 @@ export function PermissionsPrivacySection() {
       );
     });
   }, [uiString]);
-
-  const handleNotificationMasterToggle = useCallback(async (enabled: boolean) => {
-    const next = { ...notificationPrefs, enabled };
-    setNotificationPrefs(next);
-    await setNotificationPreferences(next);
-  }, [notificationPrefs]);
 
   // ------------------------------------------------------------------
   // Handler: Delete Account — calls DELETE /users/me with password verification
@@ -618,10 +675,38 @@ export function PermissionsPrivacySection() {
           <PermissionRow
             key={config.key}
             config={config}
-            value={permissions[config.key as PermissionKey] ?? config.defaultValue ?? false}
-            onChange={handlePermissionToggle}
+            value={
+              config.key === 'ble'
+                ? blePermissionStatus === 'ready'
+                : permissions[config.key as PermissionKey] ?? config.defaultValue ?? false
+            }
+            onChange={config.key === 'ble' ? handleBleToggle : handlePermissionToggle}
             language={language}
             ui={ui}
+            customHint={
+              config.key === 'ble'
+                ? uiString(
+                    blePermissionStatus === 'ready'
+                      ? 'Đã kết nối và sẵn sàng'
+                      : blePermissionStatus === 'bluetooth_disabled'
+                      ? 'Bluetooth đang tắt — bật lên để dùng'
+                      : blePermissionStatus === 'missing_permissions'
+                      ? 'Cần cấp quyền để sử dụng'
+                      : blePermissionStatus === 'permanent_denied'
+                      ? 'Đã từ chối — vào Cài đặt để bật'
+                      : 'Không khả dụng trên thiết bị này',
+                    blePermissionStatus === 'ready'
+                      ? 'Connected and ready'
+                      : blePermissionStatus === 'bluetooth_disabled'
+                      ? 'Bluetooth is off — turn on to use'
+                      : blePermissionStatus === 'missing_permissions'
+                      ? 'Permission required to use'
+                      : blePermissionStatus === 'permanent_denied'
+                      ? 'Denied — open Settings to enable'
+                      : 'Not available on this device'
+                  )
+                : undefined
+            }
           />
         ))}
         <View style={[styles.permRow, styles.permRowLast]}>
@@ -632,13 +717,13 @@ export function PermissionsPrivacySection() {
             <View
               style={[
                 styles.iconWrap,
-                { backgroundColor: notificationPrefs.enabled ? ui.primaryButton + '20' : ui.textMuted + '20' },
+                { backgroundColor: notificationPermissionGranted ? ui.primaryButton + '20' : ui.textMuted + '20' },
               ]}
             >
               <MaterialIcons
-                name={notificationPrefs.enabled ? 'notifications-active' : 'notifications-off'}
+                name={notificationPermissionGranted ? 'notifications-active' : 'notifications-off'}
                 size={20}
-                color={notificationPrefs.enabled ? ui.primaryButton : ui.textMuted}
+                color={notificationPermissionGranted ? ui.primaryButton : ui.textMuted}
               />
             </View>
             <View style={styles.permLabelCol}>
@@ -646,17 +731,42 @@ export function PermissionsPrivacySection() {
                 {uiString('Cài đặt thông báo', 'Notification Settings')}
               </Text>
               <Text style={[styles.permHint, { color: ui.textMuted }]}>
-                {notificationPrefs.enabled
+                {notificationPermissionGranted
                   ? uiString('Đang bật - chạm vào dòng để chỉnh chi tiết', 'On - tap this row to tune details')
-                  : uiString('Đang tắt - chạm vào dòng để chỉnh chi tiết', 'Off - tap this row to tune details')}
+                  : uiString('Chưa được cấp quyền - chạm để bật', 'Not granted - tap to enable')}
               </Text>
             </View>
           </Pressable>
           <Switch
-            value={notificationPrefs.enabled}
-            onValueChange={handleNotificationMasterToggle}
+            value={notificationPermissionGranted}
+            onValueChange={async () => {
+              if (!notificationPermissionGranted) {
+                // Request permission
+                const { status } = await Notifications.requestPermissionsAsync();
+                if (status === 'granted') {
+                  setNotificationPermissionGranted(true);
+                  setNotificationPrefs(prev => ({ ...prev, enabled: true }));
+                  await setNotificationPreferences({ ...notificationPrefs, enabled: true });
+                } else {
+                  Alert.alert(
+                    uiString('Không thể bật', 'Cannot enable'),
+                    uiString(
+                      'Vui lòng bật thông báo trong Cài đặt thiết bị.',
+                      'Please enable notifications in device Settings.',
+                    ),
+                    [
+                      { text: uiString('Hủy', 'Cancel'), style: 'cancel' },
+                      { text: uiString('Mở Cài đặt', 'Open Settings'), onPress: () => Linking.openSettings() },
+                    ],
+                  );
+                }
+              } else {
+                // Open settings to disable
+                await Linking.openSettings();
+              }
+            }}
             trackColor={{ false: ui.switchOffTrack, true: ui.primaryButton }}
-            thumbColor={notificationPrefs.enabled ? '#fff' : ui.switchOffThumb}
+            thumbColor={notificationPermissionGranted ? '#fff' : ui.switchOffThumb}
             ios_backgroundColor={ui.switchOffTrack}
             style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
           />

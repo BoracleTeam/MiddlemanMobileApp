@@ -38,7 +38,7 @@ import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+// Storage stub - no native dependencies
 import { SOURCE_CONFIG, resolveSourceKey } from '@/shared/constants/sourceColors';
 import { fetchLatestMetrics, getLatestTimestamp, buildFromLatest, type MetricLatestMap, type MetricLatestResponse } from '@/services/vitalsService';
 

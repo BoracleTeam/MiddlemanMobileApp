@@ -6,15 +6,13 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { UserHeader } from '@/components/profile/UserHeader';
 import { ProfileCompletionSection } from '@/components/profile/ProfileCompletionSection';
 import { SyncConfigSection } from '@/components/profile/SyncConfigSection';
 import { PermissionsPrivacySection } from '@/components/profile/PermissionsPrivacySection';
 import { DeveloperModeSection } from '@/components/profile/DeveloperModeSection';
-import { getRemoteProfile, updateAvatar } from '@/services/userService';
-import { setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import Constants from 'expo-constants';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -24,13 +22,6 @@ import {
 } from '@/services/avatarUploadService';
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
-
-function selectAvatarUri(localAvatarUri: string | undefined, remoteAvatarUrl: string | undefined): string | undefined {
-  if (remoteAvatarUrl && remoteAvatarUrl.trim()) {
-    return remoteAvatarUrl;
-  }
-  return localAvatarUri;
-}
 
 function startOfTodayMs() {
   const now = new Date();
@@ -96,59 +87,26 @@ export default function ProfileScreen() {
 
     setup().catch(() => {});
 
-    const timer = setInterval(() => {
-      void refreshStats();
-    }, 5000);
-
     return () => {
       cancelled = true;
-      clearInterval(timer);
     };
   }, [refreshStats, store]);
 
   const loadUserProfile = useCallback(async () => {
-    if (authLoading) {
-      return;
-    }
-
     try {
       const profile = await getCurrentUserProfile();
-      if (profile) {
-        setUserProfile(profile);
-      }
-      
-      try {
-         if (!isLoggedIn || !user?.token) {
-           return;
-         }
-         const remote = await getRemoteProfile();
-         const updated: any = {
-            ...(profile || {}),
-            fullName: remote.fullName,
-            email: remote.email,
-            phoneNumber: remote.phoneNumber,
-           avatarUri: selectAvatarUri(profile?.avatarUri, remote.avatarUrl),
-            gender: remote.gender as any,
-            birthDate: remote.birthDate,
-            height: remote.height,
-            weight: remote.weight,
-            goal: remote.goal,
-            role: profile?.role || 'USER',
-         };
-         await setCurrentUserProfile(updated);
-         setUserProfile(updated);
-      } catch (err) {
-         console.debug('[Profile] Fallback to local profile', err);
-      }
+      setUserProfile(profile);
     } catch (err) {
       console.debug('[Profile] Error loading user', err);
       setUserProfile(null);
     }
-  }, [authLoading, isLoggedIn, user?.token]);
+  }, []);
 
   useEffect(() => {
-    void loadUserProfile();
-  }, [loadUserProfile]);
+    if (!authLoading) {
+      void loadUserProfile();
+    }
+  }, [authLoading, loadUserProfile]);
 
   useFocusEffect(
     useCallback(() => {
@@ -292,33 +250,13 @@ export default function ProfileScreen() {
   const handlePullRefresh = useCallback(async () => {
     setIsPullRefreshing(true);
     try {
-      const remote = await getRemoteProfile();
-      const local = await getCurrentUserProfile();
-      const updated: any = {
-         ...(local || {}),
-         fullName: remote.fullName,
-         email: remote.email,
-         phoneNumber: remote.phoneNumber,
-        avatarUri: selectAvatarUri(local?.avatarUri, remote.avatarUrl),
-         gender: remote.gender as any,
-         birthDate: remote.birthDate,
-         height: remote.height,
-         weight: remote.weight,
-         goal: remote.goal,
-         role: local?.role || 'USER',
-      };
-      await setCurrentUserProfile(updated);
-      setUserProfile(updated);
-      await refreshStats();
-    } catch {
       const profile = await getCurrentUserProfile();
       setUserProfile(profile);
+      await refreshStats();
     } finally {
       setIsPullRefreshing(false);
     }
   }, [refreshStats]);
-
-  const syncStatusText = syncing ? (language === 'vi' ? 'Đang đồng bộ...' : 'Syncing...') : formatAgo(lastSyncAt || stats.latestPayloadAt, language);
 
   return (
     <ScrollView
@@ -329,7 +267,6 @@ export default function ProfileScreen() {
       {/* SECTION 1: User Header with Vitals */}
       <UserHeader 
         userProfile={userProfile} 
-        syncStatusText={syncStatusText}
         language={language}
         onEditProfile={handleEditProfile}
         onEditAvatar={handleEditAvatar}

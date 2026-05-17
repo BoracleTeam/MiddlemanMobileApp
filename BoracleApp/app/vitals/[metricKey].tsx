@@ -63,7 +63,7 @@ import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { dataVersion } from '@/shared/storage/DevSettings';
 import { getLocalResolutionEngine } from '@/shared/storage/LocalResolutionEngine';
-import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+// Storage stub - no native dependencies
 import { ExportReportModal } from './ExportReportModal';
 import { SwipeableRow } from './SwipeableRow';
 
@@ -1057,38 +1057,8 @@ function VitalChart({
           {/* Background */}
           <Rect x={pad} y={topY} width={expandedUw} height={height - pad * 2} fill={isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)'} rx={4} />
 
-          {/* DEBUG: 12 month bands for 1y range */}
-          {range === '1y' && (() => {
-            const maxItems = 12;
-            const bandW = expandedUw / maxItems;
-            const bands = [];
-            for (let m = 0; m < 12; m++) {
-              const monthColors = [
-                'rgba(255,0,0,0.15)', // Jan - red
-                'rgba(255,127,0,0.15)', // Feb - orange
-                'rgba(255,255,0,0.15)', // Mar - yellow
-                'rgba(0,255,0,0.15)', // Apr - green
-                'rgba(0,255,255,0.15)', // May - cyan
-                'rgba(0,0,255,0.15)', // Jun - blue
-                'rgba(127,0,255,0.15)', // Jul - purple
-                'rgba(255,0,255,0.15)', // Aug - magenta
-                'rgba(128,128,128,0.15)', // Sep - gray
-                'rgba(255,128,0,0.15)', // Oct - dark orange
-                'rgba(0,128,0,0.15)', // Nov - dark green
-                'rgba(128,0,128,0.15)', // Dec - dark purple
-              ];
-              const bandW = expandedUw / 12;
-              const x = pad + m * bandW;
-              bands.push(
-                <Fragment key={m}>
-                  <Rect x={x} y={pad} width={bandW - 1} height={height - pad * 2} fill={monthColors[m]} />
-                  <SvgText x={x + bandW / 2} y={pad + 12} fontSize={9} fill="#fff" textAnchor="middle" fontWeight="600">
-                    {m + 1}
-                  </SvgText>
-                </Fragment>
-              );
-            }
-            return bands;
+          {/* DEBUG: 12 month bands for 1y range - DISABLED */}
+          {false && (() => {
           })()}
 
           {/* Grid lines */}
@@ -3232,16 +3202,6 @@ export default function VitalsScreen() {
       // If editing, soft-delete the old entry first
       if (editingPoint?.sourceKey === 'MANUAL_ENTRY' && editingPoint.dbId != null) {
         await store.softDeletePayload(editingPoint.dbId);
-        if (editingPoint.idempotencyKey) {
-          try {
-            await apiCall('/processing/payloads/soft-delete', {
-              method: 'POST',
-              body: JSON.stringify({
-                idempotencyKeys: [editingPoint.idempotencyKey],
-              }),
-            });
-          } catch { /* best-effort */ }
-        }
         setEditingPoint(null);
       }
 
@@ -3265,14 +3225,10 @@ export default function VitalsScreen() {
       const engine = await getLocalResolutionEngine();
       await engine.upsertManualEntry(selectedKey, timestamp, value, 'MANUAL_ENTRY', secondary);
 
-      const syncResult = await forceSync();
+      // Reload data
       void load(false);
       void loadHistoryData();
       void loadLocalAggregatedChart(false);
-      if (syncResult === 'success') {
-        void loadApiChart(false);
-        void loadPerSourceChart(false);
-      }
     },
     [config, selectedKey, store, load, loadHistoryData, loadLocalAggregatedChart, loadApiChart, loadPerSourceChart, lang, editingPoint, forceSync]
   );
@@ -3280,17 +3236,6 @@ export default function VitalsScreen() {
   const deleteManualPoint = useCallback(
     async (point: SeriesPoint) => {
       if (point.sourceKey !== 'MANUAL_ENTRY') return;
-      const idempotencyKey = point.idempotencyKey ?? `manual:${selectedKey}:${point.ts}`;
-      try {
-        await apiCall('/processing/payloads/soft-delete', {
-          method: 'POST',
-          body: JSON.stringify({
-            idempotencyKeys: [idempotencyKey],
-          }),
-        });
-      } catch {
-        // best-effort: still delete local even if BE call fails
-      }
       if (point.dbId != null) {
         await store.softDeletePayload(point.dbId);
       }
@@ -3298,7 +3243,7 @@ export default function VitalsScreen() {
       void loadHistoryData();
       void loadLocalAggregatedChart(false);
     },
-    [store, load, loadHistoryData, loadLocalAggregatedChart, selectedKey]
+    [store, load, loadHistoryData, loadLocalAggregatedChart]
   );
 
   // Delete — only for manual entries. Ask first, then delete both BE and local via idempotency key.
@@ -4331,13 +4276,6 @@ export default function VitalsScreen() {
             <View style={styles.logCardHeader}>
               <Text style={[styles.logCardTitle, { color: historyTextPrimary }]}>
                 {lang === 'vi' ? 'Nhật ký' : 'History'}
-              </Text>
-              <Text style={[styles.logCardCount, { color: historyTextSecondary }]}>
-                {historyDisplayData.length > 0
-                  ? lang === 'vi'
-                    ? `${historyDisplayData.length} bản ghi · vuốt trái để xóa, phải để sửa (chỉ dữ liệu nhập tay mới được thay đổi)`
-                    : `${historyDisplayData.length} records · swipe left to delete, right to edit (only manual entries can be updated)`
-                  : ''}
               </Text>
             </View>
 

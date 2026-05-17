@@ -16,10 +16,11 @@
  *    - Step 2: Upload ALL pending (HC + HK + BLE) → Server
  */
 
-import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+import { NativeEventEmitter, Platform } from 'react-native';
+import { getNativeModule } from '@/services/NativeModuleBridge';
 import { DEV_BACKGROUND_SYNC_INTERVAL_MS } from '@/shared/config/DevConfig';
 
-const { BackgroundSyncModule } = NativeModules;
+const BackgroundSyncModule = getNativeModule('BackgroundSyncModule');
 
 // Dev mode: 1 minute for testing
 const TEST_INTERVAL_MINUTES = 1;

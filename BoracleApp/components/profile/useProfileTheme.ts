@@ -28,6 +28,7 @@ export function useProfileTheme() {
     switchOffThumb: isDark ? '#cbd5e1' : '#ffffff',
     primaryButton: '#0ea5e9',
     dangerColor: '#ef4444',
+    errorColor: '#ef4444',
     successColor: '#10b981',
     warningColor: '#f59e0b',
   }), [isDark]);

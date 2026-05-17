@@ -1,11 +1,10 @@
-import React, { useRef } from 'react';
+import React, { memo, useRef } from 'react';
 import {
   ActivityIndicator,
   Animated,
   PanResponder,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from 'react-native';
@@ -37,7 +36,6 @@ export interface SwipeableDeviceCardProps {
   onPress: () => void;
   onDisconnect?: () => void;
   onReconnect?: () => void;
-  onToggleEnabled?: (enabled: boolean) => void;
   onDelete: () => void;
   theme: {
     success: string;
@@ -55,12 +53,56 @@ export interface SwipeableDeviceCardProps {
   language?: string;
 }
 
-export function SwipeableDeviceCard({
+export const SwipeableDeviceCard = memo(SwipeableDeviceCardInner, areEqual);
+
+// Custom comparison function for memo - only re-render when specific props change
+function areEqual(
+  prev: SwipeableDeviceCardProps,
+  next: SwipeableDeviceCardProps
+): boolean {
+  // Primitive comparisons
+  if (prev.pendingState !== next.pendingState) return false;
+  if (prev.isReconnecting !== next.isReconnecting) return false;
+  if (prev.language !== next.language) return false;
+
+  // Device state comparison - only these fields matter for UI updates
+  const prevDevice = prev.device;
+  const nextDevice = next.device;
+  if (prevDevice.connectionState !== nextDevice.connectionState) return false;
+  if (prevDevice.isConnected !== nextDevice.isConnected) return false;
+  if (prevDevice.enabled !== nextDevice.enabled) return false;
+  if (prevDevice.batteryPct !== nextDevice.batteryPct) return false;
+  if (prevDevice.signalStrength !== nextDevice.signalStrength) return false;
+  if (prevDevice.lastSeenAt !== nextDevice.lastSeenAt) return false;
+  if (prevDevice.connectedAt !== nextDevice.connectedAt) return false;
+  if (prevDevice.lastSyncAt !== nextDevice.lastSyncAt) return false;
+
+  // Live metrics comparison - only if values actually changed
+  const prevMetrics = prevDevice.liveMetrics;
+  const nextMetrics = nextDevice.liveMetrics;
+  if (prevMetrics !== nextMetrics) {
+    if (!prevMetrics || !nextMetrics) return false;
+    if (prevMetrics.heartRate !== nextMetrics.heartRate) return false;
+    if (prevMetrics.spO2 !== nextMetrics.spO2) return false;
+    if (prevMetrics.steps !== nextMetrics.steps) return false;
+    if (prevMetrics.calories !== nextMetrics.calories) return false;
+  }
+
+  // Theme comparison
+  if (
+    prev.theme.success !== next.theme.success ||
+    prev.theme.danger !== next.theme.danger ||
+    prev.theme.accent !== next.theme.accent
+  ) return false;
+
+  return true;
+}
+
+function SwipeableDeviceCardInner({
   device,
   onPress,
   onDisconnect,
   onReconnect,
-  onToggleEnabled,
   onDelete,
   theme,
   pendingState,
@@ -266,13 +308,6 @@ export function SwipeableDeviceCard({
                     )}
                   </Pressable>
                 )}
-                <Switch
-                  value={device.enabled}
-                  onValueChange={(value) => onToggleEnabled?.(value)}
-                  trackColor={{ false: theme.chipBg, true: theme.accent + '50' }}
-                  thumbColor={device.enabled ? theme.accent : theme.textSecondary}
-                  style={styles.toggle}
-                />
               </>
             )}
           </View>
@@ -318,11 +353,13 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     minHeight: 72,
+    minWidth: 0,
   },
   left: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
+    minWidth: 0,
   },
   iconContainer: {
     width: 40,
@@ -334,54 +371,55 @@ const styles = StyleSheet.create({
   info: {
     flex: 1,
     marginLeft: 12,
+    minWidth: 0,
   },
   name: {
     fontSize: 15,
     fontWeight: '600',
+    flexShrink: 1,
   },
   meta: {
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 4,
     gap: 8,
+    flexWrap: 'wrap',
   },
   badge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
   },
   badgeText: {
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: '600',
   },
   battery: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 2,
   },
   batteryText: {
-    fontSize: 12,
-  },
-  lastSeen: {
     fontSize: 11,
   },
+  lastSeen: {
+    fontSize: 10,
+  },
   right: {
-    marginLeft: 12,
+    marginLeft: 8,
+    flexShrink: 0,
   },
   actionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     borderRadius: 8,
     gap: 4,
   },
   actionBtnText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
-  },
-  toggle: {
-    marginLeft: 8,
   },
   loadingBtn: {
     width: 80,

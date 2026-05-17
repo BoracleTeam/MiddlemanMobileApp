@@ -125,9 +125,6 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
       value: typeof age === 'number' ? String(age) : '--',
       unit: '',
       accent: '#f59e0b',
-      subLabel: birthDateDisplay
-        ? uiString('Sinh ngày', 'Born') + ' ' + birthDateDisplay
-        : null,
     },
     {
       key: 'height',
@@ -148,10 +145,11 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
     {
       key: 'bmi',
       icon: 'favorite' as const,
-      label: `BMI${bmiResult.label ? ` · ${bmiResult.label}` : ''}`,
+      label: 'BMI',
       value: bmiResult.value,
       unit: '',
       accent: '#10b981',
+      subLabel: bmiResult.label || null,
     },
   ];
 
@@ -182,7 +180,7 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
             {/* Name */}
             <View style={styles.nameRow}>
               <Text style={[styles.userName, { color: glass.textPrimary }]} numberOfLines={1}>
-                {userProfile?.fullName || 'Boracle User'}
+                {userProfile?.fullName}
               </Text>
               {/* Inline edit button */}
               <Pressable
@@ -197,14 +195,14 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
             {/* Role badge */}
             <View style={[styles.roleBadge, { backgroundColor: glass.chipBg, borderColor: glass.chipBorder }]}>
               <MaterialIcons name="verified-user" size={12} color={glass.chipText} />
-              <Text style={[styles.roleText, { color: glass.chipText }]}>{userProfile?.role || 'USER'}</Text>
+              <Text style={[styles.roleText, { color: glass.chipText }]}>{userProfile?.role}</Text>
             </View>
 
             {/* Email */}
             <View style={styles.contactRow}>
               <MaterialIcons name="mail" size={13} color={glass.iconColor} />
               <Text style={[styles.contactText, { color: glass.textSecondary }]} numberOfLines={1}>
-                {userProfile?.email || 'user@boracle.app'}
+                {userProfile?.email}
               </Text>
             </View>
 
@@ -224,12 +222,6 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
                   <Text style={[styles.metaBadgeText, { color: glass.chipText }]}>{gender}</Text>
                 </View>
               ) : null}
-              <View style={[styles.metaBadge, { backgroundColor: glass.infoBg, borderColor: glass.infoBorder }]}>
-                <MaterialIcons name="cloud-done" size={12} color={glass.iconColor} />
-                <Text style={[styles.metaBadgeText, { color: glass.iconColor }]} numberOfLines={1}>
-                  {syncStatusText}
-                </Text>
-              </View>
             </View>
           </View>
         </View>
@@ -244,7 +236,6 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
           {vitalsCards.map((item) => {
             const isBmi = item.key === 'bmi';
             const isAge = item.key === 'age';
-            const showLabel = isBmi && bmiResult.label;
             const hasSubLabel = 'subLabel' in item && item.subLabel != null;
             return (
               <View
@@ -277,13 +268,8 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
                       <Text style={[styles.vitalUnit, { color: glass.textMuted }]}>{item.unit}</Text>
                     )}
                   </View>
-                  {showLabel ? (
-                    <Text style={[styles.bmiCategoryLabel, { color: item.accent }]}>
-                      {bmiResult.label}
-                    </Text>
-                  ) : null}
                   {hasSubLabel ? (
-                    <Text style={[styles.ageSubLabel, { color: glass.textMuted }]} numberOfLines={1}>
+                    <Text style={[isBmi ? styles.bmiCategoryLabel : styles.ageSubLabel, { color: item.accent }]} numberOfLines={1}>
                       {item.subLabel}
                     </Text>
                   ) : null}

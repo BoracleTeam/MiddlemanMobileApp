@@ -1,8 +1,6 @@
 /**
  * services/index.ts
- *
- * Central export cho tất cả system services.
- * Import từ đây thay vì import trực tiếp từ file.
+ * Stub version - no native dependencies
  */
 
 export {

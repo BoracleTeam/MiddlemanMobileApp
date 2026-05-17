@@ -108,9 +108,19 @@ export const dashboardStyles = StyleSheet.create({
     minHeight: 56,
   },
   deviceName: {
-    fontSize: 17,
+    fontSize: 15,
     fontWeight: "700",
     marginBottom: 2,
+    maxWidth: '100%',
+    flexShrink: 1,
+  },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  inlineSwitch: {
+    transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }],
   },
   deviceId: {
     fontSize: 11,
