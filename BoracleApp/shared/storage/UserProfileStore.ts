@@ -59,6 +59,35 @@ export async function clearCurrentUserProfile(): Promise<void> {
   await AsyncStorage.removeItem(PROFILE_KEY);
 }
 
+// Pending signup data (used between signup form and OTP verification)
+const PENDING_SIGNUP_KEY = 'pending_signup_data';
+
+export type PendingSignupData = {
+  fullName: string;
+  email: string;
+  phoneNumber: string;
+  password: string;
+  createdAt: number;
+};
+
+export async function getPendingSignupData(): Promise<PendingSignupData | null> {
+  try {
+    const data = await AsyncStorage.getItem(PENDING_SIGNUP_KEY);
+    return data ? JSON.parse(data) : null;
+  } catch { return null; }
+}
+
+export async function setPendingSignupData(data: PendingSignupData): Promise<boolean> {
+  try {
+    await AsyncStorage.setItem(PENDING_SIGNUP_KEY, JSON.stringify(data));
+    return true;
+  } catch { return false; }
+}
+
+export async function clearPendingSignupData(): Promise<void> {
+  await AsyncStorage.removeItem(PENDING_SIGNUP_KEY);
+}
+
 // Registered user profile (for biometric login)
 const REGISTERED_PROFILE_KEY = 'registered_user_profile';
 

@@ -95,6 +95,7 @@ export default function ProfileScreen() {
   const loadUserProfile = useCallback(async () => {
     try {
       const profile = await getCurrentUserProfile();
+      console.log('[Profile] loadUserProfile result:', profile);
       setUserProfile(profile);
     } catch (err) {
       console.debug('[Profile] Error loading user', err);
@@ -267,6 +268,7 @@ export default function ProfileScreen() {
       {/* SECTION 1: User Header with Vitals */}
       <UserHeader 
         userProfile={userProfile} 
+        syncStatusText={formatAgo(lastSyncAt, language)}
         language={language}
         onEditProfile={handleEditProfile}
         onEditAvatar={handleEditAvatar}

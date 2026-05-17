@@ -6,6 +6,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { verifyOtp, resendOtp } from '../services/authService';
 import { saveAuthCredentials } from '../services/tokenManager';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  getPendingSignupData,
+  setCurrentUserProfile,
+  setRegisteredUserProfile,
+  clearPendingSignupData,
+  hashPassword,
+} from '../shared/storage/UserProfileStore';
 
 const OTP_LENGTH = 6;
 const RESEND_TIMEOUT_SECONDS = 60;
@@ -89,6 +96,35 @@ export default function VerifyOtpScreen() {
 
       // Save credentials securely (access token + refresh token)
       await saveAuthCredentials(credentials);
+
+      // Load pending signup data to build full profile
+      const pendingData = await getPendingSignupData();
+      const pwHash = hashPassword(pendingData?.password || '');
+
+      // Build full profile from response + pending signup data
+      const profile = {
+        fullName: response.user.fullName || pendingData?.fullName || email.split('@')[0],
+        email: response.user.email || email,
+        phoneNumber: response.user.phoneNumber || pendingData?.phoneNumber,
+        birthDate: response.user.birthDate,
+        gender: response.user.gender,
+        height: response.user.height,
+        weight: response.user.weight,
+        goal: response.user.goal,
+        avatarUri: response.user.avatarUrl,
+        role: 'Middleman Mobile Operator',
+        passwordHash: pwHash,
+        updatedAt: Date.now(),
+      };
+
+      // Save profile to both storage keys
+      await setRegisteredUserProfile(profile);
+      await setCurrentUserProfile(profile);
+
+      // Clear pending signup data
+      await clearPendingSignupData();
+
+      console.log('[VerifyOtp] Profile saved after OTP verification:', JSON.stringify(profile, null, 2));
 
       // Update auth context — this triggers RootNavigator to redirect to /setup
       setUser(credentials);

@@ -42,6 +42,7 @@ import {
   hashPassword,
   setCurrentUserProfile,
   setRegisteredUserProfile,
+  type AppUserProfile,
 } from "../shared/storage/UserProfileStore";
 import { getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
@@ -226,21 +227,34 @@ export default function SignInScreen() {
       const pwHash = hashPassword(password);
       const existingRegistered = await getRegisteredUserProfile();
       const existingCurrent = await getCurrentUserProfile();
-      const baseProfile = existingRegistered ??
+
+      // Build full profile from backend response + local overrides
+      const baseProfile: AppUserProfile = existingRegistered ??
         existingCurrent ?? {
-          fullName:
-            response.user.fullName || deriveNameFromEmail(response.user.email),
+          fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
           email: response.user.email,
           phoneNumber: response.user.phoneNumber || undefined,
-          role: "Middleman Mobile Operator",
+          role: 'Middleman Mobile Operator',
+          updatedAt: Date.now(),
         };
-      const updatedProfile = {
+      const updatedProfile: AppUserProfile = {
         ...baseProfile,
+        fullName: response.user.fullName || baseProfile.fullName || deriveNameFromEmail(response.user.email),
         email: response.user.email,
+        phoneNumber: response.user.phoneNumber || baseProfile.phoneNumber,
+        birthDate: response.user.birthDate || baseProfile.birthDate,
+        gender: (response.user.gender as 'male' | 'female' | 'other') || baseProfile.gender,
+        height: response.user.height || baseProfile.height,
+        weight: response.user.weight || baseProfile.weight,
+        goal: response.user.goal || baseProfile.goal,
+        avatarUri: response.user.avatarUrl || baseProfile.avatarUri,
         passwordHash: pwHash,
+        updatedAt: Date.now(),
       };
       await setRegisteredUserProfile(updatedProfile);
       await setCurrentUserProfile(updatedProfile);
+
+      console.log('[SignIn] Profile saved:', JSON.stringify(updatedProfile, null, 2));
 
       const biometricEnabled = await isBiometricLoginEnabled();
       if (biometricEnabled) {
@@ -349,20 +363,30 @@ export default function SignInScreen() {
 
       const existingRegistered = await getRegisteredUserProfile();
       const existingCurrent = await getCurrentUserProfile();
-      const baseProfile = existingRegistered ?? existingCurrent ?? {
+      const baseProfile: AppUserProfile = existingRegistered ?? existingCurrent ?? {
         fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
         email: response.user.email,
         phoneNumber: response.user.phoneNumber || undefined,
         role: 'Middleman Mobile Operator',
+        updatedAt: Date.now(),
       };
-      const updatedProfile = {
+      const updatedProfile: AppUserProfile = {
         ...baseProfile,
         fullName: response.user.fullName || baseProfile.fullName || deriveNameFromEmail(response.user.email),
         email: response.user.email,
         phoneNumber: response.user.phoneNumber || baseProfile.phoneNumber,
+        birthDate: response.user.birthDate || baseProfile.birthDate,
+        gender: (response.user.gender as 'male' | 'female' | 'other') || baseProfile.gender,
+        height: response.user.height || baseProfile.height,
+        weight: response.user.weight || baseProfile.weight,
+        goal: response.user.goal || baseProfile.goal,
+        avatarUri: response.user.avatarUrl || baseProfile.avatarUri,
+        updatedAt: Date.now(),
       };
       await setRegisteredUserProfile(updatedProfile);
       await setCurrentUserProfile(updatedProfile);
+
+      console.log('[SignIn] Biometric login profile saved:', JSON.stringify(updatedProfile, null, 2));
 
       setUser({
         token: response.token,
@@ -473,6 +497,34 @@ export default function SignInScreen() {
         userId: String(response.user.id),
         email: response.user.email,
       });
+
+      // Save user profile after successful Google sign-in
+      const existingRegisteredGoogle = await getRegisteredUserProfile();
+      const existingCurrentGoogle = await getCurrentUserProfile();
+      const baseProfileGoogle: AppUserProfile = existingRegisteredGoogle ?? existingCurrentGoogle ?? {
+        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || undefined,
+        role: 'Middleman Mobile Operator',
+        updatedAt: Date.now(),
+      };
+      const updatedProfileGoogle: AppUserProfile = {
+        ...baseProfileGoogle,
+        fullName: response.user.fullName || baseProfileGoogle.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || baseProfileGoogle.phoneNumber,
+        birthDate: response.user.birthDate || baseProfileGoogle.birthDate,
+        gender: (response.user.gender as 'male' | 'female' | 'other') || baseProfileGoogle.gender,
+        height: response.user.height || baseProfileGoogle.height,
+        weight: response.user.weight || baseProfileGoogle.weight,
+        goal: response.user.goal || baseProfileGoogle.goal,
+        avatarUri: response.user.avatarUrl || baseProfileGoogle.avatarUri,
+        updatedAt: Date.now(),
+      };
+      await setRegisteredUserProfile(updatedProfileGoogle);
+      await setCurrentUserProfile(updatedProfileGoogle);
+
+      console.log('[SignIn] Google login profile saved:', JSON.stringify(updatedProfileGoogle, null, 2));
 
       setUser({
         token: response.token,

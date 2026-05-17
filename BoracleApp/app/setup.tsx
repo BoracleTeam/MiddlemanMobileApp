@@ -49,7 +49,7 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 import { router } from 'expo-router';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { setCurrentUserProfile, getCurrentUserProfile } from '@/shared/storage/UserProfileStore';
+import { setCurrentUserProfile, getCurrentUserProfile, setRegisteredUserProfile } from '@/shared/storage/UserProfileStore';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -429,6 +429,16 @@ export default function SetupScreen() {
         {
           text: tr('Bỏ qua', 'Skip'),
           onPress: async () => {
+            // Ensure profile exists before marking onboarding as completed
+            const current = await getCurrentUserProfile();
+            if (!current) {
+              // This shouldn't happen normally, but provide a fallback
+              await setCurrentUserProfile({
+                fullName: '',
+                email: '',
+                updatedAt: Date.now(),
+              });
+            }
             // Mark setup as completed even when skipping, so the user
             // doesn't see this screen again on the next login.
             await setOnboardingCompleted(true);
@@ -444,7 +454,7 @@ export default function SetupScreen() {
     try {
       const current = await getCurrentUserProfile();
 
-      await setCurrentUserProfile({
+      const profile = {
         ...(current || { fullName: '', email: '' }),
         dateOfBirth: birthDate ? toIsoDate(birthDate) : current?.dateOfBirth,
         birthDate: birthDate ? toIsoDate(birthDate) : current?.birthDate,
@@ -452,7 +462,12 @@ export default function SetupScreen() {
         height: height ? parseFloat(height) : current?.height,
         weight: weight ? parseFloat(weight) : current?.weight,
         goal: goal ?? current?.goal,
-      });
+        updatedAt: Date.now(),
+      };
+
+      // Save to both storage keys
+      await setCurrentUserProfile(profile);
+      await setRegisteredUserProfile(profile);
 
       await setOnboardingCompleted(true);
       router.replace('/(tabs)');

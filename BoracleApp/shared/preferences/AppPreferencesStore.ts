@@ -99,7 +99,7 @@ export async function setBleAppEnabled(enabled: boolean): Promise<void> {
 
 export async function getHealthConnectEnabled(): Promise<boolean> {
   const value = await AsyncStorage.getItem(HC_ENABLED_KEY);
-  return value !== 'false'; // defaults to true
+  return value === 'true'; // defaults to false
 }
 
 export async function setHealthConnectEnabled(enabled: boolean): Promise<void> {

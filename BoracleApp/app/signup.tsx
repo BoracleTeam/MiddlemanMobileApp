@@ -15,6 +15,7 @@ import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { registerUser } from "../services/authService";
+import { setPendingSignupData } from "../shared/storage/UserProfileStore";
 
 export default function SignUpScreen() {
   const params = useLocalSearchParams<{
@@ -114,6 +115,17 @@ export default function SignUpScreen() {
     if (Object.keys(newErrors).length === 0) {
       try {
         setIsSubmitting(true);
+        
+        // Save pending signup data before calling API
+        const pendingData = {
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phoneNumber: phoneNumber.trim(),
+          password,
+          createdAt: Date.now(),
+        };
+        await setPendingSignupData(pendingData);
+        
         await registerUser({
           fullName: fullName.trim(),
           email: email.trim(),
