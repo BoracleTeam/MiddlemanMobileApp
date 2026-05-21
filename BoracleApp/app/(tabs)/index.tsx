@@ -9,6 +9,7 @@ import React, {
 import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -34,13 +35,6 @@ import {
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
-import { PipelineStageCard } from '@/shared/components/PipelineStageCard';
-import {
-  DEFAULT_NOTIFICATION_PREFERENCES,
-  getNotificationPreferences,
-  isWithinQuietHours,
-  type NotificationPreferences,
-} from '@/shared/preferences/NotificationPreferencesStore';
 import {
   fetchBatchChartSeries,
   fromBackendMetricKey,
@@ -509,7 +503,10 @@ function GoalSettingsModal({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.modalBackdrop}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.modalBackdrop}>
+        <Pressable style={styles.modalBackdropPress} onPress={onClose} />
         <View style={[styles.modalSheet, { backgroundColor: isDark ? '#0f1b2d' : '#f8fafc' }]}>
           <View style={styles.modalHandle} />
           <Text style={[styles.modalTitle, { color: isDark ? '#e8edf3' : '#0f172a' }]}>
@@ -584,101 +581,8 @@ function GoalSettingsModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
-  );
-}
-
-/* ============================================================
-   Notification Banner — health alert cards that slide in from top
-   ============================================================ */
-
-function NotificationBanner({
-  alerts,
-  onDismiss,
-  onView,
-  isDark,
-}: {
-  alerts: Array<{
-    id: string;
-    type: 'warning' | 'success' | 'critical';
-    icon: string;
-    iconBg: string;
-    title: string;
-    message: string;
-  }>;
-  onDismiss: (id: string) => void;
-  onView: (id: string) => void;
-  isDark: boolean;
-}) {
-  if (alerts.length === 0) return null;
-
-  return (
-    <View style={styles.notificationContainer}>
-      {alerts.map((alert) => {
-        const borderColor =
-          alert.type === 'critical'
-            ? '#ef4444'
-            : alert.type === 'success'
-            ? '#22c55e'
-            : '#f59e0b';
-
-        return (
-          <View
-            key={alert.id}
-            style={[
-              styles.notificationCard,
-              {
-                backgroundColor: isDark ? '#1a0a0a' : '#fff7ed',
-                borderLeftColor: borderColor,
-                borderColor: isDark ? '#2a1010' : '#fed7aa',
-              },
-            ]}>
-            <View style={[styles.notificationIconWrap, { backgroundColor: alert.iconBg }]}>
-              <MaterialIcons name={alert.icon as any} size={16} color="#fff" />
-            </View>
-            <View style={styles.notificationContent}>
-              <Text
-                style={[
-                  styles.notificationTitle,
-                  { color: isDark ? '#fca5a5' : '#7c2d12' },
-                ]}>
-                {alert.title}
-              </Text>
-              <Text
-                style={[
-                  styles.notificationMessage,
-                  { color: isDark ? '#fca5a5' : '#9a3412' },
-                ]}
-                numberOfLines={2}>
-                {alert.message}
-              </Text>
-            </View>
-            <View style={styles.notificationActions}>
-              <Pressable
-                onPress={() => onView(alert.id)}
-                style={({ pressed }) => [
-                  styles.notificationViewBtn,
-                  { backgroundColor: `${alert.iconBg}20` },
-                  pressed && styles.cardPressed,
-                ]}>
-                <Text style={[styles.notificationViewBtnText, { color: alert.iconBg }]}>
-                  View
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => onDismiss(alert.id)}
-                style={({ pressed }) => [
-                  styles.notificationDismissBtn,
-                  pressed && styles.cardPressed,
-                ]}>
-                <MaterialIcons name="close" size={16} color={isDark ? '#5a7a99' : '#94a3b8'} />
-              </Pressable>
-            </View>
-          </View>
-        );
-      })}
-    </View>
   );
 }
 
@@ -1146,9 +1050,6 @@ export default function HomeScreen() {
       statusWarning: '#f59e0b',
       statusError: '#ef4444',
 
-      pipelineBg: isDark ? '#154a75' : '#1f5e94',
-      pipelineLine: isDark ? '#bfdbfe' : '#93c5fd',
-
       chipBg: isDark ? '#1a2d45' : '#f1f5f9',
       chipBorder: isDark ? '#2a4060' : '#d1d5db',
 
@@ -1159,9 +1060,6 @@ export default function HomeScreen() {
 
       appBarBg: isDark ? '#0b1520' : '#ffffff',
       appBarBorder: isDark ? '#162030' : '#e2e8f0',
-
-      syncHubBg: isDark ? '#0d1f30' : '#f0f8ff',
-      syncHubBorder: isDark ? '#1a3050' : '#cce4f7',
 
       liveGreen: '#16a34a',
     }),
@@ -1174,19 +1072,6 @@ export default function HomeScreen() {
   const [goals, setGoals] = useState({ steps: 10000, calories: 500 });
   const [goalLoaded, setGoalLoaded] = useState(false);
   const [goalModalVisible, setGoalModalVisible] = useState(false);
-
-  /* ---- Notification alerts (threshold-based, ephemeral) ---- */
-  type NotificationAlert = {
-    id: string;
-    type: 'warning' | 'success' | 'critical';
-    icon: string;
-    iconBg: string;
-    title: string;
-    message: string;
-    metricKind?: MetricKind;
-  };
-  const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
-  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   /* ---- User profile ---- */
   const [userName, setUserName] = useState<string | null>(null);
@@ -1300,22 +1185,6 @@ export default function HomeScreen() {
       setGoalLoaded(true);
     })();
   }, [goalLoaded]);
-
-  useFocusEffect(
-    useCallback(() => {
-      let alive = true;
-      getNotificationPreferences()
-        .then((prefs) => {
-          if (alive) setNotificationPrefs(prefs);
-        })
-        .catch(() => {
-          if (alive) setNotificationPrefs(DEFAULT_NOTIFICATION_PREFERENCES);
-        });
-      return () => {
-        alive = false;
-      };
-    }, [])
-  );
 
   const persistGoals = useCallback(async (newGoals: { steps: number; calories: number }) => {
     try {
@@ -1686,139 +1555,10 @@ export default function HomeScreen() {
     setActivitySteps(typeof resolved.steps?.value === 'number' ? Math.round(resolved.steps.value) : activity.steps);
     setActivityCalories(typeof resolved.calories?.value === 'number' ? Math.round(resolved.calories.value) : activity.calories);
 
-    // ── Threshold-based health alert system ─────────────────────────────────
-    // Evaluates real metrics against safe thresholds and generates
-    // ephemeral alerts. Each alert is de-duplicated by id so the same
-    // condition does not spam the user repeatedly within a session.
-    const generatedAlerts: NotificationAlert[] = [];
-    const quietHoursActive = isWithinQuietHours(notificationPrefs);
-    const allowHealthWarning = notificationPrefs.enabled
-      && notificationPrefs.healthAlerts
-      && !quietHoursActive;
-    const allowCriticalHealth = notificationPrefs.enabled
-      && notificationPrefs.healthAlerts
-      && notificationPrefs.criticalAlerts;
-    const allowGoalAlerts = notificationPrefs.enabled
-      && notificationPrefs.goalAlerts
-      && !quietHoursActive;
-    const isVi = language === 'vi';
-
-    const hr = resolved.heartRate?.value as number | null;
-    const spo2 = resolved.spo2?.value as number | null;
-    const temp = resolved.temperature?.value as number | null;
-
-    if (hr != null) {
-      if (hr > 120) {
-        if (allowHealthWarning) generatedAlerts.push({
-          id: 'hr-high',
-          type: 'warning',
-          icon: 'favorite',
-          iconBg: '#ef4444',
-          title: isVi ? 'Nhịp tim cao' : 'High Heart Rate',
-          message: isVi
-            ? `Nhịp tim ${hr} BPM — cao hơn bình thường.`
-            : `Heart rate ${hr} BPM — above normal.`,
-          metricKind: 'heartRate',
-        });
-      } else if (hr > 0 && hr < 50) {
-        if (allowCriticalHealth) generatedAlerts.push({
-          id: 'hr-low',
-          type: 'critical',
-          icon: 'favorite-border',
-          iconBg: '#7c3aed',
-          title: isVi ? 'Nhịp tim thấp' : 'Low Heart Rate',
-          message: isVi
-            ? `Nhịp tim ${hr} BPM — có thể bradycardia.`
-            : `Heart rate ${hr} BPM — possible bradycardia.`,
-          metricKind: 'heartRate',
-        });
-      }
-    }
-
-    if (spo2 != null && spo2 < 92) {
-      if (allowCriticalHealth) generatedAlerts.push({
-        id: 'spo2-low',
-        type: 'critical',
-        icon: 'air',
-        iconBg: '#0369a1',
-        title: isVi ? 'SpO2 thấp' : 'Low SpO2',
-        message: isVi
-          ? `Mức oxy máu ${spo2}% — cần hít thở sâu.`
-          : `Oxygen level ${spo2}% — take deep breaths.`,
-        metricKind: 'spo2',
-      });
-    } else if (spo2 != null && spo2 < 95) {
-      if (allowHealthWarning) generatedAlerts.push({
-        id: 'spo2-warning',
-        type: 'warning',
-        icon: 'air',
-        iconBg: '#0891b2',
-        title: isVi ? 'SpO2 hơi thấp' : 'SpO2 Slightly Low',
-        message: isVi
-          ? `Mức oxy máu ${spo2}% — theo dõi thêm.`
-          : `Oxygen level ${spo2}% — monitor closely.`,
-        metricKind: 'spo2',
-      });
-    }
-
-    if (temp != null && temp > 38.5) {
-      if (allowHealthWarning) generatedAlerts.push({
-        id: 'temp-high',
-        type: 'warning',
-        icon: 'thermostat',
-        iconBg: '#d97706',
-        title: isVi ? 'Sốt cao' : 'High Temperature',
-        message: isVi
-          ? `Nhiệt độ ${temp.toFixed(1)}°C — có thể sốt.`
-          : `Temperature ${temp.toFixed(1)}°C — possible fever.`,
-        metricKind: 'temperature',
-      });
-    } else if (temp != null && temp < 35.5) {
-      if (allowHealthWarning) generatedAlerts.push({
-        id: 'temp-low',
-        type: 'warning',
-        icon: 'thermostat',
-        iconBg: '#0891b2',
-        title: isVi ? 'Hạ thân nhiệt' : 'Low Temperature',
-        message: isVi
-          ? `Nhiệt độ ${temp.toFixed(1)}°C — có thể hạ thân nhiệt.`
-          : `Temperature ${temp.toFixed(1)}°C — possible hypothermia.`,
-        metricKind: 'temperature',
-      });
-    }
-
-    // Goal-completion alerts.
-    if (allowGoalAlerts && activity.steps >= goals.steps) {
-      generatedAlerts.push({
-        id: 'steps-goal',
-        type: 'success',
-        icon: 'directions-walk',
-        iconBg: '#16a34a',
-        title: isVi ? 'Mục tiêu bước chân!' : 'Steps Goal!',
-        message: isVi
-          ? `${formatCount(activity.steps, language)} bước — mục tiêu đạt!`
-          : `${formatCount(activity.steps, 'en')} steps — goal reached!`,
-      });
-    }
-    if (allowGoalAlerts && activity.calories >= goals.calories) {
-      generatedAlerts.push({
-        id: 'cal-goal',
-        type: 'success',
-        icon: 'local-fire-department',
-        iconBg: '#ea580c',
-        title: isVi ? 'Mục tiêu năng lượng!' : 'Calories Goal!',
-        message: isVi
-          ? `${formatCount(activity.calories, language)} kcal — mục tiêu đạt!`
-          : `${formatCount(activity.calories, 'en')} kcal — goal reached!`,
-      });
-    }
-
-    // Replace alerts with the new set (don't accumulate).
-      setAlerts(generatedAlerts);
     } catch (error) {
       console.warn('[HomeScreen] refresh failed, keeping previous snapshot:', error);
     }
-  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, resolveFromNativeDB, nativeSummaryToResolved, goals, language, notificationPrefs, user?.token]);
+  }, [authLoading, isLoggedIn, store, syncing, t, resolveAllMetrics, resolveActivityStats, resolveFromNativeDB, nativeSummaryToResolved, goals, language, user?.token]);
 
   /* ================================================================
      Reactive UI: 3 triggers for refreshing "Bức tranh hôm nay"
@@ -1885,21 +1625,6 @@ export default function HomeScreen() {
     },
     [persistGoals]
   );
-
-  /* ---- Notification handlers ---- */
-  const handleDismissAlert = useCallback((id: string) => {
-    setAlerts((prev) => prev.filter((a) => a.id !== id));
-  }, []);
-
-  const handleViewAlert = useCallback(
-    (id: string) => {
-      const alert = alerts.find((a) => a.id === id);
-      if (alert?.metricKind) {
-        router.push('/(tabs)/vitals');
-      }
-      handleDismissAlert(id);
-    },
-    [alerts, handleDismissAlert]);
 
   /* ================================================================
      Derived UI values
@@ -2032,45 +1757,14 @@ export default function HomeScreen() {
       });
     }
 
-    if (metrics.spo2?.value != null && (metrics.spo2.value as number) < 95) {
-      list.push({
-        icon: 'water-drop',
-        iconBg: '#06b6d4',
-        text: isVi
-          ? 'SpO2 hơi thấp. Uống thêm nước và hít thở sâu.'
-          : 'SpO2 is slightly low. Stay hydrated and take deep breaths.',
-      });
-    }
-
-    if (metrics.heartRate?.value != null) {
-      const hr = metrics.heartRate.value as number;
-      if (hr > 100) {
-        list.push({
-          icon: 'self-improvement',
-          iconBg: '#ec4899',
-          text: isVi
-            ? 'Nhịp tim hơi cao. Hãy thư giãn vài phút.'
-            : 'Heart rate is slightly elevated. Take a moment to relax.',
-        });
-      }
-    }
-
     return list;
-  }, [metrics, activitySteps, language]);
+  }, [activitySteps, language]);
 
   /* ================================================================
      Render
      ================================================================ */
   return (
     <Fragment>
-      {/* Floating notification alerts — always on top, above everything. */}
-      <NotificationBanner
-        alerts={alerts}
-        onDismiss={handleDismissAlert}
-        onView={handleViewAlert}
-        isDark={isDark}
-      />
-
       <ScrollView
         style={{ flex: 1, backgroundColor: ui.page }}
         contentContainerStyle={styles.page}
@@ -2158,13 +1852,6 @@ export default function HomeScreen() {
               accessibilityLabel="Notifications"
               accessibilityRole="button">
               <MaterialIcons name="notifications-none" size={21} color={ui.textSecondary} />
-              {alerts.length > 0 && (
-                <View style={styles.appBarNotifBadge}>
-                  <Text style={styles.appBarNotifBadgeText}>
-                    {alerts.length > 9 ? '9+' : alerts.length}
-                  </Text>
-                </View>
-              )}
             </Pressable>
           </View>
         </View>
@@ -2387,104 +2074,6 @@ export default function HomeScreen() {
               </View>
             </Pressable>
           )}
-        </View>
-
-        {/* ---- MIDDLEMAN SYNC HUB ---- */}
-        <View
-          style={[
-            styles.syncHubCard,
-            {
-              backgroundColor: ui.syncHubBg,
-              borderColor: ui.syncHubBorder,
-            },
-          ]}>
-          <View style={styles.syncHubHeader}>
-            <View style={styles.syncHubTitleRow}>
-              <MaterialIcons name="hub" size={16} color={ui.accent} />
-              <Text style={[styles.syncHubTitle, { color: ui.textPrimary }]}>
-                {t('home.zone.middlemanHub')}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.syncHubStatsRow}>
-            <View style={[styles.syncHubStat, { borderRightColor: ui.border }]}>
-              <MaterialIcons name="inventory-2" size={18} color={ui.accent} />
-              <View style={styles.syncHubStatText}>
-                <Text style={[styles.syncHubStatValue, { color: ui.textPrimary }]}>
-                  {formatCount(unsynced, language)}
-                </Text>
-                <Text
-                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
-                  {t('home.sync.localQueue')}
-                </Text>
-              </View>
-            </View>
-
-            <View style={[styles.syncHubStat, { borderRightColor: ui.border }]}>
-              <MaterialIcons name="sd-storage" size={18} color={ui.textSecondary} />
-              <View style={styles.syncHubStatText}>
-                <Text style={[styles.syncHubStatValue, { color: ui.textPrimary }]}>
-                  {formatBytes(dbBytes)}
-                </Text>
-                <Text
-                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
-                  Local DB
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.syncHubStat}>
-              <MaterialIcons
-                name={isOnline ? 'wifi' : 'wifi-off'}
-                size={18}
-                color={isOnline ? ui.statusOk : ui.statusError}
-              />
-              <View style={styles.syncHubStatText}>
-                <Text
-                  style={[
-                    styles.syncHubStatValue,
-                    { color: isOnline ? ui.statusOk : ui.statusError },
-                  ]}>
-                  {networkStatusLabel}
-                </Text>
-                <Text
-                  style={[styles.syncHubStatLabel, { color: ui.textSecondary }]}>
-                  {t('home.sync.networkStatus')}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.syncHubFooter}>
-            <View style={styles.syncHubFooterLeft}>
-              <MaterialIcons
-                name="cloud-done"
-                size={14}
-                color={syncState === 'ok' ? ui.statusOk : ui.statusWarning}
-              />
-              <Text style={[styles.syncHubLastSync, { color: ui.textSecondary }]}>
-                {t('home.pipeline.lastSync')}: {lastSyncLabel}
-              </Text>
-            </View>
-            <Pressable
-              onPress={handleSyncNow}
-              disabled={syncing}
-              style={({ pressed }) => [
-                styles.syncHubButton,
-                { backgroundColor: ui.accent },
-                (pressed || syncing) && styles.cardPressed,
-              ]}>
-              <MaterialIcons
-                name={syncing ? 'sync' : 'cloud-upload'}
-                size={13}
-                color={ui.accentText}
-              />
-              <Text style={styles.syncHubButtonText}>
-                {syncing ? t('home.sync.syncing') : t('home.sync.forceSync')}
-              </Text>
-            </Pressable>
-          </View>
         </View>
 
         {/* ---- TODAY'S SNAPSHOT: Metric Grid ---- */}
@@ -2768,7 +2357,7 @@ export default function HomeScreen() {
                 { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
                 pressed && styles.cardPressed,
               ]}
-              onPress={() => router.push('/(tabs)/vitals')}>
+              onPress={() => router.push('/(tabs)/devices')}>
               <MaterialIcons name="edit-note" size={17} color={ui.accent} />
               <Text style={[styles.quickActionText, { color: ui.accent }]}>
                 {t('home.quick.addDeviceManual')}
@@ -2786,28 +2375,8 @@ export default function HomeScreen() {
                 {t('home.quick.detailReport')}
               </Text>
             </Pressable>
-            <Pressable
-              style={({ pressed }) => [
-                styles.quickActionBtn,
-                { borderColor: ui.chipBorder, backgroundColor: ui.accentSoft },
-                pressed && styles.cardPressed,
-              ]}
-              onPress={() => router.push('/profile-actions/connected-devices')}>
-              <MaterialIcons name="history" size={17} color={ui.accent} />
-              <Text style={[styles.quickActionText, { color: ui.accent }]}>
-                {t('home.quick.connectionHistory')}
-              </Text>
-            </Pressable>
           </View>
         </View>
-
-        {/* ---- BORACLE DATA PIPELINE ---- */}
-        <PipelineStageCard
-          onSyncPress={handleSyncNow}
-          onStagePress={(stage) => {
-            console.info('[HomeScreen] Pipeline stage pressed:', stage);
-          }}
-        />
 
         <View style={{ height: 24 }} />
       </ScrollView>
@@ -3262,55 +2831,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 
-  /* ---- Sync Hub ---- */
-  syncHubCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    marginBottom: 14,
-  },
-  syncHubHeader: { marginBottom: 12 },
-  syncHubTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  syncHubTitle: { fontSize: 15, fontWeight: '700' },
-  syncHubStatsRow: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    backgroundColor: 'rgba(0,0,0,0.06)',
-    borderRadius: 12,
-    marginBottom: 12,
-    overflow: 'hidden',
-  },
-  syncHubStat: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-    gap: 8,
-    borderRightWidth: 1,
-    borderRightColor: 'rgba(0,0,0,0.08)',
-  },
-  syncHubStatText: { flex: 1 },
-  syncHubStatValue: { fontSize: 13, fontWeight: '700', lineHeight: 17 },
-  syncHubStatLabel: { fontSize: 10, fontWeight: '500', marginTop: 1 },
-  syncHubFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  syncHubFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
-  syncHubLastSync: { fontSize: 11, fontWeight: '600' },
-  syncHubButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-  },
-  syncHubButtonText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
-
   /* ---- Snapshot header ---- */
   snapshotHeader: {
     flexDirection: 'row',
@@ -3566,105 +3086,14 @@ const styles = StyleSheet.create({
   },
   quickActionText: { fontSize: 12, fontWeight: '700' },
 
-  /* ---- Pipeline ---- */
-  pipelineCard: { borderRadius: 20, padding: 16 },
-  pipelineTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 16,
-    gap: 10,
-  },
-  pipelineTitle: {
-    color: '#ffffff',
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-  },
-  pipelineSub: {
-    color: 'rgba(255,255,255,0.45)',
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  pipelineSyncIndicator: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    alignSelf: 'flex-start',
-  },
-  pipelineSyncIndicatorText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
-  pipelineStepsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
-  pipelineStepWrap: { alignItems: 'center', width: 88 },
-  pipelineStepIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 6,
-  },
-  pipelineStepLabel: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  pipelineStepSub: {
-    color: 'rgba(255,255,255,0.35)',
-    fontSize: 10,
-    fontWeight: '500',
-    marginTop: 2,
-    textAlign: 'center',
-  },
-  pipelineStepLine: {
-    flex: 1,
-    height: 1.5,
-    marginHorizontal: 4,
-    borderRadius: 1,
-  },
-  pipelineFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 10,
-  },
-  pipelineLastSync: {
-    color: 'rgba(255,255,255,0.65)',
-    fontSize: 12,
-    fontWeight: '600',
-    flex: 1,
-  },
-  pipelineSyncButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  pipelineSyncButtonText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
-
   /* ---- Metric Selector Modal ---- */
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
+  },
+  modalBackdropPress: {
+    flex: 1,
   },
   modalSheet: {
     borderTopLeftRadius: 24,

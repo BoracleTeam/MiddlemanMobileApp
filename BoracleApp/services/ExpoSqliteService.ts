@@ -3,7 +3,8 @@
  * Wrapper for native Room DB - delegates all operations to native layer
  */
 
-import { NativeModules, Platform } from 'react-native';
+import { Platform } from 'react-native';
+import { getSyncModule } from '@/services/NativeModuleBridge';
 
 export interface PayloadRecord {
   id?: number;
@@ -31,33 +32,32 @@ export interface BleReading {
   timestamp: number;
 }
 
-const { BleModule } = NativeModules;
-
 class ExpoSqliteServiceImpl {
   async init(): Promise<void> {
     console.log('[ExpoSqliteService] Delegating to native Room DB');
   }
 
   async insertBlePayloads(payloads: PayloadRecord[]): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const formatted = payloads.map(p => ({
-        deviceId: p.device_id || '',
-        deviceName: p.device_name,
-        metricType: p.metric_type || '',
-        value: typeof p.payload_json === 'string' ? JSON.parse(p.payload_json).value : 0,
-        unit: p.unit || '',
-        timestamp: p.timestamp || Date.now(),
-      }));
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.upsertPayloads(JSON.stringify(formatted), {
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
+      let inserted = 0;
+      for (const p of payloads) {
+        const rawPacketId = `raw_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const payloadJson = JSON.stringify({
+          device_id: p.device_id || '',
+          device_name: p.device_name || '',
+          metric_type: p.metric_type || '',
+          value: typeof p.payload_json === 'string' ? JSON.parse(p.payload_json).value : 0,
+          unit: p.unit || '',
+          timestamp: p.timestamp || Date.now(),
         });
-      });
-      return result;
+        await SyncModule.insertRawPacket(rawPacketId, payloadJson, 'json');
+        inserted++;
+      }
+      return inserted;
     } catch (e) {
       console.warn('[ExpoSqliteService] insertBlePayloads failed:', e);
       return 0;
@@ -69,25 +69,32 @@ class ExpoSqliteServiceImpl {
   }
 
   async getUnsyncedPayloads(limit: number = 100): Promise<PayloadRecord[]> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return [];
     }
     try {
-      const result = await new Promise<any[]>((resolve, reject) => {
-        BleModule.getUnsyncedPayloads(limit, {
-          resolve: (data: any[]) => resolve(data || []),
-          reject: (err: any) => reject(err)
-        });
+      const result = await SyncModule.getUnsyncedRawPackets(limit);
+      return (result || []).map((p: any) => {
+        try {
+          const parsed = JSON.parse(p.payload);
+          return {
+            id: p.rawPacketId,
+            device_id: parsed.device_id,
+            device_name: parsed.device_name,
+            metric_type: parsed.metric_type,
+            payload_json: JSON.stringify({ value: parsed.value, unit: parsed.unit, timestamp: parsed.timestamp }),
+            unit: parsed.unit,
+            timestamp: parsed.timestamp,
+          };
+        } catch {
+          return {
+            id: p.rawPacketId,
+            payload_json: p.payload,
+            timestamp: p.createdAt,
+          };
+        }
       });
-      return result.map(p => ({
-        id: p.id,
-        device_id: p.deviceId,
-        device_name: p.deviceName,
-        metric_type: p.metricType,
-        payload_json: JSON.stringify({ value: p.value, unit: p.unit, timestamp: p.timestamp }),
-        unit: p.unit,
-        timestamp: p.timestamp,
-      }));
     } catch (e) {
       console.warn('[ExpoSqliteService] getUnsyncedPayloads failed:', e);
       return [];
@@ -95,17 +102,14 @@ class ExpoSqliteServiceImpl {
   }
 
   async markSynced(ids: number[]): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.markPayloadsSynced(JSON.stringify(ids), {
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
-        });
-      });
-      return result;
+      const stringIds = ids.map(id => id.toString()).join(',');
+      const result = await SyncModule.markRawPacketsSynced(stringIds);
+      return typeof result === 'number' ? result : 0;
     } catch (e) {
       console.warn('[ExpoSqliteService] markSynced failed:', e);
       return 0;
@@ -113,17 +117,13 @@ class ExpoSqliteServiceImpl {
   }
 
   async getUnsyncedCount(): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.getUnsyncedPayloadCount({
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
-        });
-      });
-      return result;
+      const result = await SyncModule.getUnsyncedRawPacketCount();
+      return typeof result === 'number' ? result : 0;
     } catch (e) {
       console.warn('[ExpoSqliteService] getUnsyncedCount failed:', e);
       return 0;
@@ -131,7 +131,6 @@ class ExpoSqliteServiceImpl {
   }
 
   async cleanupSynced(_days?: number): Promise<number> {
-    // Could implement if needed
     return 0;
   }
 
@@ -140,13 +139,11 @@ class ExpoSqliteServiceImpl {
   }
 
   async executeSql(_sql: string, _params?: any[]): Promise<any[]> {
-    // Complex queries not supported via this wrapper
     console.warn('[ExpoSqliteService] executeSql not supported - use native methods directly');
     return [];
   }
 
   getDatabase(): any {
-    // Return null - complex queries should use native methods
     return null;
   }
 }

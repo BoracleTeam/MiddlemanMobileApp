@@ -28,7 +28,7 @@ export interface NativePayloadRecord {
 
 export interface BoraclePayload {
   device_id: string;
-  device_name?: string;
+  device_name?: string | null;
   metric_type: string;
   payload: object;
   unit?: string;
@@ -94,7 +94,7 @@ export interface DeviceRecord {
 export type DeviceMode = 'BLE' | 'HEALTH_CONNECT' | 'HEALTH_KIT' | 'MANUAL';
 
 export const VIRTUAL_DEVICE_IDS = {
-  HEALTH_CONNECT: 'HEALTH_CONNECT',
+  HEALTH_CONNECT: 'healthconnect:android',
   HEALTH_KIT: 'HEALTH_KIT',
   MANUAL: 'MANUAL_ENTRY',
 };

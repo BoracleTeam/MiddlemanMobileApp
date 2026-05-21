@@ -21,6 +21,8 @@ interface NativeModuleInterface {
   HealthDBModule?: any;
   BluetoothAdapter?: any;
   NativeBleService?: any;
+  DataModule?: any;
+  SyncModule?: any;
 }
 
 /**
@@ -77,6 +79,20 @@ export function getHealthDBModule() {
  */
 export function getBluetoothAdapter() {
   return getNativeModule('BluetoothAdapter');
+}
+
+/**
+ * Get DataModule (for Room DB CRUD operations)
+ */
+export function getDataModule() {
+  return getNativeModule('DataModule');
+}
+
+/**
+ * Get SyncModule (for Sync operations)
+ */
+export function getSyncModule() {
+  return getNativeModule('SyncModule');
 }
 
 /**

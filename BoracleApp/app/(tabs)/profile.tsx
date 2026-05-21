@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet } from 'react-native';
 import { router } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { getCurrentUserProfile, setCurrentUserProfile } from '@/shared/storage/UserProfileStore';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
@@ -20,77 +19,17 @@ import {
   uploadAvatarToCloudinary,
   validateAvatarFileOrThrow,
 } from '@/services/avatarUploadService';
+import { updateAvatar } from '@/services/userService';
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
 
-function startOfTodayMs() {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  return now.getTime();
-}
-
-function formatAgo(ts: number | null, language: 'vi' | 'en') {
-  if (!ts) return language === 'vi' ? 'Chưa đồng bộ' : 'Not synced yet';
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 60) return language === 'vi' ? `Đã đồng bộ ${s} giây trước` : `Synced ${s}s ago`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return language === 'vi' ? `Đã đồng bộ ${m} phút trước` : `Synced ${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return language === 'vi' ? `Đã đồng bộ ${h} giờ trước` : `Synced ${h}h ago`;
-  const d = Math.floor(h / 24);
-  return language === 'vi' ? `Đã đồng bộ ${d} ngày trước` : `Synced ${d}d ago`;
-}
-
 export default function ProfileScreen() {
   const { language, setLanguage, themeMode, setThemeMode } = useAppPreferences();
-  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
+  const { isLoading: authLoading, user } = useAuth();
   const ui = useProfileTheme();
-  
-  const store = useMemo(() => getSharedPayloadStore(), []);
+
   const [userProfile, setUserProfile] = useState<any>(null);
-
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
-  const [stats, setStats] = useState({
-    devicesSeen: 0,
-    payloadsToday: 0,
-    unsynced: 0,
-    quarantined: 0,
-    latestPayloadAt: null as number | null,
-    totalPayloads: 0,
-  });
-  const [syncing, setSyncing] = useState(false);
-  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
-
-  const refreshStats = useCallback(async () => {
-    const start = startOfTodayMs();
-    const end = Date.now() + 1;
-
-    const [devicesSeen, payloadsToday, unsynced, quarantined, latestPayloadAt, totalPayloads] = await Promise.all([
-      store.distinctDeviceCount(),
-      store.countByTimestampRange(start, end),
-      store.unsyncedCount(),
-      store.quarantinedCount(),
-      store.latestPayloadTimestamp(),
-      store.totalPayloadCount(),
-    ]);
-
-    setStats({ devicesSeen, payloadsToday, unsynced, quarantined, latestPayloadAt, totalPayloads });
-  }, [store]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const setup = async () => {
-      await store.init();
-      if (cancelled) return;
-      await refreshStats();
-    };
-
-    setup().catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshStats, store]);
 
   const loadUserProfile = useCallback(async () => {
     try {
@@ -116,7 +55,7 @@ export default function ProfileScreen() {
   );
 
   const handleEditProfile = useCallback(() => {
-      router.push('/profile-actions/edit-profile');
+    router.push('/profile-actions/edit-profile');
   }, [router]);
 
   const optimizeAvatar = useCallback(async (uri: string) => {
@@ -236,28 +175,15 @@ export default function ProfileScreen() {
     } as any);
   }, []);
 
-  const handleSyncNow = useCallback(async () => {
-    setSyncing(true);
-    try {
-      const manager = await getSharedSyncManagerAsync();
-      const ok = await manager.flushOnce();
-      await refreshStats();
-      if (ok) setLastSyncAt(Date.now());
-    } finally {
-      setSyncing(false);
-    }
-  }, [refreshStats, store]);
-
   const handlePullRefresh = useCallback(async () => {
     setIsPullRefreshing(true);
     try {
       const profile = await getCurrentUserProfile();
       setUserProfile(profile);
-      await refreshStats();
     } finally {
       setIsPullRefreshing(false);
     }
-  }, [refreshStats]);
+  }, []);
 
   return (
     <ScrollView
@@ -268,7 +194,6 @@ export default function ProfileScreen() {
       {/* SECTION 1: User Header with Vitals */}
       <UserHeader 
         userProfile={userProfile} 
-        syncStatusText={formatAgo(lastSyncAt, language)}
         language={language}
         onEditProfile={handleEditProfile}
         onEditAvatar={handleEditAvatar}
@@ -281,39 +206,19 @@ export default function ProfileScreen() {
         onSelectMissingItem={handleOpenMissingProfileItem}
       />
 
-      {/* SECTION 2: System Settings & Force Sync */}
+      {/* SECTION 2: Theme & Language */}
       <SyncConfigSection
         language={language}
         themeMode={themeMode}
         setLanguage={setLanguage as any}
         setThemeMode={setThemeMode}
-        stats={stats}
-        syncing={syncing}
-        onSync={handleSyncNow}
       />
 
-      {/* SECTION 3: Privacy, Permissions, Security, and Data Management */}
-      {/*
-        PermissionsPrivacySection now manages ALL of the following internally:
-          - Biometric authentication toggle
-          - PIN code setup
-          - App-level permission toggles (BLE, location, health, push)
-          - Login Activity (renamed from "Manage Devices")
-          - Share Health Data screen
-          - Export My Data
-          - Clear Local Data
-          - Legal & Policies screen
-          - Delete Account
-          - Sign Out
-        No props needed — the component is fully self-contained.
-      */}
+      {/* SECTION 3: Security & Account */}
       <PermissionsPrivacySection />
 
-      {/* SECTION 4: Secret Developer Mode */}
-      <DeveloperModeSection 
-        language={language} 
-        version={Constants.expoConfig?.version ?? '1.0.0'} 
-      />
+      {/* SECTION 4: Developer Mode (secret panel) */}
+      <DeveloperModeSection language={language} version={Constants.expoConfig?.version ?? '1.0.0'} />
       
     </ScrollView>
   );

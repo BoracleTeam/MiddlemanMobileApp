@@ -8,7 +8,7 @@ import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { HCMetricCard } from "./HCMetricCard";
-import type { HealthConnectMetric } from "../services/HealthConnectService";
+import type { HealthConnectMetric } from "../types/HealthConnectTypes";
 
 type HCTheme = {
   cardBackground: string;

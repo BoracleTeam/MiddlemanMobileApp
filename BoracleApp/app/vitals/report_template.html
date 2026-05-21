@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Báo Cáo Sức Khỏe</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f8fafc;
+      color: #1e293b;
+      padding: 24px;
+      line-height: 1.5;
+    }
+    
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 16px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+      overflow: hidden;
+    }
+    
+    .header {
+      background: linear-gradient(135deg, #0b4a6f 0%, #1565a8 100%);
+      color: #ffffff;
+      padding: 32px 40px;
+    }
+    
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 16px;
+    }
+    
+    .logo {
+      font-size: 24px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    
+    .logo-icon {
+      width: 40px;
+      height: 40px;
+      background: rgba(255,255,255,0.2);
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+    }
+    
+    .report-badge {
+      background: rgba(255,255,255,0.2);
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    .header h1 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    
+    .header-meta {
+      display: flex;
+      gap: 24px;
+      font-size: 14px;
+      opacity: 0.9;
+    }
+    
+    .header-meta span {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    
+    .summary-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      padding: 24px 40px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    .summary-card {
+      background: #ffffff;
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+    }
+    
+    .summary-card-label {
+      font-size: 12px;
+      color: #64748b;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    
+    .summary-card-value {
+      font-size: 24px;
+      font-weight: 700;
+      color: #0b4a6f;
+    }
+    
+    .summary-card-unit {
+      font-size: 14px;
+      font-weight: 500;
+      color: #64748b;
+      margin-left: 4px;
+    }
+    
+    .content {
+      padding: 32px 40px;
+    }
+    
+    .section-title {
+      font-size: 18px;
+      font-weight: 600;
+      color: #1e293b;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    
+    .section-title::before {
+      content: '';
+      width: 4px;
+      height: 20px;
+      background: #0b4a6f;
+      border-radius: 2px;
+    }
+    
+    .table-wrapper {
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+    }
+    
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    
+    thead {
+      background: linear-gradient(135deg, #0b4a6f 0%, #1565a8 100%);
+      color: #ffffff;
+    }
+    
+    th {
+      padding: 14px 16px;
+      text-align: left;
+      font-weight: 600;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    th:first-child {
+      border-top-left-radius: 11px;
+    }
+    
+    th:last-child {
+      border-top-right-radius: 11px;
+    }
+    
+    td {
+      padding: 12px 16px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+    }
+    
+    tr:last-child td {
+      border-bottom: none;
+    }
+    
+    tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    
+    tbody tr:hover {
+      background: #f1f5f9;
+    }
+    
+    .date-cell {
+      font-weight: 600;
+      color: #1e293b;
+      white-space: nowrap;
+    }
+    
+    .time-cell {
+      color: #475569;
+      font-variant-numeric: tabular-nums;
+    }
+    
+    .value-cell {
+      font-weight: 600;
+    }
+    
+    .value-normal {
+      color: #059669;
+    }
+    
+    .value-warning {
+      color: #d97706;
+    }
+    
+    .value-danger {
+      color: #dc2626;
+    }
+    
+    .note-cell {
+      color: #94a3b8;
+      font-style: italic;
+      min-width: 150px;
+    }
+    
+    .footer {
+      padding: 20px 40px;
+      background: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: #64748b;
+    }
+    
+    .footer-left {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    
+    .footer-badge {
+      background: #0b4a6f;
+      color: #ffffff;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-weight: 500;
+    }
+    
+    .signature-section {
+      padding: 24px 40px;
+      display: flex;
+      justify-content: space-between;
+      gap: 40px;
+    }
+    
+    .signature-box {
+      flex: 1;
+      text-align: center;
+    }
+    
+    .signature-box-title {
+      font-size: 14px;
+      color: #64748b;
+      margin-bottom: 60px;
+    }
+    
+    .signature-box-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: #1e293b;
+      padding-top: 8px;
+      border-top: 1px solid #e2e8f0;
+    }
+    
+    @media print {
+      body {
+        background: #ffffff;
+        padding: 0;
+      }
+      
+      .container {
+        box-shadow: none;
+        border-radius: 0;
+      }
+      
+      .summary-cards {
+        background: #ffffff;
+      }
+      
+      .summary-card {
+        break-inside: avoid;
+      }
+      
+      tr {
+        break-inside: avoid;
+      }
+    }
+    
+    /* Page break for printing */
+    @media print {
+      .page-break {
+        page-break-before: always;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-top">
+        <div class="logo">
+          <div class="logo-icon">❤️</div>
+          Boracle
+        </div>
+        <div class="report-badge">Báo Cáo Sức Khỏe</div>
+      </div>
+      <h1 id="reportTitle">Báo Cáo Nhịp Tim</h1>
+      <div class="header-meta">
+        <span>📅 <span id="reportDate">--</span></span>
+        <span>📊 <span id="reportPeriod">--</span></span>
+      </div>
+    </div>
+    
+    <div class="summary-cards">
+      <div class="summary-card">
+        <div class="summary-card-label">Trung Bình</div>
+        <div class="summary-card-value">
+          <span id="avgValue">--</span>
+          <span class="summary-card-unit" id="unit">bpm</span>
+        </div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-card-label">Cao Nhất</div>
+        <div class="summary-card-value">
+          <span id="maxValue">--</span>
+          <span class="summary-card-unit" id="unitMax">bpm</span>
+        </div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-card-label">Thấp Nhất</div>
+        <div class="summary-card-value">
+          <span id="minValue">--</span>
+          <span class="summary-card-unit" id="unitMin">bpm</span>
+        </div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-card-label">Số Lần Đo</div>
+        <div class="summary-card-value">
+          <span id="totalCount">--</span>
+          <span class="summary-card-unit">lần</span>
+        </div>
+      </div>
+    </div>
+    
+    <div class="content">
+      <h2 class="section-title">Chi Tiết Đo Lường</h2>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 15%;">Ngày</th>
+              <th style="width: 15%;">Thời Gian</th>
+              <th style="width: 20%;">Giá Trị</th>
+              <th style="width: 50%;">Ghi Chú</th>
+            </tr>
+          </thead>
+          <tbody id="dataTable">
+            <!-- Data will be inserted here -->
+            <tr>
+              <td colspan="4" style="text-align: center; color: #94a3b8; padding: 40px;">
+                Đang tải dữ liệu...
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    
+    <div class="signature-section">
+      <div class="signature-box">
+        <div class="signature-box-title">Người Theo Dõi</div>
+        <div class="signature-box-name">(Ký & Ghi rõ họ tên)</div>
+      </div>
+      <div class="signature-box">
+        <div class="signature-box-title">Bác Sĩ</div>
+        <div class="signature-box-name">(Ký & Ghi rõ họ tên)</div>
+      </div>
+    </div>
+    
+    <div class="footer">
+      <div class="footer-left">
+        <span class="footer-badge">Boracle</span>
+        <span>Generated on <span id="generatedDate">--</span></span>
+      </div>
+      <span>Trang 1 / 1</span>
+    </div>
+  </div>
+
+  <script>
+    // Function to populate data from JavaScript
+    function populateReport(data) {
+      const { title, period, avgValue, maxValue, minValue, unit, records } = data;
+      
+      document.getElementById('reportTitle').textContent = title || 'Báo Cáo Sức Khỏe';
+      document.getElementById('reportDate').textContent = new Date().toLocaleDateString('vi-VN');
+      document.getElementById('reportPeriod').textContent = period || '7 ngày gần nhất';
+      document.getElementById('avgValue').textContent = avgValue ?? '--';
+      document.getElementById('maxValue').textContent = maxValue ?? '--';
+      document.getElementById('minValue').textContent = minValue ?? '--';
+      document.getElementById('unit').textContent = unit || 'bpm';
+      document.getElementById('unitMax').textContent = unit || 'bpm';
+      document.getElementById('unitMin').textContent = unit || 'bpm';
+      document.getElementById('totalCount').textContent = records?.length ?? 0;
+      document.getElementById('generatedDate').textContent = new Date().toLocaleString('vi-VN');
+      
+      const tbody = document.getElementById('dataTable');
+      
+      if (!records || records.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="4" style="text-align: center; color: #94a3b8; padding: 40px;">
+              Không có dữ liệu trong khoảng thời gian này
+            </td>
+          </tr>
+        `;
+        return;
+      }
+      
+      tbody.innerHTML = records.map(record => {
+        const valueClass = getValueClass(record.value, record.metricKey);
+        const timeBlock = formatTimeBlock(record.hour);
+        
+        return `
+          <tr>
+            <td class="date-cell">${record.date}</td>
+            <td class="time-cell">${timeBlock}</td>
+            <td class="value-cell ${valueClass}">${record.value} ${record.unit || unit || 'bpm'}</td>
+            <td class="note-cell">-</td>
+          </tr>
+        `;
+      }).join('');
+    }
+    
+    function getValueClass(value, metricKey) {
+      if (metricKey === 'HEART_RATE') {
+        if (value < 60 || value > 100) return 'value-danger';
+        if (value >= 60 && value <= 100) return 'value-normal';
+        return 'value-warning';
+      }
+      return '';
+    }
+    
+    function formatTimeBlock(hour) {
+      const start = hour.toString().padStart(2, '0') + ':00';
+      const end = hour.toString().padStart(2, '0') + ':59';
+      return `${start} - ${end}`;
+    }
+    
+    // Example usage:
+    // populateReport({
+    //   title: 'Báo Cáo Nhịp Tim',
+    //   period: '7 ngày gần nhất',
+    //   avgValue: 72,
+    //   maxValue: 98,
+    //   minValue: 56,
+    //   unit: 'bpm',
+    //   records: [
+    //     { date: '19/05/2026', hour: 8, value: 72, metricKey: 'HEART_RATE' },
+    //     { date: '19/05/2026', hour: 9, value: 78, metricKey: 'HEART_RATE' },
+    //   ]
+    // });
+  </script>
+</body>
+</html>

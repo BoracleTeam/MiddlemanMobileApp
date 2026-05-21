@@ -17,7 +17,7 @@
  */
 
 import { NativeEventEmitter, Platform, AppState } from 'react-native';
-import { getNativeModule } from '@/services/NativeModuleBridge';
+import { getNativeModule, getDataModule } from '@/services/NativeModuleBridge';
 
 /**
  * Normalize metric type to uppercase with underscores
@@ -194,13 +194,13 @@ export function updateDeviceNameCache(devices: Array<{ id: string; name: string 
 }
 
 function getEventEmitter(): NativeEventEmitter | null {
-  if (Platform.OS === 'android' && AndroidModule) {
+  if (Platform.OS === 'android' && AndroidModule && (AndroidModule as any).addListener) {
     if (!eventEmitter) {
       eventEmitter = new NativeEventEmitter(AndroidModule as any);
     }
     return eventEmitter;
   }
-  if (Platform.OS === 'ios' && IOSModule) {
+  if (Platform.OS === 'ios' && IOSModule && (IOSModule as any).addListener) {
     if (!eventEmitter) {
       eventEmitter = new NativeEventEmitter(IOSModule as any);
     }
@@ -917,26 +917,10 @@ export const NativeBleService = {
     return false;
   },
 
-  /**
-   * Get all devices from SQLite database (Android only)
-   */
-  async getAllDevicesFromDb(): Promise<any[]> {
-    console.log('[NativeBleService] getAllDevicesFromDb called');
-    if (Platform.OS === 'android' && AndroidModule) {
-      try {
-        const devices = await AndroidModule.getAllDevices();
-        console.log('[NativeBleService] getAllDevicesFromDb result:', devices);
-        return devices || [];
-      } catch (err) {
-        console.warn('[NativeBleService] getAllDevicesFromDb failed:', err);
-        return [];
-      }
-    }
-    return [];
-  },
+  // getAllDevicesFromDb - Removed, use DataModule.getAllDevices instead
 
   /**
-   * Insert or update device in SQLite database (Android only)
+   * Insert or update device in SQLite database (Android only) - uses DataModule
    */
   async upsertDeviceToDb(
     deviceId: string,
@@ -947,67 +931,55 @@ export const NativeBleService = {
     isEnabled: boolean
   ): Promise<boolean> {
     console.log('[NativeBleService] upsertDeviceToDb:', deviceId, name, mode);
-    if (Platform.OS === 'android' && AndroidModule) {
-      try {
-        // TurboModule: direct Promise return
-        return await AndroidModule.upsertDevice(deviceId, deviceType, manufacturer, name, mode, isEnabled);
-      } catch (err) {
-        console.warn('[NativeBleService] upsertDeviceToDb failed:', err);
-        return false;
-      }
+    try {
+      const DataModule = getDataModule();
+      return await DataModule.upsertDevice(deviceId, deviceType, manufacturer, name, mode, isEnabled);
+    } catch (err) {
+      console.warn('[NativeBleService] upsertDeviceToDb failed:', err);
+      return false;
     }
-    return false;
   },
 
   /**
-   * Delete device from SQLite database (Android only)
+   * Delete device from SQLite database (Android only) - uses DataModule
    */
   async deleteDeviceFromDb(deviceId: string): Promise<boolean> {
     console.log('[NativeBleService] deleteDeviceFromDb:', deviceId);
-    if (Platform.OS === 'android' && AndroidModule) {
-      try {
-        // TurboModule: direct Promise return
-        return await AndroidModule.deleteDevice(deviceId);
-      } catch (err) {
-        console.warn('[NativeBleService] deleteDeviceFromDb failed:', err);
-        return false;
-      }
+    try {
+      const DataModule = getDataModule();
+      return await DataModule.deleteDevice(deviceId);
+    } catch (err) {
+      console.warn('[NativeBleService] deleteDeviceFromDb failed:', err);
+      return false;
     }
-    return false;
   },
 
   /**
-   * Update device enabled status in SQLite database (Android only)
+   * Update device enabled status in SQLite database (Android only) - uses DataModule
    */
   async setDeviceEnabledInDb(deviceId: string, enabled: boolean): Promise<boolean> {
     console.log('[NativeBleService] setDeviceEnabledInDb:', deviceId, enabled);
-    if (Platform.OS === 'android' && AndroidModule) {
-      try {
-        // TurboModule: direct Promise return
-        return await AndroidModule.setDeviceEnabled(deviceId, enabled);
-      } catch (err) {
-        console.warn('[NativeBleService] setDeviceEnabledInDb failed:', err);
-        return false;
-      }
+    try {
+      const DataModule = getDataModule();
+      return await DataModule.setDeviceEnabled(deviceId, enabled);
+    } catch (err) {
+      console.warn('[NativeBleService] setDeviceEnabledInDb failed:', err);
+      return false;
     }
-    return false;
   },
 
   /**
-   * Update device last connected timestamp in SQLite database (Android only)
+   * Update device last connected timestamp in SQLite database (Android only) - uses DataModule
    */
   async updateLastConnectedInDb(deviceId: string, timestamp: number): Promise<boolean> {
     console.log('[NativeBleService] updateLastConnectedInDb:', deviceId, timestamp);
-    if (Platform.OS === 'android' && AndroidModule) {
-      try {
-        // TurboModule: direct Promise return
-        return await AndroidModule.updateDeviceLastConnected(deviceId, timestamp);
-      } catch (err) {
-        console.warn('[NativeBleService] updateLastConnectedInDb failed:', err);
-        return false;
-      }
+    try {
+      const DataModule = getDataModule();
+      return await DataModule.updateDeviceLastConnected(deviceId, timestamp);
+    } catch (err) {
+      console.warn('[NativeBleService] updateLastConnectedInDb failed:', err);
+      return false;
     }
-    return false;
   },
 };
 

@@ -31,41 +31,26 @@ import Svg, { Circle, ClipPath, Defs, G, Line, LinearGradient, Path, Rect, Stop,
 
 import { LineChartBackgroundBands } from '@/components/charts/LineChartBackgroundBands';
 import { useAuth } from '@/contexts/AuthContext';
-import type { BoracleMetricType, BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
+import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { apiCall } from '@/services/apiClient';
 import {
-  bucketForRange,
-  fillChartGaps,
-  processRawSeriesForChart,
-  type RawSeriesPoint
-} from '@/services/chartAggregation';
-import {
-  fetchBatchChartSeries,
-  fetchChartSeriesPerSource,
-  formatLocalISO,
-  fromBackendMetricKey,
-  granularityForRange,
   resolveChartSourceColor,
   type ChartDataPoint,
   type ChartSeriesPerSourceResponse,
-  type ChartSeriesResponse,
   type PerSourceBucketPoint,
   type PerSourceDataPoint
 } from '@/services/chartService';
-import { expoSqliteService } from '@/services/ExpoSqliteService';
-import { buildFromLatest, fetchLatestMetrics, getLatestTimestamp, type MetricLatestMap } from '@/services/vitalsService';
 import {
-  SOURCE_CONFIG,
-  resolveSourceKey,
+  getOrCreateSourceConfig,
+  resolveSourceKey
 } from '@/shared/constants/sourceColors';
 import { useSyncHub } from '@/shared/context/SyncHubContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
-import { dataVersion } from '@/shared/storage/DevSettings';
-import { getLocalResolutionEngine } from '@/shared/storage/LocalResolutionEngine';
-// Storage stub - no native dependencies
+// SqlitePayloadStore removed - using native module via useHealthData hook
 import { ExportReportModal } from './ExportReportModal';
-import { SwipeableRow } from './SwipeableRow';
+import { deleteManualEntry, insertManualEntry, useHealthData } from './native/useHealthData';
+import type { ChartMode } from './native/VitalsChartModule';
+// Storage stub - no native dependencies
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m' | '1y';
 type MetricKey =
@@ -87,7 +72,7 @@ type SeriesPoint = {
   unit: string;
   secondary?: string | number;
   note?: string;
-  dbId?: number;
+  dbId?: number | string;
   idempotencyKey?: string;
   // Range bar data (for bucket aggregations: 1w / 1m / 3m / 6m / 1y)
   min?: number;
@@ -100,7 +85,6 @@ type SeriesPoint = {
 // ─── Source Color Palette ──────────────────────────────────────────────────────
 
 // Source colors are now centralized in @/shared/constants/sourceColors
-// Import: `SOURCE_CONFIG` and `resolveSourceKey` from that file
 // ─── Metric Config ────────────────────────────────────────────────────────────
 
 type MetricConfig = {
@@ -153,8 +137,8 @@ const SECTIONS: { key: string; icon: keyof typeof MaterialIcons.glyphMap; labelV
 ];
 
 const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '3m', '6m', '1y'];
-const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '3m': '3 tháng', '6m': '6 tháng', '1y': '1 năm' };
-const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'Week', '1m': 'Month', '3m': '3 mo', '6m': '6 mo', '1y': '1 year' };
+const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '3m': '3 tháng', '6m': '6 tháng', '1y': 'Năm' };
+const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'Week', '1m': 'Month', '3m': '3 mo', '6m': '6 mo', '1y': 'Year' };
 
 // ─── Chart Type Helpers ───────────────────────────────────────────────────────
 
@@ -165,10 +149,8 @@ const CUMULATIVE_METRICS = new Set([
   'BASAL_ENERGY_BURNED', 'CYCLING_POWER',
 ] as const);
 
-/** Body composition metrics → disable Today, prefer area + latest */
+/** Body composition metrics → (kept for future use) */
 const BODY_METRICS = new Set([
-  'WEIGHT', 'HEIGHT', 'BODY_MASS_INDEX',
-  'LEAN_BODY_MASS', 'BODY_FAT_PERCENTAGE',
 ] as const);
 
 /** Continuous vitals → line + scatter + safe zone */
@@ -176,11 +158,13 @@ const CONTINUOUS_METRICS = new Set([
   'HEART_RATE', 'RESTING_HEART_RATE', 'WALKING_HEART_RATE_AVERAGE',
   'SPO2', 'TEMPERATURE', 'RESPIRATION_RATE',
   'HEART_RATE_VARIABILITY_SDNN', 'BLOOD_GLUCOSE',
+  'BLOOD_PRESSURE', 'BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC',
+  'WEIGHT', 'HEIGHT', 'BODY_MASS_INDEX',
+  'LEAN_BODY_MASS', 'BODY_FAT_PERCENTAGE',
 ] as const);
 
-/** Range vitals → blood pressure dual-line */
+/** Range vitals → blood pressure dual-line (kept for future use) */
 const RANGE_METRICS = new Set([
-  'BLOOD_PRESSURE', 'BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC',
 ] as const);
 
 type ChartStyle = 'line' | 'bar' | 'area' | 'range' | 'range-bar';
@@ -269,48 +253,33 @@ function startForRange(range: MetricRange): number | undefined {
     case '1w': return now - 7 * d;
     case '1m': return now - 30 * d;
     case '1y': return now - 365 * d;
-    case '3m': return now - 90 * d;
-    case '6m': return now - 180 * d;
-    case '1y': return now - 365 * d;
   }
-}
+};
 
 function windowForRange(range: MetricRange, offset: number): { since: number; until: number } {
   const now = new Date();
   const d = 86400000;
   if (range === '1d') {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
-    return { since: day.getTime(), until: day.getTime() + d };
+    // until = cuối ngày (23:59:59.999)
+    return { since: day.getTime(), until: day.getTime() + d - 1 };
   }
   if (range === '1w') {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const start = new Date(day.getFullYear(), day.getMonth(), day.getDate() - day.getDay() + offset * 7);
     const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
-    return { since: start.getTime(), until: end.getTime() };
+    return { since: start.getTime(), until: end.getTime() - 1 };
   }
   if (range === '1m') {
     // offset=0 → previous month; offset=-1 → 2 months ago; offset=1 → current month
     const start = new Date(now.getFullYear(), now.getMonth() + offset, 1);
     const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
-    return { since: start.getTime(), until: end.getTime() };
-  }
-  if (range === '3m') {
-    // Rolling 3-month block ending at the current month.
-    // Example in May: Mar-May, previous block: Dec-Feb.
-    const start = new Date(now.getFullYear(), now.getMonth() + offset * 3 - 2, 1);
-    const end = new Date(now.getFullYear(), now.getMonth() + offset * 3 + 1, 1);
-    return { since: start.getTime(), until: end.getTime() };
-  }
-  if (range === '6m') {
-    // Rolling 6-month block ending at the current month.
-    const start = new Date(now.getFullYear(), now.getMonth() + offset * 6 - 5, 1);
-    const end = new Date(now.getFullYear(), now.getMonth() + offset * 6 + 1, 1);
-    return { since: start.getTime(), until: end.getTime() };
+    return { since: start.getTime(), until: end.getTime() - 1 };
   }
   if (range === '1y') {
     const start = new Date(now.getFullYear() + offset, 0, 1);
     const end = new Date(now.getFullYear() + offset + 1, 0, 1);
-    return { since: start.getTime(), until: end.getTime() };
+    return { since: start.getTime(), until: end.getTime() - 1 };
   }
   const since = startForRange(range) ?? 0;
   return { since, until: Date.now() };
@@ -374,30 +343,6 @@ function formatAgo(ts: number | null, lang: 'vi' | 'en') {
   return lang === 'vi' ? `${Math.floor(s / 86400)}ngày trước` : `${Math.floor(s / 86400)}d ago`;
 }
 
-function getDateGroup(ts: number): string {
-  const d = new Date(ts);
-  const today = new Date();
-  const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
-  const ty = today.getFullYear(), tm = today.getMonth(), td = today.getDate();
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yy = yesterday.getFullYear(), ym = yesterday.getMonth(), yd = yesterday.getDate();
-
-  if (y === ty && m === tm && day === td) return 'TODAY';
-  if (y === yy && m === ym && day === yd) return 'YESTERDAY';
-  return `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-function getDateGroupLabel(group: string, lang: 'vi' | 'en'): string {
-  if (group === 'TODAY') return lang === 'vi' ? 'Hôm nay' : 'Today';
-  if (group === 'YESTERDAY') return lang === 'vi' ? 'Hôm qua' : 'Yesterday';
-  const [y, mo, d] = group.split('-');
-  const date = new Date(Number(y), Number(mo) - 1, Number(d));
-  return date.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', {
-    weekday: 'long', day: '2-digit', month: 'long', year: 'numeric',
-  });
-}
-
 function getNumericPayloadValue(payload: BoraclePayload | null): number | null {
   const value = payload?.payload?.value;
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -430,7 +375,6 @@ function buildDerivedBmiPayload(
 
   return {
     device_id: 'derived:bmi',
-    device_name: 'DERIVED',
     metric_type: 'BODY_MASS_INDEX' as BoraclePayload['metric_type'],
     payload: {
       value: bmi,
@@ -456,7 +400,6 @@ function buildDerivedBloodPressurePayload(
 
   return {
     device_id: 'derived:blood_pressure',
-    device_name: 'DERIVED',
     metric_type: 'BLOOD_PRESSURE' as BoraclePayload['metric_type'],
     payload: {
       value: Math.round((systolic + diastolic) / 2),
@@ -618,21 +561,6 @@ function buildPathFromDots(dots: { x: number; y: number }[]): string {
   return path;
 }
 
-// ─── Source Key Normalizer ─────────────────────────────────────────────────────
-
-function toSourceKey(src: string | null | undefined): string {
-  if (!src) return 'DEFAULT';
-  const upper = src.toUpperCase();
-  if (upper.includes('APPLE') || upper.includes('HEALTHKIT') || upper.includes('HEALTH_KIT')) return 'HEALTH_KIT';
-  if (upper.includes('HEALTH_CONNECT')) return 'HEALTH_CONNECT';
-  if (upper.includes('POLAR') || upper.includes('HR10')) return 'POLAR_H10';
-  if (upper.includes('WEARABLE')) return 'BLE';
-  if (upper.includes('BLE') && !upper.includes('POLAR')) return 'BLE';
-  if (upper.includes('MANUAL')) return 'MANUAL_ENTRY';
-  if (upper.includes('DERIVED')) return 'DERIVED';
-  return 'DEFAULT';
-}
-
 // ─── Notebook Metric Row
 
 function VitalChart({
@@ -647,12 +575,10 @@ function VitalChart({
   periodOffset,
   onSwipeLeft,
   onSwipeRight,
-  comparisonMode,
   perSourceForKey,
   allAggregate,
-  focusedSource,
-  setFocusedSource,
   sourceFilter,
+  viewMode,
   chartFadeAnim,
 }: {
   points: ChartDataPoint[];
@@ -666,17 +592,16 @@ function VitalChart({
   periodOffset: number;
   onSwipeLeft?: () => void;
   onSwipeRight?: () => void;
-  comparisonMode?: boolean;
   perSourceForKey?: ChartSeriesPerSourceResponse | null;
-  /** In comparison mode: the unfiltered ALL/combined aggregate (from regular API, same as Tổng quát tab).
-   *  Used to render the ALL bar in gray at full opacity when focusedSource='ALL_COMBINED'. */
+  /** The unfiltered ALL/combined aggregate for rendering ALL bar. */
   allAggregate?: ChartDataPoint[] | null;
-  focusedSource?: string | null;
-  setFocusedSource?: (src: string | null) => void;
   sourceFilter?: string;
+  /** View mode: 'ALL' = combined, 'BY_SOURCE' = per-source separate view */
+  viewMode?: 'ALL' | 'BY_SOURCE';
   chartFadeAnim?: Animated.Value;
 }) {
   const isDark = useColorScheme() === 'dark';
+  const effectiveViewMode = viewMode ?? 'ALL';
   const chartStyle = chartStyleFor(config.key, range);
   const isBarChart = chartStyle === 'bar';
   const isRangeBarChart = chartStyle === 'range-bar';
@@ -718,6 +643,16 @@ function VitalChart({
 
   // Fixed Y-axis bounds for range-bar charts (consistent, not data-driven)
   const FIXED_Y: Record<string, { lo: number; hi: number }> = {
+    // Cumulative metrics (bar chart): always start from 0
+    STEP_COUNT: { lo: 0, hi: 10000 },
+    ACTIVE_ENERGY_BURNED: { lo: 0, hi: 1000 },
+    DISTANCE_WALKING_RUNNING: { lo: 0, hi: 15000 },
+    DISTANCE_CYCLING: { lo: 0, hi: 50000 },
+    FLIGHTS_CLIMBED: { lo: 0, hi: 50 },
+    EXERCISE_TIME: { lo: 0, hi: 120 },
+    BASAL_ENERGY_BURNED: { lo: 0, hi: 3000 },
+    CYCLING_POWER: { lo: 0, hi: 1500 },
+    // Continuous metrics
     HEART_RATE: { lo: 0, hi: 200 },
     RESTING_HEART_RATE: { lo: 0, hi: 200 },
     WALKING_HEART_RATE_AVERAGE: { lo: 0, hi: 200 },
@@ -799,9 +734,9 @@ function VitalChart({
       } else if (range === '1w') {
         return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
       } else if (range === '1m') {
-        return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short' });
+        return lang === 'vi' ? `${d.getDate()}` : `${d.getDate()}`;
       } else if (range === '1y') {
-        return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' });
+        return lang === 'vi' ? `${d.getMonth() + 1}` : `${d.getMonth() + 1}`;
       } else if (range === '3m' || range === '6m') {
         return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' });
       } else {
@@ -826,7 +761,7 @@ function VitalChart({
         : isMonthly ? validPoints.slice(-31)
         : validPoints;
       const sampleCount = Math.min(maxDays, weeklyValidPoints.length);
-      
+
       if (isMonthly) {
         // Monthly: show day labels in blocks (1,2,3...hide...28,29,30,31)
         const showEvery = 5; // Show every 5th day (1,6,11,16,21,26,31)
@@ -859,7 +794,7 @@ function VitalChart({
           });
         }
       } else if (isYearly) {
-        // Yearly: show 12 months fixed (Jan, Feb, Mar...)
+        // Yearly: show 12 months
         for (let month = 0; month < 12; month++) {
           const idx = month;
           if (idx < weeklyValidPoints.length) {
@@ -875,7 +810,7 @@ function VitalChart({
           }
         }
       } else if (isWeekly) {
-        // Weekly: show 7 days fixed
+        // Weekly: show 7 days
         for (let day = 0; day < 7; day++) {
           const idx = day;
           if (idx < weeklyValidPoints.length) {
@@ -891,7 +826,7 @@ function VitalChart({
           }
         }
       } else {
-        // Other ranges: evenly spaced based on data
+        // 1d or other ranges: use xForBucket like bars
         const step = Math.max(1, Math.floor(weeklyValidPoints.length / sampleCount));
         for (let i = 0; i < weeklyValidPoints.length && labels.length < sampleCount; i += step) {
           const pt = weeklyValidPoints[i];
@@ -1016,7 +951,7 @@ function VitalChart({
             value: closestPt.avg!,
             label: `${ptDay} ${ptDate.toLocaleDateString('vi-VN', { month: 'short' })}`,
             source: closestPt.topSource ?? '?',
-            sourceKey: toSourceKey(closestPt.topSource ?? 'DEFAULT'),
+            sourceKey: closestPt.topSource ?? 'DEFAULT',
             unit: config.unitVi,
             secondary: undefined,
             count: closestPt.count,
@@ -1107,18 +1042,21 @@ function VitalChart({
 
           {/* ─── Line / Area Chart ─────────────────────────────────────────── */}
           {!isBarChart && !isRangeBarChart && ((): React.ReactNode => {
-            const nonComparison = !comparisonMode;
-            const perSrcBuckets = comparisonMode ? (perSourceForKey?.points ?? [] as PerSourceBucketPoint[]) : [];
-            const hasPerSource = !!(comparisonMode && perSourceForKey?.points?.some((pt) => pt.sources && pt.sources.length > 0));
+            const perSrcBuckets = perSourceForKey?.points ?? [] as PerSourceBucketPoint[];
+            const hasPerSource = !!(perSourceForKey?.points?.some((pt) => pt.sources && pt.sources.length > 0));
+            // Hiển thị per-source lines khi:
+            // 1. user chọn 1 source cụ thể (sourceFilter !== 'ALL'), HOẶC
+            // 2. đang ở chế độ BY_SOURCE (effectiveViewMode='BY_SOURCE') và có per-source data
+            const showPerSourceLines = hasPerSource && (sourceFilter !== 'ALL' || effectiveViewMode === 'BY_SOURCE');
             const uh = height - pad * 2;
 
-            // In comparison mode with per-source data: render one line per source
-            if (hasPerSource) {
+            // Chỉ render per-source lines khi user chọn source cụ thể hoặc ở BY_SOURCE mode
+            if (showPerSourceLines) {
               const allSources = new Map<string, { bucket: string; avg: number | null; gap: boolean }[]>();
               for (const bucketPt of perSrcBuckets) {
                 if (!bucketPt.sources) continue;
                 for (const srcPt of bucketPt.sources) {
-                  const srcKey = toSourceKey(srcPt.source);
+                  const srcKey = srcPt.source;
                   if (!allSources.has(srcKey)) allSources.set(srcKey, []);
                   allSources.get(srcKey)!.push({ bucket: bucketPt.bucket, avg: srcPt.avg, gap: bucketPt.gap });
                 }
@@ -1138,8 +1076,7 @@ function VitalChart({
                     if (srcDots.length < 2) return null;
                     const srcLinePath = buildPathFromDots(srcDots);
                     const srcAreaPath = `${srcLinePath} L${srcDots[srcDots.length - 1].x.toFixed(1)},${(pad + uh).toFixed(1)} L${srcDots[0].x.toFixed(1)},${(pad + uh).toFixed(1)} Z`;
-                    const isFocusedSrc = focusedSource === srcKey;
-                    const opacity = focusedSource == null || focusedSource === 'ALL_COMBINED' ? 0.85 : isFocusedSrc ? 1 : 0.15;
+                    const opacity = 0.85; // Always show with full opacity
                     return (
                       <Fragment key={`src-line-${srcKey}`}>
                         <Path d={srcAreaPath} fill={srcColor} opacity={opacity * 0.12} clipPath="url(#chartYClip)" />
@@ -1174,21 +1111,11 @@ function VitalChart({
           {/* ─── Range Bar Chart (1w / 1m / 3m / 6m / 1y — continuous vitals) ────────── */}
           {/* Spec: vitals_heart_rate.md §2.2 — MIN→MAX vertical bar with AVG marker */}
           {isRangeBarChart && ((): React.ReactNode => {
-            // Non-comparison mode: points = regular aggregate, simple render.
-            // Comparison mode:
-            //   - points = regular API aggregate (same as Tổng quát tab) — used for the ALL bar in gray
-            //   - allAggregate = same as points, unfiltered — ALL bar data source
-            //   - perSourceForKey.points[].sources[] = per-source overlay bars (colored)
-            const nonComparison = !comparisonMode;
-            // In comparison mode, use per-source data for the overlay bars.
-            const perSrcBuckets = comparisonMode ? (perSourceForKey?.points ?? [] as PerSourceBucketPoint[]) : [];
-            const hasPerSource = !!(comparisonMode && perSourceForKey?.points?.some((pt) => pt.sources && pt.sources.length > 0));
+            // Use per-source data for overlay bars
+            const perSrcBuckets = perSourceForKey?.points ?? [] as PerSourceBucketPoint[];
+            const hasPerSource = !!(perSourceForKey?.points?.some((pt) => pt.sources && pt.sources.length > 0));
 
-            // ALL bar data: in comparison mode, use allAggregate (regular API data = Tổng quát).
-            // In non-comparison, use points.
-            const allData: ChartDataPoint[] = nonComparison
-              ? (points as ChartDataPoint[])
-              : (allAggregate ?? points as ChartDataPoint[]);
+            const allData: ChartDataPoint[] = allAggregate ?? points as ChartDataPoint[];
             const validAll = allData.filter((pt) => !pt.gap);
             if (validAll.length === 0) return null;
 
@@ -1223,32 +1150,23 @@ function VitalChart({
               const isSelected = selectedPoint != null &&
                 Math.abs(bucketTs - selectedPoint.ts) < selectionThreshold;
 
-              // In comparison mode, dim the ALL bar (shown in gray, semi-transparent)
-              // unless the user has focused it (focusedSource='ALL_COMBINED').
-              // When a specific source is focused: only show bar if bucket's topSource matches,
-              // using that source's color at full opacity. Non-matching buckets are hidden.
-              // When no specific source is focused (null): show ALL bars in ghost mode (0.18 opacity).
-              const allFocused = focusedSource === 'ALL_COMBINED';
-              const hasFocusedSrc = focusedSource && focusedSource !== 'ALL_COMBINED';
-              const topSrcKey = toSourceKey(pt.topSource ?? 'DEFAULT');
-              const matchesFocused = hasFocusedSrc && topSrcKey === focusedSource;
-              // In ghost mode (no focused source): all bars at 0.18 with their actual source colors.
-              // In focused source mode: matching bars at 1.0, non-matching at 0.
-              const allOpacity = nonComparison
-                ? (isSelected ? 0.95 : 0.88)
-                : (isSelected && allFocused ? 0.95 : (allFocused ? 0.88 : hasFocusedSrc ? (matchesFocused ? 1.0 : 0) : 0.18));
-              // ALL bar color: use focused source color only when a specific source is selected and matches.
-              // Otherwise use the bucket's actual topSource color (or gray in ALL_COMBINED mode).
-              const allBarColor = hasFocusedSrc && matchesFocused
-                ? resolveChartSourceColor(focusedSource)
-                : (allFocused ? '#94a3b8' : (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent));
+              // BY_SOURCE mode: filter by sourceFilter
+              const topSrcKey = pt.topSource ?? 'DEFAULT';
+              // Khi sourceFilter='ALL': hiển thị tất cả bars; khi chọn device cụ thể: chỉ hiển thị device đó
+              const matchesSource = sourceFilter === 'ALL' || topSrcKey === sourceFilter;
+              // Always show bars (opacity doesn't need to hide bars since other sources won't be in data)
+              const allOpacity = isSelected ? 0.95 : 0.88;
+              // Bar color: use source color if source matches filter
+              const allBarColor = sourceFilter === 'ALL'
+                ? (pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent)
+                : (matchesSource ? resolveChartSourceColor(sourceFilter) : config.accent);
 
               const allSeriesPt: SeriesPoint = {
                 ts: bucketTs,
                 value: pt.avg ?? ((allMin + allMax) / 2),
                 label: '',
                 source: pt.topSource ?? 'ALL',
-                sourceKey: toSourceKey(pt.topSource ?? 'DEFAULT'),
+                sourceKey: pt.topSource ?? 'DEFAULT',
                 unit: lang === 'vi' ? config.unitVi : config.unitEn,
                 min: allMin,
                 max: allMax,
@@ -1257,7 +1175,7 @@ function VitalChart({
                 isRangeBar: true,
               };
 
-              const rawPt: PerSourceBucketPoint | null = comparisonMode ? (perSrcBuckets.find((b) => b.bucket === pt.bucket) ?? null) : null;
+              const rawPt: PerSourceBucketPoint | null = perSrcBuckets.find((b) => b.bucket === pt.bucket) ?? null;
 
               const handlePress = () => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1265,8 +1183,6 @@ function VitalChart({
                   onSelectPoint(null);
                 } else {
                   onSelectPoint(allSeriesPt);
-                  if (nonComparison) return;
-                  setFocusedSource?.('ALL_COMBINED');
                 }
               };
 
@@ -1313,9 +1229,6 @@ function VitalChart({
                           onSelectPoint(null);
                         } else {
                           onSelectPoint(allSeriesPt);
-                          if (nonComparison) return;
-                          // Keep focused source when tapping a bar; only ALL_COMBINED mode switches to ALL
-                          if (!hasFocusedSrc) setFocusedSource?.('ALL_COMBINED');
                         }
                       }}
                     />
@@ -1330,8 +1243,6 @@ function VitalChart({
                             onSelectPoint(null);
                           } else {
                             onSelectPoint(allSeriesPt);
-                            if (nonComparison) return;
-                            if (!hasFocusedSrc) setFocusedSource?.('ALL_COMBINED');
                           }
                         }}
                       />
@@ -1345,20 +1256,14 @@ function VitalChart({
                     </G>
                   )}
 
-                  {/* Per-source overlay bars — comparison mode only.
-                      Each source gets its own bar position to avoid overlap. */}
-                  {hasPerSource && rawPt?.sources
+                  {/* Per-source overlay bars */}
+                  {hasPerSource && rawPt?.sources && sourceFilter !== 'DEFAULT'
                     ? ((): React.ReactNode => {
-                        const srcs = [...rawPt.sources];
-                        const numSources = srcs.length;
-                        // Put the focused source last so it renders on top (tap priority)
-                        srcs.sort((a, b) => {
-                          const normA = toSourceKey(a.source);
-                          const normB = toSourceKey(b.source);
-                          if (focusedSource === normA && focusedSource !== normB) return 1;
-                          if (focusedSource === normB && focusedSource !== normA) return -1;
-                          return 0;
+                        const srcs = [...rawPt.sources].filter((s) => {
+                          return sourceFilter === 'ALL' || s.source === sourceFilter;
                         });
+                        if (srcs.length === 0) return null;
+                        const numSources = srcs.length;
                         return srcs.map((src: PerSourceDataPoint, si: number) => {
                           const sMin = src.min ?? src.avg;
                           const sMax = src.max ?? src.avg;
@@ -1366,8 +1271,7 @@ function VitalChart({
                           const sMinY = calcY(sMin);
                           const sMaxY = calcY(sMax);
                           const sBarH = Math.max(2, sMinY - sMaxY);
-                          const normalizedSrc = toSourceKey(src.source);
-                          const isFocusedSource = focusedSource === normalizedSrc;
+                          const normalizedSrc = src.source;
                           
                           // Distribute bars evenly across slot width
                           const totalGap = slotW * 0.08; // 8% total gap
@@ -1376,12 +1280,7 @@ function VitalChart({
                           const sBarX = cellX + (si * sBarW) + (totalGap / 2);
                           
                           const sColor = resolveChartSourceColor(normalizedSrc);
-                          let opacity = isFocusedSource ? 1 : 0.85;
-                          if (focusedSource === 'ALL_COMBINED') {
-                            opacity = 0.22;
-                          } else if (focusedSource !== null && focusedSource !== normalizedSrc) {
-                            opacity = 0.15;
-                          }
+                          const opacity = sourceFilter !== 'ALL' ? 0.88 : 0.85;
                           const isSrcSelected = selectedPoint != null &&
                             selectedPoint.source === normalizedSrc &&
                             Math.abs(bucketTs - selectedPoint.ts) < (range === '1m' ? 86400000 : range === '1y' ? 30 * 86400000 : 3600000);
@@ -1411,7 +1310,6 @@ function VitalChart({
                                       onSelectPoint(null);
                                     } else {
                                       onSelectPoint(srcPt);
-                                      setFocusedSource?.(normalizedSrc);
                                     }
                                   }}
                                 />
@@ -1426,14 +1324,13 @@ function VitalChart({
                                         onSelectPoint(null);
                                       } else {
                                         onSelectPoint(srcPt);
-                                        setFocusedSource?.(normalizedSrc);
                                       }
                                     }}
                                   />
                                   <Circle
                                     cx={centerX}
                                     cy={sMinY}
-                                    r={isFocusedSource ? 5.5 : 3.5}
+                                    r={3.5}
                                     fill={sColor}
                                     opacity={opacity}
                                   />
@@ -1456,19 +1353,90 @@ function VitalChart({
             const isWeekly = range === '1w';
             const isMonthly = range === '1m';
             const isYearly = range === '1y';
-            const maxItems = isWeekly ? 7 : isMonthly ? 31 : isYearly ? 12 : points.length;
+            const expectedSlots = isWeekly ? 7 : isMonthly ? 31 : isYearly ? 12 : 24;
             const filteredPoints = range === '1w' ? points.slice(-7) : range === '1m' ? points.slice(-31) : range === '1y' ? points.slice(-12) : points;
+            const totalBars = filteredPoints.length;
+            // Cap bar width based on expected slots to prevent overlap
+            const maxBarWidth = 36;
+            const minBarWidth = 10;
+            const barSlotW = Math.max(minBarWidth, Math.min(maxBarWidth, (expandedUw / expectedSlots) - 6));
             return filteredPoints.map((pt, i) => {
               if (pt.gap || pt.avg == null) return null;
-              const totalLen = Math.min(maxItems, filteredPoints.length);
-              const slotW = Math.max(4, expandedUw / Math.max(1, totalLen) - 2);
-              const x = xForBucket(pt.bucket) - slotW / 2;
+              // Position bars at their actual time positions using xForBucket
+              const centerX = xForBucket(pt.bucket);
+              const x = centerX - barSlotW / 2;
+              const chartTop = pad;
+              const chartH = height - pad * 2;
               const barH = Math.max(1, ((pt.avg - yLo) / ySpan) * (height - pad * 2));
               const barY = pad + (height - pad * 2) - barH;
               const barColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
+              const bucketTs = new Date(pt.bucket).getTime();
+              const isSelected = selectedPoint && bucketTs === selectedPoint.ts;
+              const barSeriesPt = {
+                ts: bucketTs,
+                value: pt.avg!,
+                label: '',
+                source: pt.topSource ?? '?',
+                sourceKey: pt.topSource ?? 'DEFAULT',
+                unit: config.unitVi,
+                count: pt.count ?? 1,
+                min: pt.min ?? undefined,
+                max: pt.max ?? undefined,
+              };
               return (
                 <Fragment key={i}>
-                  <Rect x={x} y={barY} width={slotW} height={barH} fill={barColor} opacity={0.8} rx={3} />
+                  {/* Full-height invisible tap cell */}
+                  <Rect
+                    x={x} y={chartTop}
+                    width={barSlotW} height={chartH}
+                    fill="transparent"
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      if (isSelected) {
+                        onSelectPoint(null);
+                      } else {
+                        onSelectPoint(barSeriesPt);
+                      }
+                    }}
+                  />
+
+                  {/* Selection highlight */}
+                  {isSelected && (
+                    <Rect
+                      x={x} y={chartTop}
+                      width={barSlotW} height={chartH}
+                      fill={isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)'}
+                    />
+                  )}
+
+                  {/* Vertical selection line */}
+                  {isSelected && (
+                    <Line
+                      x1={centerX} y1={pad}
+                      x2={centerX} y2={height - pad}
+                      stroke={isDark ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.12)'}
+                      strokeWidth={1}
+                      strokeDasharray="4 3"
+                    />
+                  )}
+
+                  {/* Bar */}
+                  <Rect
+                    x={x} y={barY}
+                    width={barSlotW}
+                    height={barH}
+                    fill={barColor}
+                    opacity={0.8}
+                    rx={3}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      if (isSelected) {
+                        onSelectPoint(null);
+                      } else {
+                        onSelectPoint(barSeriesPt);
+                      }
+                    }}
+                  />
                 </Fragment>
               );
             });
@@ -1559,7 +1527,7 @@ function VitalChart({
             const x = pad + ptT * expandedUw;
             const y = calcY(pt.avg!);
             const ptSrc = pt.topSource ?? 'DEFAULT';
-            const ptSrcKey = toSourceKey(ptSrc);
+            const ptSrcKey = ptSrc;
             const srcColor = pt.topSource ? resolveChartSourceColor(pt.topSource) : config.accent;
             const isSelected = selectedPoint && new Date(pt.bucket).getTime() === selectedPoint.ts;
             const r = isSelected ? 7 : 4;
@@ -1616,7 +1584,9 @@ function VitalChart({
           const srcColor = selectedPoint.sourceKey !== 'DEFAULT'
             ? resolveChartSourceColor(selectedPoint.sourceKey)
             : config.accent;
-          const srcInfo = SOURCE_CONFIG[selectedPoint.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
+          const srcInfo = selectedPoint.sourceKey !== 'DEFAULT'
+            ? getOrCreateSourceConfig(selectedPoint.sourceKey)
+            : { color: config.accent, bgColor: 'transparent', labelVi: 'Mặc định', labelEn: 'Default', hue: 0 };
 
           if (isRange) {
             // Range bar: find the bucket index and compute bar x position
@@ -1764,7 +1734,7 @@ function MetricNotebookRow({
   const isDark = useColorScheme() === 'dark';
   const extracted = payload ? getMetricValue(config.key, payload) : null;
   const hasData = extracted?.value != null;
-  const srcInfo = payload ? SOURCE_CONFIG[resolveSourceKey(payload)] ?? SOURCE_CONFIG.DEFAULT : null;
+  const srcInfo = payload ? getOrCreateSourceConfig(resolveSourceKey(payload)) : null;
 
   return (
     <Pressable
@@ -2197,7 +2167,7 @@ function ManualEntrySheet({
 
             {/* Source indicator */}
             <View style={styles.sheetSourceRow}>
-              <View style={[styles.srcDotSm, { backgroundColor: SOURCE_CONFIG.MANUAL_ENTRY.color }]} />
+              <View style={[styles.srcDotSm, { backgroundColor: getOrCreateSourceConfig('MANUAL_ENTRY').color }]} />
               <Text style={[styles.sheetSourceText, { color: isDark ? '#475569' : '#94a3af' }]}>
                 {lang === 'vi' ? 'Nguồn: Nhập tay' : 'Source: Manual Entry'}
               </Text>
@@ -2374,39 +2344,94 @@ function StatsRow({ chartPoints, config, lang }: { chartPoints: ChartDataPoint[]
     { label: lang === 'vi' ? 'Cao' : 'Max',  value: hi,  color: '#f59e0b' },
   ];
 
+  const frac = ['TEMPERATURE', 'WEIGHT', 'BLOOD_GLUCOSE', 'BODY_MASS_INDEX', 'LEAN_BODY_MASS'].includes(config.key) ? 1 : 0;
+  const unit = lang === 'vi' ? config.unitVi : config.unitEn;
+
   return (
     <View style={styles.statsRow}>
       {pills.map((p) => (
         <View key={p.label} style={[styles.statPill, { backgroundColor: isDark ? '#172033' : '#ffffff', borderColor: isDark ? '#27344a' : '#e2e8f0' }]}>
           <Text style={[styles.statLabel, { color: isDark ? '#475569' : '#94a3af' }]}>{p.label}</Text>
           <Text style={[styles.statValue, { color: p.color }]}>
-            {formatValue(config.key, p.value, null, config, lang)}
+            {p.value.toLocaleString(lang === 'vi' ? 'vi-VN' : 'en-US', { minimumFractionDigits: frac, maximumFractionDigits: frac })}
           </Text>
+          <Text style={[styles.statUnit, { color: p.color }]}>{unit}</Text>
         </View>
       ))}
     </View>
   );
 }
 
-// ─── Source Legend ────────────────────────────────────────────────────────────
+// ─── Source Filter (Clickable) ─────────────────────────────────────────────────
 
-function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' }) {
+function SourceFilterChips({
+  sourcesWithInfo,
+  selectedFilter,
+  onFilterChange,
+  lang,
+  includeAll = true,
+}: {
+  sourcesWithInfo: Array<{ deviceId: string; name: string; deviceType: string | null }>;
+  selectedFilter: string;
+  onFilterChange: (filter: string) => void;
+  lang: 'vi' | 'en';
+  includeAll?: boolean;
+}) {
   const isDark = useColorScheme() === 'dark';
-  const unique = [...new Set(sources)];
-  if (unique.length <= 1) return null;
+  if (sourcesWithInfo.length === 0) return null;
+
+  // Build filter list: ALL + sources from database
+  const filters = includeAll
+    ? [{ deviceId: 'ALL', name: lang === 'vi' ? 'Tất cả' : 'All', deviceType: null }, ...sourcesWithInfo]
+    : sourcesWithInfo;
+
   return (
-    <View style={styles.legendRow}>
-      {unique.map((key) => {
-        const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
-        return (
-          <View key={key} style={styles.legendItem}>
-            <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
-            <Text style={[styles.legendText, { color: isDark ? '#64748b' : '#64748b' }]}>
-              {lang === 'vi' ? src.labelVi : src.labelEn}
-            </Text>
-          </View>
-        );
-      })}
+    <View style={styles.sourceFilterWrap}>
+      <Text style={[styles.sourceFilterLabel, { color: isDark ? '#64748b' : '#64748b' }]}>
+        {lang === 'vi' ? 'Lọc theo thiết bị:' : 'Filter by device:'}
+      </Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sourceFilterRow}>
+        {filters.map((filter) => {
+          const isSelected = filter.deviceId === selectedFilter;
+          const src = filter.deviceId !== 'ALL' ? getOrCreateSourceConfig(filter.deviceId) : null;
+          const displayName = filter.deviceId === 'ALL'
+            ? (lang === 'vi' ? 'Tất cả' : 'All')
+            : (filter.name || filter.deviceId);
+          return (
+            <Pressable
+              key={filter.deviceId}
+              onPress={() => onFilterChange(filter.deviceId)}
+              style={[
+                styles.sourceFilterChip,
+                {
+                  backgroundColor: isSelected
+                    ? (src?.color ?? (isDark ? '#3b82f6' : '#2563eb'))
+                    : (isDark ? '#1e293b' : '#f1f5f9'),
+                  borderColor: isSelected
+                    ? (src?.color ?? (isDark ? '#3b82f6' : '#2563eb'))
+                    : (isDark ? '#334155' : '#e2e8f0'),
+                },
+              ]}
+            >
+              {src && (
+                <View style={[styles.srcDotSm, { backgroundColor: src.color, marginRight: 6 }]} />
+              )}
+              <Text
+                style={[
+                  styles.sourceFilterText,
+                  {
+                    color: isSelected
+                      ? '#ffffff'
+                      : (isDark ? '#94a3b8' : '#64748b'),
+                  },
+                ]}
+              >
+                {displayName}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
     </View>
   );
 }
@@ -2499,7 +2524,7 @@ const { width: SCREEN_W } = Dimensions.get('window');
 
 export default function VitalsScreen() {
   const { language } = useAppPreferences();
-  const { isLoading: authLoading, isLoggedIn, user } = useAuth();
+  useAuth(); // Keep auth context alive
   const { networkStatus, forceSync } = useSyncHub();
   const params = useLocalSearchParams<{ metricKey?: string }>();
   const colorScheme = useColorScheme();
@@ -2507,14 +2532,7 @@ export default function VitalsScreen() {
   const lang: 'vi' | 'en' = language === 'vi' ? 'vi' : 'en';
   const insets = useSafeAreaInsets();
 
-  const store = useMemo(() => new SqlitePayloadStore(), []);
-  const engine = useMemo(() => {
-    // LocalResolutionEngine is a singleton, init is idempotent
-    void getLocalResolutionEngine().catch((e) => {
-      console.warn('[VitalsScreen] LocalResolutionEngine init failed:', e);
-    });
-    return null; // engine accessed via getLocalResolutionEngine() async
-  }, []);
+  const engine = null;
   const routeMetricKey = typeof params.metricKey === 'string' ? params.metricKey : 'HEART_RATE';
   const selectedKey = METRICS.some((m) => m.key === routeMetricKey)
     ? (routeMetricKey as MetricKey)
@@ -2522,15 +2540,17 @@ export default function VitalsScreen() {
 
   const [range, setRange] = useState<MetricRange>('1d');
   const [periodOffset, setPeriodOffset] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [showManual, setShowManual] = useState(false);
   const [editingPoint, setEditingPoint] = useState<SeriesPoint | null>(null);
   const [selectedPoint, setSelectedPoint] = useState<SeriesPoint | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [showExportModal, setShowExportModal] = useState(false);
+  // View mode: 'ALL' = combined view, 'BY_SOURCE' = per-source separate view
+  const [viewMode, setViewMode] = useState<'ALL' | 'BY_SOURCE'>('ALL');
+  // Debug state
+  const [showDebugPanel, setShowDebugPanel] = useState(false);
+  const [debugTapCount, setDebugTapCount] = useState(0);
 
   // Fade animation for range/filter transitions
   const chartFadeAnim = useRef(new Animated.Value(1)).current;
@@ -2548,702 +2568,119 @@ export default function VitalsScreen() {
     }
   }, [range, sourceFilter, chartFadeAnim]);
 
-  const [latestByKey, setLatestByKey] = useState<Partial<Record<MetricKey, BoraclePayload | null>>>({});
-  const [seriesByKey, setSeriesByKey] = useState<Partial<Record<MetricKey, SeriesPoint[]>>>({});
-  // BE raw series points for history display (separate from SQLite seriesByKey)
-  const [apiRawSeriesByKey, setApiRawSeriesByKey] = useState<Partial<Record<MetricKey, SeriesPoint[]>>>({});
-  // API-sourced processed chart data. All ranges try API first when online.
-  const [apiSeriesByKey, setApiSeriesByKey] = useState<Partial<Record<MetricKey, ChartSeriesResponse | null>>>({});
-  // SQLite aggregated chart data (Hôm nay 1d / Tuần 1w) — live/offline fallback.
-  const [localAggByKey, setLocalAggByKey] = useState<Partial<Record<MetricKey, ChartDataPoint[]>>>({});
-  // Raw history points filtered by current range window + source filter.
-  // Loaded alongside chart data so history always matches the chart's time range.
-  const [historyData, setHistoryData] = useState<SeriesPoint[]>([]);
-  const [apiLoading, setApiLoading] = useState(false);
-  const [localAggLoading, setLocalAggLoading] = useState(false);
-  const [localAggError, setLocalAggError] = useState<string | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
+  // Convert MetricRange → ChartMode for native module
+  const chartMode: ChartMode = (() => {
+    if (range === '1d') return 'DAY';
+    if (range === '1w') return 'WEEK';
+    if (range === '1m' || range === '3m' || range === '6m') return 'MONTH';
+    if (range === '1y') return 'YEAR';
+    return 'DAY';
+  })();
 
-  // Dev mode: force all ranges through SQLite (Local BE) instead of backend API.
-  // Polled via focus effect so toggle in DeveloperModeSection takes effect immediately.
-  const [devOverlay, setDevOverlay] = useState(false);
-  const [devGaps, setDevGaps] = useState(false);
-  const [devVerbose, setDevVerbose] = useState(false);
-  const [devSimError, setDevSimError] = useState(false);
-  const [showDebugPanel, setShowDebugPanel] = useState(false);
-  const [debugTapCount, setDebugTapCount] = useState(0);
+  // Compute timestamp for native module (apply periodOffset)
+  const windowTimestamp = useMemo(() => {
+    const { since, until } = windowForRange(range, periodOffset);
+    // For non-DAY modes, use the center of the window
+    if (range === '1d') return since;
+    return Math.floor((since + until) / 2);
+  }, [range, periodOffset]);
 
-  // Force SQLite mode always - disable API calls for faster performance
-  const devForceSQLite = true;
+  // Metric config — declared before useHealthData to avoid temporal dead zone
+  const config = METRICS.find((m) => m.key === selectedKey) ?? METRICS[0];
 
-  // Clear local SQLite caches when dev dataVersion changes (e.g. after seed/clear/reset)
-  useEffect(() => {
-    let lastVersion = dataVersion;
-    const clearId = setInterval(() => {
-      if (dataVersion !== lastVersion) {
-        lastVersion = dataVersion;
-        setLocalAggByKey({});
-        setLocalPerSourceCache({});
-        setPerSourceCache({});
-      }
-    }, 500);
-    return () => clearInterval(clearId);
-  }, []);
-  // Tracks whether loadApiChart() has resolved for the current range/offset.
-  // false = haven't tried yet OR range changed, so we show shimmer instead of chart.
-  const [apiResolved, setApiResolved] = useState(false);
+  // Native Module data loading - thay thế hoàn toàn loadLocalAggregatedChart + loadHistoryData
+  const {
+    isLoadingChart,
+    isLoadingHistory,
+    isLoadingSources,
+    chartError,
+    historyError,
+    sourcesError,
+    chartData,
+    chartResult,
+    activeSources,
+    activeSourcesWithInfo,
+    historySummary,
+    historyDetail,
+    selectedBlock,
+    refresh,
+    loadHistoryDetail,
+    clearHistoryDetail,
+  } = useHealthData({
+    metricKey: selectedKey,
+    mode: chartMode,
+    timestamp: windowTimestamp,
+    deviceId: sourceFilter === 'ALL' ? null : sourceFilter,
+  });
 
-  // ─── Per-Source / Comparison Mode State ─────────────────────────────────────
-  // Comparison Mode: X-Ray / So sánh thiết bị — overlay multiple sources
-  // on the same chart using the /by-source endpoint from the backend.
-  const [comparisonMode, setComparisonMode] = useState(false);
-  const [perSourceCache, setPerSourceCache] = useState<Partial<Record<MetricKey, ChartSeriesPerSourceResponse | null>>>({});
-  // Per-source data from SQLite (Local BE) — used when devForceSQLite is ON
-  const [localPerSourceCache, setLocalPerSourceCache] = useState<Partial<Record<MetricKey, PerSourceBucketPoint[] | null>>>({});
-  const [perSourceLoading, setPerSourceLoading] = useState(false);
-  // focusedSource: when user taps a source legend, highlight only that source
-  const [focusedSource, setFocusedSource] = useState<string | null>(null);
+  const localAggForKey = useMemo(() => chartData, [chartData]);
+
+  // History display data - derived from historySummary
+  const historyData = useMemo((): SeriesPoint[] => {
+    return historySummary.map((block) => ({
+      ts: block.timestamp,
+      value: block.avg,
+      label: '',
+      source: '',
+      sourceKey: '',
+      unit: lang === 'vi' ? config.unitVi : config.unitEn,
+      min: block.min,
+      max: block.max,
+      count: block.count,
+    }));
+  }, [historySummary, lang, config]);
 
   const chartW = Math.min(SCREEN_W - 64, 480);
   const chartH = 280;
 
-  const config = METRICS.find((m) => m.key === selectedKey) ?? METRICS[0];
-  const series = useMemo(() => seriesByKey[selectedKey] ?? [], [selectedKey, seriesByKey]);
-  const latest = latestByKey[selectedKey] ?? null;
-  const effectiveSourceFilter = comparisonMode && focusedSource && focusedSource !== 'ALL_COMBINED'
-    ? focusedSource
-    : sourceFilter;
-
-  const load = useCallback(
-    async (silent = false) => {
-      if (!silent) { setError(null); setLoading(true); }
-      if (authLoading) {
-        return;
-      }
-      try {
-        await store.init();
-        const { since, until } = windowForRange(range, periodOffset);
-
-        const keys = METRICS.map((m) => m.key);
-        // Fetch BE latest and SQLite in parallel (skip API in dev mode)
-        const [latestResults, seriesResults, beLatest, syncedAt] = await Promise.all([
-          Promise.all(keys.map((k) => store.latestByMetric(k as any))),
-          Promise.all(keys.map((k) => store.recentByMetric(k as any, ['6m', '1y'].includes(range) ? 300 : 120, since))),
-          // Skip API call in SQLite mode
-          devForceSQLite ? Promise.resolve({} as MetricLatestMap) : (isLoggedIn && user?.token ? fetchLatestMetrics(keys) : Promise.resolve({} as MetricLatestMap)),
-          store.latestPayloadTimestamp(),
-        ]);
-
-        const newLatest: Partial<Record<MetricKey, BoraclePayload | null>> = {};
-        const newSeries: Partial<Record<MetricKey, SeriesPoint[]>> = {};
-
-        keys.forEach((k, i) => {
-          const sqlite = latestResults[i];
-          const be = beLatest[k] ?? null;
-
-          // Merge BE vs SQLite: BE wins if strictly newer
-          if (be && sqlite) {
-            const beTs = getLatestTimestamp(be);
-            newLatest[k] = beTs != null && beTs > sqlite.timestamp ? buildFromLatest(be) : sqlite;
-          } else if (be) {
-            newLatest[k] = buildFromLatest(be);
-          } else {
-            newLatest[k] = sqlite;
-          }
-
-          const sorted = sortAsc(
-            seriesResults[i]
-              .filter((p) => p.timestamp < until)
-              .map((p) => {
-                const ex = getMetricValue(k, p);
-                if (ex.value == null) return null;
-                const srcKey = resolveSourceKey(p);
-                const secondaryValues = p.payload?.secondary_values as Record<string, unknown> | undefined;
-                return {
-                  ts: p.timestamp,
-                  value: ex.value,
-                  source: p.device_name ?? p.device_id ?? '?',
-                  sourceKey: srcKey,
-                  unit: p.unit ?? '',
-                  secondary: ex.secondary ?? undefined,
-                  note: typeof secondaryValues?.note === 'string' ? secondaryValues.note : undefined,
-                  dbId: (p as any).db_id,
-                  idempotencyKey: (p as any).idempotency_key,
-                } as SeriesPoint;
-              })
-              .filter(Boolean) as SeriesPoint[],
-            (p) => p.ts
-          );
-          newSeries[k] = sorted;
-        });
-
-        if (!newLatest.BODY_MASS_INDEX) {
-          newLatest.BODY_MASS_INDEX = buildDerivedBmiPayload(
-            newLatest.WEIGHT ?? null,
-            newLatest.HEIGHT ?? null
-          );
-        }
-
-        if (!newLatest.BLOOD_PRESSURE) {
-          newLatest.BLOOD_PRESSURE = buildDerivedBloodPressurePayload(
-            newLatest.BLOOD_PRESSURE_SYSTOLIC ?? null,
-            newLatest.BLOOD_PRESSURE_DIASTOLIC ?? null
-          );
-        }
-
-        if ((newSeries.BODY_MASS_INDEX?.length ?? 0) === 0) {
-          const latestHeight = getNumericPayloadValue(newLatest.HEIGHT ?? null);
-          if (latestHeight != null) {
-            newSeries.BODY_MASS_INDEX = (newSeries.WEIGHT ?? [])
-              .map((point) => {
-                const bmi = calculateBmi(point.value, latestHeight);
-                if (bmi == null) return null;
-                return {
-                  ts: point.ts,
-                  value: bmi,
-                  label: 'BODY_MASS_INDEX',
-                  source: 'DERIVED',
-                  sourceKey: 'DERIVED',
-                  unit: 'raw',
-                  secondary: undefined,
-                  note: lang === 'vi' ? 'Suy ra từ cân nặng và chiều cao' : 'Derived from weight and height',
-                } as SeriesPoint;
-              })
-              .filter(Boolean) as SeriesPoint[];
-          }
-        }
-
-        setLatestByKey(newLatest);
-        setSeriesByKey(newSeries);
-        setLastSynced(syncedAt);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : lang === 'vi' ? 'Không tải được dữ liệu' : 'Failed to load');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [authLoading, isLoggedIn, range, periodOffset, store, lang, user?.token]
-  );
-
-  // Load processed chart data from backend API for every range.
-  // For 1d/1w, SQLite still stays available as the live/offline fallback.
-  // When devSettings.forceSQLiteMode is ON, skip backend and rely on SQLite for ALL ranges.
-  const loadApiChart = useCallback(
-    async (silent = false) => {
-      if (authLoading) {
-        return;
-      }
-      if (networkStatus === 'offline' || devForceSQLite || devSimError) {
-        setApiSeriesByKey({});
-        setApiError(devForceSQLite ? '(SQLite Mode — API bypassed)' : devSimError ? '(Simulated error)' : null);
-        setApiResolved(true);
-        setApiLoading(false);
-        return;
-      }
-
-      if (!isLoggedIn || !user?.token) {
-        setApiSeriesByKey({});
-        setApiError(null);
-        setApiResolved(true);
-        setApiLoading(false);
-        return;
-      }
-
-      if (!silent) setApiLoading(true);
-      try {
-        const { since, until } = windowForRange(range, periodOffset);
-        const granularity = granularityForRange(range);
-        console.log(`[loadApiChart] ${range} window: ${formatLocalISO(new Date(since))} -> ${formatLocalISO(new Date(until))}, granularity=${granularity}`);
-
-        // Batch fetch all metric keys for efficiency
-        const seriesResp = await fetchBatchChartSeries(
-          METRICS.map((m) => m.key),
-          since,
-          until,
-          granularity,
-        );
-
-        const newApiSeries: Partial<Record<MetricKey, ChartSeriesResponse | null>> = {};
-        for (const resp of seriesResp) {
-          const appKey = fromBackendMetricKey(resp.metricKey);
-          if (appKey) {
-            newApiSeries[appKey] = resp;
-          }
-        }
-        const systolic = newApiSeries.BLOOD_PRESSURE_SYSTOLIC;
-        const diastolic = newApiSeries.BLOOD_PRESSURE_DIASTOLIC;
-        if (systolic?.points || diastolic?.points) {
-          const diaByBucket = new Map(
-            (diastolic?.points ?? []).map((point) => [point.bucket, point]),
-          );
-          const buckets = new Set([
-            ...(systolic?.points ?? []).map((point) => point.bucket),
-            ...(diastolic?.points ?? []).map((point) => point.bucket),
-          ]);
-          const points = Array.from(buckets)
-            .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())
-            .map((bucket) => {
-              const sys = systolic?.points.find((point) => point.bucket === bucket);
-              const dia = diaByBucket.get(bucket);
-              return {
-                bucket,
-                avg: sys?.avg ?? null,
-                min: sys?.min ?? null,
-                max: sys?.max ?? null,
-                count: (sys?.count ?? 0) + (dia?.count ?? 0),
-                topSource: sys?.topSource ?? dia?.topSource ?? null,
-                topQuality: sys?.topQuality ?? dia?.topQuality ?? null,
-                gap: (sys?.avg == null) && (dia?.avg == null),
-                secondary_avg: dia?.avg ?? null,
-              };
-            });
-          newApiSeries.BLOOD_PRESSURE = {
-            ...(systolic ?? diastolic!),
-            metricKey: 'blood_pressure',
-            totalRawPoints: (systolic?.totalRawPoints ?? 0) + (diastolic?.totalRawPoints ?? 0),
-            points,
-          };
-        }
-        setApiSeriesByKey(newApiSeries);
-        setApiError(null);
-        setApiResolved(true);
-
-        // Also populate raw series points from BE response so history section has data (separate from SQLite seriesByKey)
-        const newSeries: Partial<Record<MetricKey, SeriesPoint[]>> = {};
-        for (const [key, resp] of Object.entries(newApiSeries)) {
-          if (resp?.points) {
-            newSeries[key as MetricKey] = resp.points
-              .filter((pt) => !pt.gap && pt.avg != null)
-              .map((pt) => ({
-                ts: new Date(pt.bucket).getTime(),
-                value: pt.avg,
-                label: '',
-                source: pt.topSource ?? 'BACKEND',
-                sourceKey: toSourceKey(pt.topSource ?? 'BACKEND'),
-                unit: lang === 'vi' ? config.unitVi : config.unitEn,
-                secondary: undefined,
-                note: undefined,
-                dbId: undefined,
-              } as SeriesPoint));
-          }
-        }
-        if (Object.keys(newSeries).length > 0) {
-          setApiRawSeriesByKey((prev) => ({ ...prev, ...newSeries }));
-        }
-
-        const nonEmpty = Object.entries(newApiSeries).filter(([, v]) => v?.points && v.points.length > 0).length;
-        console.log(`[loadApiChart] ${range} loaded: ${nonEmpty}/${Object.keys(newApiSeries).length} metrics have data, first key=${Object.keys(newApiSeries)[0] ?? 'none'}`);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : lang === 'vi' ? 'Không tải được dữ liệu từ server' : 'Failed to load chart data from server';
-        setApiError(msg + (devForceSQLite ? ' [SQLite Mode]' : ''));
-        setApiResolved(true);
-        console.warn('[loadApiChart] Failed to fetch from backend:', msg, e);
-      } finally {
-        if (!silent) setApiLoading(false);
-      }
-    },
-    [authLoading, isLoggedIn, range, periodOffset, networkStatus, lang, devForceSQLite, devSimError, load, sourceFilter, user?.token]
-  );
-
-  // SQLite GROUP BY aggregation for ALL ranges (1d, 1w, 1m, 3m, 6m, 1y).
-  // Per spec: SQL GROUP BY + AVG() ép nén data trực tiếp trong query.
-  // Real-time, xem offline được — server không cần.
-  //
-  // Resolution Pipeline (mirrors BoraclePlatform Spring Boot BE):
-  //  1. Load raw points from payloads table
-  //  2. Apply physiological plausibility noise filter (HR 25-250, SpO2 70-100, etc.)
-  //  3. Group by 30-second conflict windows
-  //  4. Apply 5-rule resolution policy (CriticalOverride → SourcePriority →
-  //     DataQuality → AntiSpike → Recency)
-  //  5. Store resolved points in local_resolved_points table
-  //  6. Aggregate from resolved table (matching BE aggregate queries)
-  //
-  // NOTE: Resolution is run ONCE when new data arrives (in SqlitePayloadStore.batchInsert).
-  // This function only queries from local_resolved_points (already resolved).
-  // If no data found, triggers resolution to populate the table first.
-  const loadLocalAggregatedChart = useCallback(
-    async (silent = false) => {
-      if (!silent) setLocalAggLoading(true);
-      try {
-        await expoSqliteService.init();
-        const db = expoSqliteService.getDatabase();
-        if (!db) throw new Error('Database not ready');
-        const { since, until } = windowForRange(range, periodOffset);
-
-        const bucket: 'hour' | 'day' | 'week' | 'month' =
-          range === '1d' ? 'hour' :
-          range === '1w' || range === '1m' ? 'day' :
-          range === '3m' || range === '6m' ? 'week' : 'month';
-
-        const bucketExpr = bucket === 'hour'
-          ? "(timestamp / 3600000) * 3600000"
-          : bucket === 'day'
-            ? "(timestamp / 86400000) * 86400000"
-            : bucket === 'week'
-              ? "((timestamp - 259200000) / 604800000) * 604800000 + 259200000"
-              : "strftime('%Y-%m-01 00:00:00', timestamp / 1000, 'unixepoch')";
-
-        // Use the original since/until window
-        const querySince = since;
-        const queryUntil = until;
-
-        // Always load all data without time filter first, then filter
-        // This ensures manual entries at any time are included
-        const newLocalAgg: Partial<Record<MetricKey, ChartDataPoint[]>> = {};
-        const keys = METRICS.map((m) => m.key);
-
-        for (const k of keys) {
-          // Resolve data for this metric (to populate local_resolved_points)
-          try {
-            const { getLocalResolutionEngine } = await import('@/shared/storage/LocalResolutionEngine');
-            const engine = await getLocalResolutionEngine();
-            await engine.resolveForMetric(k as MetricKey, querySince, queryUntil);
-          } catch {
-            // Continue even if resolution fails
-          }
-
-          const rows = await db.getAllAsync<{
-            bucket: number; avg: number; min: number; max: number; count: number; topSource: string
-          }>(
-            `SELECT ${bucketExpr} as bucket,
-              AVG(value) as avg, MIN(value) as min, MAX(value) as max,
-              COUNT(*) as count, MAX(source) as topSource
-            FROM local_resolved_points
-            WHERE metric_key = ? AND timestamp >= ? AND timestamp < ?
-            GROUP BY ${bucketExpr}
-            ORDER BY bucket`,
-            [k, querySince, queryUntil]
-          );
-
-          if (rows.length === 0) continue;
-
-          newLocalAgg[k as MetricKey] = rows.map((r) => ({
-            bucket: new Date(r.bucket).toISOString(),
-            avg: r.avg,
-            min: r.min,
-            max: r.max,
-            count: r.count,
-            topSource: r.topSource,
-            topQuality: null,
-            gap: false,
-            secondary_avg: null,
-          }));
-        }
-
-        setLocalAggByKey(newLocalAgg);
-
-        // Per-source data for comparison mode (from resolved points)
-        // Always load per-source data to enable offline-first comparison mode
-        {
-          const perSourceRows = await db.getAllAsync<{
-            bucket: number; source: string; avg: number; min_val: number; max_val: number; count: number
-          }>(
-            `SELECT ${bucketExpr} as bucket, source,
-              AVG(value) as avg,
-              MIN(value) as min_val,
-              MAX(value) as max_val,
-              COUNT(*) as count
-            FROM local_resolved_points
-            WHERE metric_key = ? AND timestamp >= ? AND timestamp < ?
-            GROUP BY ${bucketExpr}, source ORDER BY bucket`,
-            [selectedKey, querySince, queryUntil]
-          );
-
-          if (perSourceRows.length > 0) {
-            const groupedByBucket: Record<string, typeof perSourceRows> = {};
-            for (const r of perSourceRows) {
-              const bucketKey = new Date(r.bucket).toISOString();
-              if (!groupedByBucket[bucketKey]) groupedByBucket[bucketKey] = [];
-              groupedByBucket[bucketKey].push(r);
-            }
-            const filled: PerSourceBucketPoint[] = Object.entries(groupedByBucket)
-              .sort(([a], [b]) => new Date(a).getTime() - new Date(b).getTime())
-              .map(([bucket, pts]) => ({
-                bucket,
-                avg: pts.reduce((s, p) => s + p.avg, 0) / pts.length,
-                min: Math.min(...pts.map((p) => p.min_val)),
-                max: Math.max(...pts.map((p) => p.max_val)),
-                count: pts.reduce((s, p) => s + p.count, 0),
-                topSource: pts[0]?.source ?? null,
-                topQuality: null,
-                gap: false,
-                secondary_avg: null,
-                sources: pts.map((p) => ({ source: p.source, avg: p.avg, min: p.min_val, max: p.max_val, count: p.count, quality: null, confidenceScore: null })),
-              }));
-            setLocalPerSourceCache((prev) => ({ ...prev, [selectedKey]: filled }));
-          }
-        }
-
-        // Load raw history points for this window + source filter
-        const histLimit = ['6m', '1y'].includes(range) ? 300 : 120;
-        const rawPoints = await store.recentByMetric(selectedKey as any, histLimit, since);
-        console.info('[Vitals] rawPoints count:', rawPoints.length, 'for key:', selectedKey, 'since:', since);
-        const sorted = sortAsc(
-          rawPoints
-            .map((p) => {
-              const ex = p.payload as Record<string, unknown>;
-              const val = typeof ex.value === 'number' ? ex.value : null;
-              if (val == null) return null;
-              const srcKey = resolveSourceKey({ device_id: p.device_id, device_name: p.device_name });
-              if (effectiveSourceFilter !== 'ALL' && srcKey !== effectiveSourceFilter) return null;
-              return {
-                ts: p.timestamp,
-                value: val,
-                label: '',
-                source: srcKey,
-                sourceKey: srcKey,
-                unit: p.unit ?? '',
-                secondary: ex.secondary as number | undefined,
-                note: typeof (ex as Record<string, unknown>).note === 'string' ? ((ex as Record<string, unknown>).note as string) : undefined,
-                dbId: (p as any).db_id,
-                idempotencyKey: (p as any).idempotency_key,
-              } as SeriesPoint;
-            })
-            .filter(Boolean) as SeriesPoint[],
-          (p) => p.ts
-        );
-        setHistoryData(sorted);
-      } catch (e) {
-        console.warn('[loadLocalAggregatedChart] Failed:', e);
-      } finally {
-        if (!silent) setLocalAggLoading(false);
-      }
-    },
-    [range, periodOffset, selectedKey, comparisonMode, effectiveSourceFilter, store]
-  );
-
-  // ─── Load Per-Source Chart Data (for Comparison / X-Ray Mode) ─────────────────
-  // Calls GET /storage/users/me/chart/{metricKey}/by-source
-  // Returns per-source breakdown per bucket for Range Bar overlay rendering.
-  const loadPerSourceChart = useCallback(
-    async (silent = false) => {
-      // Available for all chart ranges when comparison mode is on.
-      if (!['1d', '1w', '1m', '3m', '6m', '1y'].includes(range)) return;
-      if (!comparisonMode) return; // only load when comparison mode is on
-      if (authLoading || !isLoggedIn || !user?.token) return;
-      if (networkStatus === 'offline') {
-        setPerSourceLoading(false);
-        return;
-      }
-
-      if (!silent) setPerSourceLoading(true);
-      try {
-        const { since, until } = windowForRange(range, periodOffset);
-        const granularity = granularityForRange(range);
-
-        const resp = selectedKey === 'BLOOD_PRESSURE'
-          ? await (async (): Promise<ChartSeriesPerSourceResponse> => {
-              const [sysResp, diaResp] = await Promise.all([
-                fetchChartSeriesPerSource('BLOOD_PRESSURE_SYSTOLIC', since, until, granularity),
-                fetchChartSeriesPerSource('BLOOD_PRESSURE_DIASTOLIC', since, until, granularity),
-              ]);
-              const diaByBucket = new Map((diaResp.points ?? []).map((point) => [point.bucket, point]));
-              const buckets = new Set([
-                ...(sysResp.points ?? []).map((point) => point.bucket),
-                ...(diaResp.points ?? []).map((point) => point.bucket),
-              ]);
-              const points: PerSourceBucketPoint[] = Array.from(buckets)
-                .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())
-                .map((bucket) => {
-                  const sys = sysResp.points.find((point) => point.bucket === bucket);
-                  const dia = diaByBucket.get(bucket);
-                  const diaSourcesByKey = new Map(
-                    (dia?.sources ?? []).map((source) => [toSourceKey(source.source), source])
-                  );
-                  const sourceKeys = new Set([
-                    ...(sys?.sources ?? []).map((source) => toSourceKey(source.source)),
-                    ...(dia?.sources ?? []).map((source) => toSourceKey(source.source)),
-                  ]);
-                  const sources: PerSourceDataPoint[] = Array.from(sourceKeys).map((sourceKey) => {
-                    const sysSource = (sys?.sources ?? []).find((source) => toSourceKey(source.source) === sourceKey);
-                    const diaSource = diaSourcesByKey.get(sourceKey);
-                    return {
-                      source: sysSource?.source ?? diaSource?.source ?? sourceKey,
-                      avg: sysSource?.avg ?? null,
-                      min: sysSource?.min ?? null,
-                      max: sysSource?.max ?? null,
-                      count: (sysSource?.count ?? 0) + (diaSource?.count ?? 0),
-                      quality: sysSource?.quality ?? diaSource?.quality ?? null,
-                      confidenceScore: sysSource?.confidenceScore ?? diaSource?.confidenceScore ?? null,
-                      secondary_avg: diaSource?.avg ?? null,
-                    };
-                  });
-                  return {
-                    bucket,
-                    avg: sys?.avg ?? null,
-                    min: sys?.min ?? null,
-                    max: sys?.max ?? null,
-                    count: (sys?.count ?? 0) + (dia?.count ?? 0),
-                    topSource: sys?.topSource ?? dia?.topSource ?? null,
-                    topQuality: sys?.topQuality ?? dia?.topQuality ?? null,
-                    gap: (sys?.avg == null) && (dia?.avg == null),
-                    secondary_avg: dia?.avg ?? null,
-                    sources: sources.length > 0 ? sources : null,
-                  };
-                });
-              return {
-                ...sysResp,
-                metricKey: 'blood_pressure',
-                totalRawPoints: (sysResp.totalRawPoints ?? 0) + (diaResp.totalRawPoints ?? 0),
-                points,
-              };
-            })()
-          : await fetchChartSeriesPerSource(
-              selectedKey,
-              since,
-              until,
-              granularity,
-            );
-
-        setPerSourceCache((prev) => ({
-          ...prev,
-          [selectedKey]: resp,
-        }));
-        console.log(`[loadPerSourceChart] ${range} loaded: ${resp.points?.length ?? 0} buckets, has per-source: ${resp.points?.some((p) => p.sources && p.sources.length > 0) ?? false}`);
-      } catch (e) {
-        console.warn('[loadPerSourceChart] Failed to fetch per-source data:', e);
-      } finally {
-        if (!silent) setPerSourceLoading(false);
-      }
-    },
-    [authLoading, isLoggedIn, range, periodOffset, selectedKey, comparisonMode, networkStatus, user?.token]
-  );
-
-  const loadHistoryData = useCallback(
-    async () => {
-      try {
-        await store.init();
-        const { since, until } = windowForRange(range, periodOffset);
-        const histLimit = ['6m', '1y'].includes(range) ? 300 : 120;
-        const rawPoints = await store.recentByMetric(selectedKey as any, histLimit, since);
-        const sorted = sortAsc(
-          rawPoints
-            .map((p) => {
-              const ex = getMetricValue(selectedKey, p);
-              if (ex.value == null) return null;
-              const srcKey = resolveSourceKey({ device_id: p.device_id, device_name: p.device_name });
-              if (effectiveSourceFilter !== 'ALL' && srcKey !== effectiveSourceFilter) return null;
-              const secondaryValues = p.payload?.secondary_values as Record<string, unknown> | undefined;
-              return {
-                ts: p.timestamp,
-                value: ex.value,
-                label: '',
-                source: srcKey,
-                sourceKey: srcKey,
-                unit: p.unit ?? '',
-                secondary: ex.secondary ?? undefined,
-                note: typeof secondaryValues?.note === 'string' ? secondaryValues.note : undefined,
-                dbId: (p as any).db_id,
-                idempotencyKey: (p as any).idempotency_key,
-              } as SeriesPoint;
-            })
-            .filter(Boolean) as SeriesPoint[],
-          (p) => p.ts
-        );
-        setHistoryData(sorted);
-      } catch (e) {
-        console.warn('[loadHistoryData] Failed to load history:', e);
-      }
-    },
-    [effectiveSourceFilter, periodOffset, range, selectedKey, store]
-  );
-
+  // Load chart + history data when screen focuses or deps change
   useFocusEffect(
     useCallback(() => {
-      let debounceId: ReturnType<typeof setTimeout>;
-      const debouncedLoad = () => {
-        clearTimeout(debounceId);
-        debounceId = setTimeout(() => {
-          void load(false);
-          void loadLocalAggregatedChart(false);
-          void loadHistoryData();
-        }, 300);
-      };
-      debouncedLoad();
-      return () => clearTimeout(debounceId);
-    }, [load, loadLocalAggregatedChart, loadHistoryData, devForceSQLite, effectiveSourceFilter])
+      void refresh();
+    }, [refresh])
   );
-
-  // Reload chart when range or period offset changes
-  useEffect(() => {
-    void loadLocalAggregatedChart(false);
-  }, [range, periodOffset, loadLocalAggregatedChart]);
-
-  // Debounce loadHistoryData effect
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadHistoryData();
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [effectiveSourceFilter, loadHistoryData]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([
-      load(false),
-      loadLocalAggregatedChart(false),
-      loadHistoryData(),
-    ]);
+    await refresh();
     setRefreshing(false);
-  }, [load, loadLocalAggregatedChart, loadHistoryData, devForceSQLite]);
+  }, [refresh]);
 
   // Manual save — handles both create and edit
   const handleSave = useCallback(
     async (value: number, secondary: number | null, timestamp: number, note: string) => {
-      const secVals: Record<string, unknown> = {};
-      if (config.hasSecondary && secondary != null) {
-        secVals.systolic_mmHg = value;
-        secVals.diastolic_mmHg = secondary;
-      }
-      if (note.trim()) {
-        secVals.note = note.trim();
-      }
-
-      // If editing, soft-delete the old entry first
+      // If editing, delete old entry first via native module
       if (editingPoint?.sourceKey === 'MANUAL_ENTRY' && editingPoint.dbId != null) {
-        await store.softDeletePayload(editingPoint.dbId);
+        await deleteManualEntry(String(editingPoint.dbId));
         setEditingPoint(null);
       }
 
-      const payload: BoraclePayload = {
-        device_id: 'MANUAL_ENTRY',
-        device_name: 'MANUAL_ENTRY',
-        metric_type: selectedKey as BoracleMetricType,
-        payload: {
-          value,
-          secondary_values: secVals,
-        },
-        unit: (lang === 'vi' ? config.unitVi : config.unitEn) as BoraclePayload['unit'],
-        timestamp,
-      };
+      // Insert new manual entry via native module (Room DB directly)
+      try {
+        await insertManualEntry(
+          selectedKey,
+          String(value),
+          (lang === 'vi' ? config.unitVi : config.unitEn) as string,
+          timestamp
+        );
+      } catch (e) {
+        console.warn('[handleSave] Failed to insert manual entry:', e);
+      }
 
-      // Insert into payloads table for sync to backend
-      await store.batchInsert([payload], { skipContractValidation: true });
-
-      // Upsert to local_resolved_points with MANUAL priority (Rank 3)
-      // This ensures manual entries cannot be overridden by BLE/Server
-      const engine = await getLocalResolutionEngine();
-      await engine.upsertManualEntry(selectedKey, timestamp, value, 'MANUAL_ENTRY', secondary);
-
-      // Reload data
-      void load(false);
-      void loadHistoryData();
-      void loadLocalAggregatedChart(false);
+      void refresh();
     },
-    [config, selectedKey, store, load, loadHistoryData, loadLocalAggregatedChart, loadApiChart, loadPerSourceChart, lang, editingPoint, forceSync]
+    [config, selectedKey, refresh, lang, editingPoint]
   );
 
   const deleteManualPoint = useCallback(
     async (point: SeriesPoint) => {
       if (point.sourceKey !== 'MANUAL_ENTRY') return;
       if (point.dbId != null) {
-        await store.softDeletePayload(point.dbId);
+        await deleteManualEntry(String(point.dbId));
       }
-      void load(false);
-      void loadHistoryData();
-      void loadLocalAggregatedChart(false);
+      void refresh();
     },
-    [store, load, loadHistoryData, loadLocalAggregatedChart]
+    [refresh]
   );
 
   // Delete — only for manual entries. Ask first, then delete both BE and local via idempotency key.
@@ -3284,385 +2721,31 @@ export default function VitalsScreen() {
     []
   );
 
-  const activeSources = useMemo(() => {
-    const s = new Set<string>();
-    series.forEach((p) => s.add(p.sourceKey));
-    return Array.from(s);
-  }, [series]);
-
-  const filteredSeries = useMemo(
-    () => sourceFilter === 'ALL' ? series : series.filter((p) => p.sourceKey === sourceFilter),
-    [series, sourceFilter]
-  );
-
-  // History display data: prefer historyData (SQLite window-filtered), fall back to BE raw series (filtered by source)
-  const apiRawSeriesForKey = useMemo(
-    () => apiRawSeriesByKey[selectedKey] ?? [],
-    [selectedKey, apiRawSeriesByKey]
-  );
-  const localPerSourceForKey = localPerSourceCache[selectedKey];
-  const apiRawFiltered = useMemo(
-    () => effectiveSourceFilter === 'ALL' ? apiRawSeriesForKey : apiRawSeriesForKey.filter((p) => p.sourceKey === effectiveSourceFilter),
-    [apiRawSeriesForKey, effectiveSourceFilter]
-  );
-  const perSourceHistoryData = useMemo((): SeriesPoint[] => {
-    if (!comparisonMode || effectiveSourceFilter === 'ALL' || effectiveSourceFilter === 'ALL_COMBINED') {
-      return [];
-    }
-
-    const buckets = devForceSQLite ? localPerSourceForKey : perSourceCache[selectedKey]?.points;
-    if (!buckets) return [];
-
-    return buckets
-      .map((bucket) => {
-        const src = bucket.sources?.find((s) => toSourceKey(s.source) === effectiveSourceFilter);
-        if (!src || src.avg == null) return null;
-        const srcKey = toSourceKey(src.source);
-        return {
-          ts: new Date(bucket.bucket).getTime(),
-          value: src.avg,
-          label: '',
-          source: src.source,
-          sourceKey: srcKey,
-          unit: lang === 'vi' ? config.unitVi : config.unitEn,
-          min: src.min ?? undefined,
-          max: src.max ?? undefined,
-          count: src.count,
-          note: lang === 'vi' ? 'Dữ liệu đã xử lý theo nguồn' : 'Processed per-source data',
-          dbId: undefined,
-        } as SeriesPoint;
-      })
-      .filter(Boolean) as SeriesPoint[];
-  }, [comparisonMode, config.unitEn, config.unitVi, devForceSQLite, effectiveSourceFilter, lang, localPerSourceForKey, perSourceCache, selectedKey]);
-  const rawHistoryDisplayData = useMemo(
-    () => perSourceHistoryData.length > 0 ? perSourceHistoryData : historyData.length > 0 ? historyData : apiRawFiltered,
-    [perSourceHistoryData, historyData, apiRawFiltered]
-  );
-
-  // Routing: OFFLINE-FIRST Priority
-  // Priority order:
-  //   1. SQLite aggregated data (local) — available for ALL ranges, shows IMMEDIATELY
-  //   2. Backend API data — updates chart in background when available
-  //   3. Raw client-side processing — last resort fallback
-  //
-  // This ensures charts render immediately from SQLite without waiting for network,
-  // and API data seamlessly updates the chart when it arrives (if newer).
-  const apiSeriesForKey = apiSeriesByKey[selectedKey];
-  const localAggForKey = localAggByKey[selectedKey];
-  const perSourceForKey = perSourceCache[selectedKey];
-
-  // Effective per-source data: offline-first — use local SQLite if available, fallback to API
-  const effectivePerSourceForKey = useMemo((): ChartSeriesPerSourceResponse | null => {
-    const local = localPerSourceCache[selectedKey];
-    const api = perSourceCache[selectedKey];
-
-    // If local has data with sources, prefer it (offline-first)
-    if (local && local.length > 0 && local.some((pt) => pt.sources && pt.sources.length > 0)) {
-      return {
-        userId: 0,
-        metricKey: selectedKey,
-        granularity: granularityForRange(range),
-        windowStart: new Date(windowForRange(range, periodOffset).since).toISOString(),
-        windowEnd: new Date(windowForRange(range, periodOffset).until).toISOString(),
-        totalRawPoints: local.reduce((s, p) => s + p.count, 0),
-        points: local,
-      };
-    }
-
-    // Otherwise use API data
-    return api ?? null;
-  }, [localPerSourceCache, perSourceCache, selectedKey, range, periodOffset]);
-  const apiDisplayPointsForKey = useMemo(() => {
-    if (!apiSeriesForKey?.points) return null;
-    const { since, until } = windowForRange(range, periodOffset);
-    return fillChartGaps(apiSeriesForKey.points, bucketForRange(range), since, until);
-  }, [apiSeriesForKey, range, periodOffset]);
-
-  const apiHasRealData = useMemo(
-    () => !!apiDisplayPointsForKey?.some((p) => !p.gap && p.avg != null),
-    [apiDisplayPointsForKey]
-  );
+  // rawHistoryDisplayData - use historyData from native module (no per-source drill-down in native module yet)
+  const rawHistoryDisplayData = historyData;
 
   const localHasRealData = useMemo(
     () => !!localAggForKey?.some((p) => !p.gap && p.avg != null),
     [localAggForKey]
   );
 
-  // Collect all unique sources across all buckets for the comparison legend.
-  // Uses effective per-source data (offline-first: local SQLite, then API)
-  const allSourcesInWindow = useMemo((): string[] => {
-    const srcs = new Set<string>();
-    const pts = effectivePerSourceForKey?.points ?? localPerSourceForKey ?? [];
-    for (const pt of pts) {
-      if (pt.sources) {
-        for (const s of pt.sources) {
-          srcs.add(toSourceKey(s.source));
-        }
-      }
-    }
-    for (const pt of apiDisplayPointsForKey ?? []) {
-      if (!pt.gap && pt.topSource) srcs.add(toSourceKey(pt.topSource));
-    }
-    for (const pt of localAggForKey ?? []) {
-      if (!pt.gap && pt.topSource) srcs.add(toSourceKey(pt.topSource));
-    }
-    return Array.from(srcs);
-  }, [effectivePerSourceForKey, localPerSourceForKey, apiDisplayPointsForKey, localAggForKey]);
-
+  // Chart display points - use native module data (per-source drill-down via deviceId filter)
   const chartDisplayPoints = useMemo((): ChartDataPoint[] | null => {
-    const { since, until } = windowForRange(range, periodOffset);
-    const fillApiWindow = (pts: ChartDataPoint[]) =>
-      fillChartGaps(pts, bucketForRange(range), since, until);
-
-    const localPerSourceAsAggregate = (): ChartDataPoint[] | null => {
-      // localPerSourceForKey is available for all ranges in offline-first mode
-      if (!localPerSourceForKey || localPerSourceForKey.length === 0) return null;
-      
-      // Aggregate all sources into combined ChartDataPoint for each bucket
-      const aggregated: ChartDataPoint[] = localPerSourceForKey.map((pt) => {
-        const allValues: number[] = [];
-        const sourceCounts: Record<string, number> = {};
-        
-        for (const src of pt.sources ?? []) {
-          if (src.avg != null) {
-            for (let i = 0; i < src.count; i++) {
-              allValues.push(src.avg);
-            }
-            sourceCounts[toSourceKey(src.source)] = (sourceCounts[toSourceKey(src.source)] || 0) + src.count;
-          }
-        }
-        
-        // Find top source by count
-        const topSrcEntry = Object.entries(sourceCounts).sort((a, b) => b[1] - a[1])[0];
-        
-        const avg = allValues.length > 0 ? allValues.reduce((a, v) => a + v, 0) / allValues.length : null;
-        const min = allValues.length > 0 ? Math.min(...allValues) : null;
-        const max = allValues.length > 0 ? Math.max(...allValues) : null;
-        
-        return {
-          bucket: new Date(pt.bucket).toISOString(),
-          avg,
-          min,
-          max,
-          count: allValues.length,
-          topSource: topSrcEntry?.[0] ?? null,
-          topQuality: null,
-          gap: allValues.length === 0,
-          secondary_avg: null,
-        } as ChartDataPoint;
-      });
-      
-      const filled = fillApiWindow(aggregated);
-      return filled.some((pt) => !pt.gap && pt.avg != null) ? filled : null;
-    };
-
-    // ─── OFFLINE-FIRST: SQLite priority for ALL ranges ─────────────────────────
-    // Priority: 1. Local SQLite  2. API (background update)  3. Raw processing
-
-    // Helper to apply source filter to any points array
-    const applySourceFilter = (pts: ChartDataPoint[]): ChartDataPoint[] => {
-      if (sourceFilter === 'ALL') return pts;
-      return pts.filter((p) => p.gap || toSourceKey(p.topSource) === sourceFilter);
-    };
-
-    const hasRealData = (pts: ChartDataPoint[] | null | undefined): boolean => {
-      return pts?.some((p) => !p.gap && p.avg != null) ?? false;
-    };
-
-    // ─── Comparison Mode (X-Ray / Per-Source) ────────────────────────────────
-    if (comparisonMode) {
-      // Priority 1: Local SQLite per-source data (available for ALL ranges)
-      const localPerSource = localPerSourceAsAggregate();
-      if (localPerSource) {
-        return localPerSource;
-      }
-
-      // Priority 2: API per-source data
-      if (focusedSource && focusedSource !== 'ALL_COMBINED' && perSourceForKey) {
-        const sourcePoints = perSourceForKey.points.map((pt) => {
-          const src = pt.sources?.find((s) => toSourceKey(s.source) === focusedSource);
-          return {
-            bucket: pt.bucket,
-            avg: src?.avg ?? null,
-            min: src?.min ?? null,
-            max: src?.max ?? null,
-            count: src?.count ?? 0,
-            topSource: src?.source ?? focusedSource,
-            topQuality: src?.quality ?? null,
-            gap: !src || src.avg == null,
-            secondary_avg: src?.secondary_avg ?? null,
-          } as ChartDataPoint;
-        });
-        const filled = fillApiWindow(sourcePoints);
-        if (hasRealData(filled)) return filled;
-      }
-
-      // Priority 3: Local SQLite aggregate
-      if (localAggForKey) {
-        const filtered = applySourceFilter(localAggForKey);
-        if (hasRealData(filtered)) return filtered;
-      }
-
-      // Priority 4: API aggregate
-      if (apiDisplayPointsForKey) {
-        const filtered = applySourceFilter(apiDisplayPointsForKey);
-        if (hasRealData(filtered)) return filtered;
-      }
-
-      // Priority 5: API per-source (non-focused source fallback)
-      if (perSourceForKey) {
-        const filled = fillApiWindow(perSourceForKey.points);
-        if (hasRealData(filled)) return filled;
-      }
-
-      // Last resort: try raw series from SQLite filtered by focusedSource
-      if (series.length > 0) {
-        const sourceFiltered = focusedSource
-          ? series.filter((p) => p.sourceKey === focusedSource)
-          : series;
-        if (sourceFiltered.length > 0) {
-          const raw: RawSeriesPoint[] = sourceFiltered.map((p) => ({
-            ts: p.ts,
-            value: p.value,
-            sourceKey: p.sourceKey,
-            metricKey: selectedKey,
-            unit: p.unit,
-            secondary: secondaryAsString(p.secondary),
-            note: p.note,
-            dbId: p.dbId,
-          }));
-          return processRawSeriesForChart(raw, range, since, until);
-        }
-      }
+    if (!localAggForKey || localAggForKey.length === 0) {
       return null;
     }
+    return localAggForKey;
+  }, [localAggForKey]);
 
-    // ─── Normal Mode (Non-Comparison) ──────────────────────────────────────────
-    // Priority 1: Local SQLite aggregated data (show IMMEDIATELY, no network needed)
-    if (localAggForKey && localAggForKey.length > 0) {
-      const filtered = applySourceFilter(localAggForKey);
-      if (hasRealData(filtered)) {
-        return filtered;
-      }
-    }
+  // chartLoading: only show loading if we have no data
+  const chartLoading = isLoadingChart && !localHasRealData;
 
-    // Priority 2: Local SQLite per-source as aggregate fallback
-    const localPerSourceFallback = localPerSourceAsAggregate();
-    if (localPerSourceFallback) {
-      return localPerSourceFallback;
-    }
-
-    // Priority 3: Backend API data (background update from server)
-    if (apiDisplayPointsForKey) {
-      const filtered = applySourceFilter(apiDisplayPointsForKey);
-      if (hasRealData(filtered)) {
-        return filtered;
-      }
-    }
-
-    // Priority 4: Raw client-side processing (last resort, when SQLite resolve fails)
-    const raw: RawSeriesPoint[] = filteredSeries.map((p) => ({
-      ts: p.ts,
-      value: p.value,
-      sourceKey: p.sourceKey,
-      metricKey: selectedKey,
-      unit: p.unit,
-      secondary: secondaryAsString(p.secondary),
-      note: p.note,
-      dbId: p.dbId,
-    }));
-    const result = processRawSeriesForChart(raw, range, since, until);
-    return result;
-  }, [apiDisplayPointsForKey, localAggForKey, filteredSeries, selectedKey, range, periodOffset, sourceFilter, comparisonMode, perSourceForKey, focusedSource, localPerSourceForKey]);
-
-  const chartHistoryData = useMemo((): SeriesPoint[] => {
-    if (!chartDisplayPoints) return [];
-    return chartDisplayPoints
-      .filter((point) => !point.gap && point.avg != null)
-      .map((point) => {
-        const srcKey = toSourceKey(point.topSource);
-        return {
-          ts: new Date(point.bucket).getTime(),
-          value: point.avg!,
-          label: '',
-          source: point.topSource ?? srcKey,
-          sourceKey: srcKey,
-          unit: lang === 'vi' ? config.unitVi : config.unitEn,
-          secondary: point.secondary_avg != null && point.avg != null
-            ? `${Math.round(point.avg)}/${Math.round(point.secondary_avg)}`
-            : undefined,
-          min: point.min ?? undefined,
-          max: point.max ?? undefined,
-          count: point.count,
-          note: lang === 'vi' ? 'Dữ liệu đã xử lý theo biểu đồ' : 'Processed chart data',
-          dbId: undefined,
-        } as SeriesPoint;
-      });
-  }, [chartDisplayPoints, config.unitEn, config.unitVi, lang]);
-
-  const historyDisplayData = useMemo(
-    () => {
-      if (chartHistoryData.length === 0) return rawHistoryDisplayData;
-
-      const editableManual = rawHistoryDisplayData.filter((point) =>
-        point.sourceKey === 'MANUAL_ENTRY' && point.dbId != null
-      );
-      if (editableManual.length === 0) return chartHistoryData;
-
-      return sortAsc(
-        [
-          ...chartHistoryData.filter((point) => point.sourceKey !== 'MANUAL_ENTRY'),
-          ...editableManual,
-        ],
-        (point) => point.ts
-      );
-    },
-    [chartHistoryData, rawHistoryDisplayData]
-  );
-
-  // chartLoading must reflect ALL data sources currently being fetched.
-  // OFFLINE-FIRST: Don't show loading if we have local SQLite data (immediate display).
-  // Only show loading when:
-  // 1. We have NO local data AND API is still loading
-  // 2. In comparison mode when per-source data is loading
-  const chartLoading = (loading || apiLoading || localAggLoading || (comparisonMode && perSourceLoading))
-    && !localHasRealData; // Don't block UI when we have local data
-
-  // Sources for the legend/filter. In comparison mode, derive from per-source backend data.
-  // Otherwise, use the local SQLite source data.
-  const filteredSources = useMemo(() => {
-    if (comparisonMode) return allSourcesInWindow;
-    const s = new Set<string>();
-    filteredSeries.forEach((p) => s.add(p.sourceKey));
-    return Array.from(s);
-  }, [allSourcesInWindow, comparisonMode, filteredSeries]);
-
-  const chartLegendSources = useMemo(() => {
-    if (comparisonMode) return allSourcesInWindow;
-    const s = new Set<string>();
-    (chartDisplayPoints ?? []).forEach((p) => {
-      if (!p.gap && p.topSource) s.add(toSourceKey(p.topSource));
-    });
-    return Array.from(s);
-  }, [allSourcesInWindow, chartDisplayPoints, comparisonMode]);
-
-  // chartAllSourcePoints + selfInsight are defined after chartDataMode below.
-
+  // Reset source filter if selected source no longer has data
   useEffect(() => {
-    if (sourceFilter !== 'ALL' && !activeSources.includes(sourceFilter)) {
+    if (sourceFilter !== 'ALL' && activeSources.length > 0 && !activeSources.includes(sourceFilter)) {
       setSourceFilter('ALL');
     }
   }, [activeSources, sourceFilter]);
-
-  // Reload history data whenever Overview source filter or By Source focus changes.
-  useEffect(() => {
-    void loadHistoryData();
-  }, [effectiveSourceFilter, loadHistoryData]);
-
-  // Reset apiResolved when range changes so shimmer always shows
-  useEffect(() => {
-    setApiResolved(false);
-  }, [range, periodOffset]);
 
   useEffect(() => {
     setSelectedPoint(null);
@@ -3679,84 +2762,11 @@ export default function VitalsScreen() {
   const historyLine = isDark ? '#27344a' : '#e2e8f0';
   const historyEmptyIcon = isDark ? '#334155' : '#cbd5e1';
 
-  // ─── Data Source Mode Detection (OFFLINE-FIRST) ─────────────────────────────────
-  // Determines what data source is currently being displayed in the chart.
-  // Priority: 1. Local SQLite (primary, immediate) → 2. API (background update) → 3. Pending
-  //
-  // This ensures:
-  // - Charts show data IMMEDIATELY from SQLite when app opens (even offline)
-  // - API data seamlessly updates the chart in the background when available
-  // - Clear visual indicator shows which data source is active
-  const chartDataMode = localHasRealData
-    ? 'local'
-    : apiHasRealData
-      ? 'api'
-      : 'pending';
-
-  const chartModeMeta = (() => {
-    if (chartDataMode === 'local') {
-      // Primary data source: Local SQLite (offline-first, immediate display)
-      return {
-        icon: 'storage' as keyof typeof MaterialIcons.glyphMap,
-        color: '#059669', // Green - indicates local/fresh data
-        bg: isDark ? '#064e3b33' : '#d1fae5',
-        label: 'Local SQLite',
-        hint: lang === 'vi'
-          ? 'Dữ liệu từ SQLite cục bộ — hoạt động offline'
-          : 'Data from local SQLite — offline capable',
-      };
-    }
-    if (chartDataMode === 'api') {
-      // Secondary data source: Backend API (background update)
-      return {
-        icon: 'cloud-done' as keyof typeof MaterialIcons.glyphMap,
-        color: '#2563eb',
-        bg: isDark ? '#1e3a8a33' : '#dbeafe',
-        label: lang === 'vi' ? 'Boracle Platform' : 'Boracle Platform',
-        hint: lang === 'vi'
-          ? 'Dữ liệu đã được xử lý từ server'
-          : 'Processed data from server',
-      };
-    }
-    // No data available yet
-    return {
-      icon: 'sync' as keyof typeof MaterialIcons.glyphMap,
-      color: '#64748b',
-      bg: isDark ? '#33415555' : '#f1f5f9',
-      label: lang === 'vi' ? 'Đang tải dữ liệu' : 'Loading data',
-      hint: lang === 'vi'
-        ? 'Đang lấy dữ liệu từ SQLite hoặc server'
-        : 'Fetching data from SQLite or server',
-    };
-  })();
-
-  // ── Self Insight: mirrors chart data source (Local SQLite → API → raw) ─────────────────
-  // Derives the same data points the chart uses so the insight is always in sync.
-  // Priority matches chartDisplayPoints: 1. Local SQLite  2. API  3. Per-source
-  const chartAllSourcePoints = useMemo((): ChartDataPoint[] | null => {
-    // Priority 1: Local SQLite (offline-first)
-    if (localAggForKey) {
-      const hasRealData = localAggForKey.some((p) => !p.gap && p.avg != null);
-      if (hasRealData) return localAggForKey;
-    }
-    // Priority 2: Backend API
-    if (apiDisplayPointsForKey) {
-      const hasRealData = apiDisplayPointsForKey.some((p) => !p.gap && p.avg != null);
-      if (hasRealData) return apiDisplayPointsForKey;
-    }
-    // Priority 3: Per-source data
-    if (perSourceForKey) {
-      const { since, until } = windowForRange(range, periodOffset);
-      const filled = fillChartGaps(perSourceForKey.points, bucketForRange(range), since, until);
-      const hasRealData = filled.some((pt) => !pt.gap && pt.avg != null);
-      if (hasRealData) return filled;
-    }
-    return null;
-  }, [localAggForKey, apiDisplayPointsForKey, perSourceForKey, range, periodOffset]);
+  // Chart data from local SQLite only
+  // ── Self Insight: derives the same data points the chart uses so the insight is always in sync
+  const chartAllSourcePoints = localAggForKey;
 
   const selfInsight = useMemo(() => {
-    if (chartDataMode === 'pending') return null;
-
     const displayPoints = chartAllSourcePoints;
     if (!displayPoints) return null;
 
@@ -3804,7 +2814,7 @@ export default function VitalsScreen() {
           ? `Số mới nhất thấp hơn trung bình gần đây khoảng ${deltaText}.`
           : `The latest number is about ${deltaText} below your recent average.`),
     };
-  }, [chartAllSourcePoints, chartDataMode, config, lang]);
+  }, [chartAllSourcePoints, config, lang]);
 
   return (
     <View style={{ flex: 1, backgroundColor: bg, paddingTop: insets.top }}>
@@ -3849,14 +2859,15 @@ export default function VitalsScreen() {
                   {lang === 'vi' ? config.labelVi : config.labelEn}
                 </Text>
               </View>
-              {latest && (() => {
-                const ex = getMetricValue(config.key, latest);
-                return ex.value != null ? (
+              {historyData.length > 0 && (() => {
+                const latestPt = historyData[historyData.length - 1];
+                if (!latestPt) return null;
+                return latestPt.value != null ? (
                   <View style={styles.detailValueWrap}>
                     <Text style={[styles.detailValue, { color: config.accent }]}>
-                      {formatValue(config.key, ex.value, ex.secondary, config, lang)}
+                      {formatValue(config.key, latestPt.value, typeof latestPt.secondary === 'string' ? latestPt.secondary : null, config, lang)}
                     </Text>
-                    <Text style={styles.detailValueTime}>{formatAgo(latest.timestamp, lang)}</Text>
+                    <Text style={styles.detailValueTime}>{formatAgo(latestPt.ts, lang)}</Text>
                   </View>
                 ) : null;
               })()}
@@ -3909,142 +2920,48 @@ export default function VitalsScreen() {
               onNext={() => setPeriodOffset((p) => Math.max(0, p + 1))}
             />
 
-            {/* Mode Toggle: Tổng quát vs Theo nguồn — single row */}
-            {['1d', '1w', '1m', '3m', '6m', '1y'].includes(range) && (
-              <View style={styles.sourceFilterWrap}>
-                <Pressable
-                  style={[
-                    styles.sourceFilterChip,
-                    {
-                      backgroundColor: !comparisonMode
-                        ? (isDark ? '#10b98122' : '#d1fae5')
-                        : (isDark ? '#1e293b' : '#f1f5f9'),
-                      borderColor: !comparisonMode ? '#10b981' : (isDark ? '#334155' : '#e2e8f0'),
-                    },
-                  ]}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setComparisonMode(false);
-                    setFocusedSource(null);
-                    setSourceFilter('ALL');
-                  }}
-                >
-                  <MaterialIcons
-                    name="layers"
-                    size={16}
-                    color={!comparisonMode ? '#10b981' : textSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.sourceFilterText,
-                      { color: !comparisonMode ? '#10b981' : textSecondary, marginLeft: 6 },
-                    ]}
-                  >
-                    {lang === 'vi' ? 'Tổng quát' : 'Overview'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  style={[
-                    styles.sourceFilterChip,
-                    {
-                      backgroundColor: comparisonMode
-                        ? (isDark ? '#10b98122' : '#d1fae5')
-                        : (isDark ? '#1e293b' : '#f1f5f9'),
-                      borderColor: comparisonMode ? '#10b981' : (isDark ? '#334155' : '#e2e8f0'),
-                      marginLeft: 8,
-                    },
-                  ]}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setComparisonMode(true);
-                    setFocusedSource(null);
-                    setSourceFilter('ALL');
-                  }}
-                >
-                  <MaterialIcons
-                    name="account-tree"
-                    size={16}
-                    color={comparisonMode ? '#10b981' : textSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.sourceFilterText,
-                      { color: comparisonMode ? '#10b981' : textSecondary, marginLeft: 6 },
-                    ]}
-                  >
-                    {lang === 'vi' ? 'Theo nguồn' : 'By Source'}
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-
-            {!comparisonMode && chartLegendSources.length > 1 && (
-              <View style={styles.sourceLegendWrap}>
-                <SourceLegend sources={chartLegendSources} lang={lang} />
-              </View>
-            )}
-
-            {/* Source Legend — comparison mode: ALL chip + per-source chips */}
-            {comparisonMode && allSourcesInWindow.length >= 1 && (
-              <View style={styles.sourceFilterWrap}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.sourceFilterRow}
-                >
-                  {/* ALL chip — when selected, shows combined Tất cả bar in gray, hides per-source bars */}
-                  <Pressable
-                    style={[
-                      styles.sourceFilterChip,
-                      {
-                        backgroundColor: isDark ? '#172033' : '#ffffff',
-                        borderColor: focusedSource === 'ALL_COMBINED' ? '#94a3b8' : borderColor,
-                        opacity: focusedSource !== null && focusedSource !== 'ALL_COMBINED' ? 0.38 : 1.0,
-                      },
-                    ]}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setFocusedSource(focusedSource === 'ALL_COMBINED' ? null : 'ALL_COMBINED');
-                      setSelectedPoint(null);
-                    }}
-                  >
-                    <MaterialIcons name="layers" size={12} color={focusedSource === 'ALL_COMBINED' ? '#94a3b8' : textSecondary} />
-                    <Text style={[styles.sourceFilterText, { color: focusedSource === 'ALL_COMBINED' ? '#94a3b8' : textSecondary, marginLeft: 4 }]}>
-                      {lang === 'vi' ? 'Tất cả' : 'All'}
-                    </Text>
-                  </Pressable>
-
-                  {allSourcesInWindow.map((key) => {
-                    const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
-                    const isFocused = focusedSource === key;
-                    const isDimmed = focusedSource !== null && !isFocused;
-                    return (
-                      <Pressable
-                        key={key}
-                        style={[
-                          styles.sourceFilterChip,
-                          {
-                            backgroundColor: isDark ? '#172033' : '#ffffff',
-                            borderColor: isFocused ? src.color : borderColor,
-                            opacity: isDimmed ? 0.38 : 1.0,
-                          },
-                        ]}
-                        onPress={() => {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          setFocusedSource((prev) => prev === key ? null : key);
-                        }}
-                      >
-                        <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
-                        <Text style={[styles.sourceFilterText, { color: isFocused ? src.color : textSecondary }]}>
-                          {lang === 'vi' ? src.labelVi : src.labelEn}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
+            {/* View mode tabs */}
+            <View style={styles.viewModeTabs}>
+              <Pressable
+                onPress={() => {
+                  setViewMode('ALL');
+                  setSourceFilter('ALL');
+                }}
+                style={[
+                  styles.viewModeTab,
+                  viewMode === 'ALL'
+                    ? { backgroundColor: config.accent }
+                    : { backgroundColor: isDark ? '#1e293b' : '#f1f5f9' },
+                ]}
+              >
+                <Text style={[
+                  styles.viewModeTabText,
+                  { color: viewMode === 'ALL' ? '#fff' : (isDark ? '#94a3b8' : '#64748b') },
+                ]}>
+                  {lang === 'vi' ? 'Tất cả' : 'All'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setViewMode('BY_SOURCE');
+                  // Ở BY_SOURCE mode: hiển thị tất cả nguồn (sourceFilter='ALL' để chart vẽ per-source)
+                  setSourceFilter('ALL');
+                }}
+                style={[
+                  styles.viewModeTab,
+                  viewMode === 'BY_SOURCE'
+                    ? { backgroundColor: config.accent }
+                    : { backgroundColor: isDark ? '#1e293b' : '#f1f5f9' },
+                ]}
+              >
+                <Text style={[
+                  styles.viewModeTabText,
+                  { color: viewMode === 'BY_SOURCE' ? '#fff' : (isDark ? '#94a3b8' : '#64748b') },
+                ]}>
+                  {lang === 'vi' ? 'Theo nguồn' : 'By source'}
+                </Text>
+              </Pressable>
+            </View>
 
             {selfInsight && (
               <View style={[styles.insightCard, { backgroundColor: isDark ? '#111827' : '#ffffff', borderColor }]}>
@@ -4060,11 +2977,7 @@ export default function VitalsScreen() {
 
             {/* Chart */}
             <View style={[styles.chartWrap, { backgroundColor: isDark ? '#0c1724' : '#ffffff', borderColor }]}>
-              {/* OFFLINE-FIRST Loading Logic:
-                  - Show chart IMMEDIATELY if we have local SQLite data (no waiting)
-                  - Show loading only if: no local data AND (API loading OR awaiting API resolve)
-                  - In comparison mode, perSourceLoading controls when to show shimmer */}
-              {(chartLoading || loading) && !localHasRealData && (!apiResolved || (comparisonMode && perSourceLoading)) ? (
+              {chartLoading && !localHasRealData ? (
                 <View style={styles.chartLoading}>
                   <ActivityIndicator size="large" color={isDark ? '#60a5fa' : '#2563eb'} />
                   <Text style={[styles.chartLoadingText, { color: textSecondary }]}>
@@ -4075,6 +2988,16 @@ export default function VitalsScreen() {
                 <>
                   {chartDisplayPoints != null && chartDisplayPoints.length > 0 ? (
                     <>
+                      {/* Chỉ hiển thị bộ lọc nguồn khi đang xem theo nguồn cụ thể (viewMode='BY_SOURCE' hoặc đã chọn filter) */}
+                      {(viewMode === 'BY_SOURCE' || sourceFilter !== 'ALL') && (
+                        <SourceFilterChips
+                          sourcesWithInfo={activeSourcesWithInfo}
+                          selectedFilter={sourceFilter}
+                          onFilterChange={setSourceFilter}
+                          lang={lang}
+                          includeAll={true}
+                        />
+                      )}
                       <VitalChart
                         points={chartDisplayPoints}
                         config={config}
@@ -4087,42 +3010,19 @@ export default function VitalsScreen() {
                         periodOffset={periodOffset}
                         onSwipeLeft={() => setPeriodOffset((p) => p - 1)}
                         onSwipeRight={() => setPeriodOffset((p) => Math.max(0, p + 1))}
-                        comparisonMode={comparisonMode}
-                        perSourceForKey={effectivePerSourceForKey}
-                        allAggregate={comparisonMode ? apiDisplayPointsForKey : null}
-                        focusedSource={focusedSource}
-                        setFocusedSource={setFocusedSource}
+                        perSourceForKey={null}
+                        allAggregate={localAggForKey}
                         sourceFilter={sourceFilter}
+                        viewMode={viewMode}
                         chartFadeAnim={chartFadeAnim}
                       />
                     </>
                   ) : (
                     <View style={styles.chartEmpty}>
                       <MaterialIcons name="show-chart" size={36} color={isDark ? '#1e293b' : '#e2e8f0'} />
-                      {apiError ? (
-                        <>
-                          <Text style={[styles.chartErrorText, { color: '#ef4444' }]}>
-                            {apiError}
-                          </Text>
-                          {localHasRealData && (
-                            <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
-                              {lang === 'vi' ? 'SQLite vẫn có dữ liệu offline cho khoảng này.' : 'SQLite still has offline data for this range.'}
-                            </Text>
-                          )}
-                          <Pressable
-                            onPress={() => { void loadApiChart(false); void load(false); }}
-                            style={[styles.retryButton, { borderColor: '#ef4444' }]}
-                          >
-                            <Text style={[styles.retryButtonText, { color: '#ef4444' }]}>
-                              {lang === 'vi' ? 'Thử lại' : 'Retry'}
-                            </Text>
-                          </Pressable>
-                        </>
-                      ) : (
-                        <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
-                          {lang === 'vi' ? 'Chưa có dữ liệu trong khoảng này' : 'No data available in this range'}
-                        </Text>
-                      )}
+                      <Text style={[styles.chartEmptyText, { color: textSecondary }]}>
+                        {lang === 'vi' ? 'Chưa có dữ liệu trong khoảng này' : 'No data available in this range'}
+                      </Text>
                     </View>
                   )}
                 </>
@@ -4158,24 +3058,32 @@ export default function VitalsScreen() {
                 const until = new Date(win.until);
                 return (
                   <View style={styles.debugSection}>
+                    <Text style={[styles.debugLabel, { color: isDark ? '#10b981' : '#059669' }]}>
+                      🔍 Native Module Debug
+                    </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
                       Window: {since.toLocaleDateString('vi-VN')} → {until.toLocaleDateString('vi-VN')}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      Source: {chartDataMode === 'api' ? 'Backend Processed API' : chartDataMode === 'local' ? 'Local SQLite' : 'Pending'} · Granularity: {granularityForRange(range)}
+                      chartMode: {chartMode} | windowTimestamp: {windowTimestamp}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      Chart pts: {chartDisplayPoints?.length ?? 0} · focusedSrc: {focusedSource ?? 'null'}
+                      sourceFilter: {sourceFilter} | deviceId: {sourceFilter === 'ALL' ? 'null' : sourceFilter}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      Sources in chart: {[...new Set((chartDisplayPoints ?? []).filter(p => !p.gap).map(p => p.topSource ?? '?'))].join(', ') || 'none'}
+                      activeSourcesWithInfo: {JSON.stringify(activeSourcesWithInfo)}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      localAgg: {localAggForKey?.length ?? 0} · apiDisplay: {apiDisplayPointsForKey?.length ?? 0} · focusedSrc: {focusedSource ?? 'null'}
+                      chartData from hook: {chartData.length} points | chartResult: {chartResult ? 'exists' : 'null'}
                     </Text>
                     <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                      Comparison: {comparisonMode ? 'ON' : 'OFF'} · Per-source: {effectivePerSourceForKey ? `${effectivePerSourceForKey.points.length} buckets` : 'null'}
+                      localAgg: {localAggForKey?.length ?? 0} | chartDisplayPoints: {chartDisplayPoints?.length ?? 0}
                     </Text>
+                    {chartResult && (
+                      <Text style={[styles.debugLabel, { color: isDark ? '#f59e0b' : '#d97706' }]}>
+                        buckets in chartResult: {chartResult.buckets.length}
+                      </Text>
+                    )}
                   </View>
                 );
               })()}
@@ -4238,32 +3146,7 @@ export default function VitalsScreen() {
                 );
               })}
 
-              {/* Per-source breakdown for comparison mode */}
-              {comparisonMode && effectivePerSourceForKey?.points && effectivePerSourceForKey.points.some((pt) => pt.sources && pt.sources.length > 0) && (
-                <View style={styles.debugSection}>
-                  <Text style={[styles.debugLabel, { color: isDark ? '#10b981' : '#059669' }]}>
-                    Per-Source Breakdown:
-                  </Text>
-                  {effectivePerSourceForKey.points.slice(0, 10).map((pt, i) => {
-                    const win = windowForRange(range, periodOffset);
-                    const rawTs = new Date(pt.bucket).getTime();
-                    const d = new Date(Math.max(win.since, Math.min(win.until - 1, rawTs)));
-                    const dateStr = `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}`;
-                    return (
-                      <View key={`ps-${i}`}>
-                        <Text style={[styles.debugLabel, { color: isDark ? '#64748b' : '#94a3af' }]}>
-                          {dateStr} · ALL avg={pt.avg?.toFixed(1)} [{pt.min}–{pt.max}]
-                        </Text>
-                        {pt.sources?.map((s, si) => (
-                          <Text key={si} style={[styles.debugSubLabel, { color: resolveChartSourceColor(s.source) }]}>
-                            {'  '}↳ {s.source.replace(/_/g, ' ').slice(0, 12)}: avg={s.avg?.toFixed(1)} [{s.min?.toFixed(0)}–{s.max?.toFixed(0)}] ×{s.count}
-                          </Text>
-                        ))}
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
+              {/* Per-source breakdown debug - native module doesn't provide per-source breakdown yet */}
               </View>
             )}
 
@@ -4279,11 +3162,11 @@ export default function VitalsScreen() {
               </Text>
             </View>
 
-            {historyDisplayData.length === 0 ? (
+            {rawHistoryDisplayData.length === 0 ? (
               <View style={styles.logEmpty}>
                 <MaterialIcons name="inbox" size={28} color={historyEmptyIcon} />
                 <Text style={[styles.logEmptyText, { color: historyTextSecondary }]}>
-                  {series.length === 0
+              {historyData.length === 0
                     ? (lang === 'vi' ? 'Chưa có bản ghi nào' : 'No records yet')
                     : (lang === 'vi' ? 'Không có bản ghi từ nguồn này' : 'No records from this source')}
                 </Text>
@@ -4297,46 +3180,72 @@ export default function VitalsScreen() {
                 const displayItems: { ts: number; label: string; min: number; max: number; avg: number; source: string; sourceKey: string; unit: string; secondary?: string }[] = [];
 
                 if (range === '1d') {
-                  // Show individual raw records for today
-                  const rawForToday = rawHistoryDisplayData.filter((pt) => {
-                    const d = new Date(pt.ts);
-                    const now = new Date();
-                    return d.toDateString() === now.toDateString();
+                  // Show individual raw records for the selected day (ICT date, since data is stored in ICT)
+                  // Compute the date based on periodOffset: offset=0 = today, offset=-1 = yesterday, etc.
+                  const selectedDate = new Date(new Date().getTime() + periodOffset * 86400000);
+                  const selectedDateICT = selectedDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+                  const rawForSelectedDay = rawHistoryDisplayData.filter((pt) => {
+                    const ptICT = new Date(pt.ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+                    return ptICT === selectedDateICT;
                   });
                   return (() => {
-                    const reversed = rawForToday.slice(-20).reverse();
-                    const groups: { group: string; items: typeof reversed }[] = [];
-                    let lastGroup = '';
-                    for (const pt of reversed) {
-                      const g = getDateGroup(pt.ts);
-                      if (g !== lastGroup) {
-                        groups.push({ group: g, items: [] });
-                        lastGroup = g;
+                    // Flat list: one row per time bucket, same style as 1w/1m/1y
+                    // Aggregate rawForSelectedDay by hour bucket to match chart display
+                    const grouped = new Map<string, { min: number; max: number; avg: number; count: number; ts: number }>();
+                    rawForSelectedDay.forEach((pt) => {
+                      const d = new Date(pt.ts);
+                      // Group by hour: "2026-05-19 07"
+                      const hourKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}`;
+                      // ts = noon of that hour for consistent ordering
+                      const ts = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), 30).getTime();
+                      const existing = grouped.get(hourKey);
+                      if (existing) {
+                        existing.min = Math.min(existing.min, pt.min ?? pt.value);
+                        existing.max = Math.max(existing.max, pt.max ?? pt.value);
+                        existing.avg = (existing.avg * existing.count + pt.value) / (existing.count + 1);
+                        existing.count += pt.count ?? 1;
+                      } else {
+                        grouped.set(hourKey, {
+                          min: pt.min ?? pt.value,
+                          max: pt.max ?? pt.value,
+                          avg: pt.value,
+                          count: pt.count ?? 1,
+                          ts,
+                        });
                       }
-                      groups[groups.length - 1].items.push(pt);
-                    }
-                    return groups.map(({ group, items }) => (
-                      <View key={group}>
-                        <View style={styles.dateGroupHeader}>
-                          <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
-                          <Text style={[styles.dateGroupLabel, { color: historyTextSecondary }]}>
-                            {getDateGroupLabel(group, lang)}
-                          </Text>
-                          <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
-                        </View>
-                        {items.map((pt, idx) => (
-                          <SwipeableRow
-                            key={`${pt.ts}-${idx}`}
-                            point={pt}
-                            lang={lang}
-                            onDelete={handleDelete}
-                            onEdit={handleEdit}
-                            deletable={pt.sourceKey === 'MANUAL_ENTRY'}
-                            editable={pt.sourceKey === 'MANUAL_ENTRY'}
-                          />
-                        ))}
-                      </View>
-                    ));
+                    });
+
+                    const sorted = Array.from(grouped.entries())
+                      .sort((a, b) => b[1].ts - a[1].ts)
+                      .slice(0, 20);
+
+                    return (
+                      <ScrollView nestedScrollEnabled>
+                        {sorted.map(([hourKey, data]) => {
+                          const d = new Date(data.ts);
+                          const h = d.getHours();
+                          const nextH = (h + 1) % 24;
+                          const pad = (n: number) => String(n).padStart(2, '0');
+                          const timeLabel = `${pad(h)}:00 – ${pad(nextH)}:00`;
+
+                          return (
+                            <View key={hourKey} style={[styles.logItem, { borderBottomColor: historyLine }]}>
+                              <View style={styles.logItemLeft}>
+                                <Text style={[styles.logItemTime, { color: historyTextPrimary }]}>{timeLabel}</Text>
+                              </View>
+                              <View style={styles.logItemRight}>
+                                <Text style={[styles.logItemValue, { color: historyTextPrimary }]}>
+                                  {data.avg.toFixed(1)} {config.unitVi}
+                                </Text>
+                                <Text style={[styles.logItemRange, { color: historyTextSecondary }]}>
+                                  {data.min.toFixed(0)} – {data.max.toFixed(0)}
+                                </Text>
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </ScrollView>
+                    );
                   })();
                 }
 
@@ -4388,76 +3297,85 @@ export default function VitalsScreen() {
                     .sort((a, b) => b[1].ts - a[1].ts)
                     .slice(0, isYearly ? 12 : isWeeklyOrMonthly ? 7 : 31);
 
-                  return sorted.map(([key, data]) => {
-                    const d = new Date(data.ts);
-                    const dateLabel = isYearly
-                      ? d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' })
-                      : d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { weekday: 'short', day: 'numeric', month: 'short' });
-                    
-                    return (
-                      <View key={key} style={[styles.logItem, { borderBottomColor: historyLine }]}>
-                        <View style={styles.logItemLeft}>
-                          <Text style={[styles.logItemTime, { color: historyTextPrimary }]}>{dateLabel}</Text>
-                        </View>
-                        <View style={styles.logItemRight}>
-                          <Text style={[styles.logItemValue, { color: historyTextPrimary }]}>
-                            {data.avg.toFixed(1)} {config.unitVi}
-                          </Text>
-                          <Text style={[styles.logItemRange, { color: historyTextSecondary }]}>
-                            {data.min.toFixed(0)} – {data.max.toFixed(0)}
-                          </Text>
-                        </View>
-                      </View>
-                    );
-                  });
+                  return (
+                    <ScrollView nestedScrollEnabled>
+                      {sorted.map(([key, data]) => {
+                        const d = new Date(data.ts);
+                        const dateLabel = isYearly
+                          ? d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' })
+                          : d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+
+                        return (
+                          <View key={key} style={[styles.logItem, { borderBottomColor: historyLine }]}>
+                            <View style={styles.logItemLeft}>
+                              <Text style={[styles.logItemTime, { color: historyTextPrimary }]}>{dateLabel}</Text>
+                            </View>
+                            <View style={styles.logItemRight}>
+                              <Text style={[styles.logItemValue, { color: historyTextPrimary }]}>
+                                {data.avg.toFixed(1)} {config.unitVi}
+                              </Text>
+                              <Text style={[styles.logItemRange, { color: historyTextSecondary }]}>
+                                {data.min.toFixed(0)} – {data.max.toFixed(0)}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </ScrollView>
+                  );
                 }
 
-                // Default: show raw data (fallback)
-                const reversed = historyDisplayData.slice(-20).reverse();
-                const groups: { group: string; items: typeof reversed }[] = [];
-                let lastGroup = '';
-                for (const pt of reversed) {
-                  const g = getDateGroup(pt.ts);
-                  if (g !== lastGroup) {
-                    groups.push({ group: g, items: [] });
-                    lastGroup = g;
+                // Default: show raw data (fallback) — same flat style as 1w/1m/1y
+                const grouped = new Map<string, { min: number; max: number; avg: number; count: number; ts: number }>();
+                rawHistoryDisplayData.forEach((pt) => {
+                  const d = new Date(pt.ts);
+                  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}`;
+                  const ts = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), 30).getTime();
+                  const existing = grouped.get(key);
+                  if (existing) {
+                    existing.min = Math.min(existing.min, pt.min ?? pt.value);
+                    existing.max = Math.max(existing.max, pt.max ?? pt.value);
+                    existing.avg = (existing.avg * existing.count + pt.value) / (existing.count + 1);
+                    existing.count += pt.count ?? 1;
+                  } else {
+                    grouped.set(key, {
+                      min: pt.min ?? pt.value,
+                      max: pt.max ?? pt.value,
+                      avg: pt.value,
+                      count: pt.count ?? 1,
+                      ts,
+                    });
                   }
-                  groups[groups.length - 1].items.push(pt);
-                }
-                return groups.map(({ group, items }) => (
-                  <View key={group}>
-                    <View style={styles.dateGroupHeader}>
-                      <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
-                      <Text style={[styles.dateGroupLabel, { color: historyTextSecondary }]}>
-                        {getDateGroupLabel(group, lang)}
-                      </Text>
-                      <View style={[styles.dateGroupLine, { backgroundColor: historyLine }]} />
-                    </View>
-                    {items.map((pt, idx) => (
-                      <SwipeableRow
-                        key={`${pt.ts}-${idx}`}
-                        point={pt}
-                        lang={lang}
-                        onDelete={handleDelete}
-                        onEdit={handleEdit}
-                        deletable={pt.sourceKey === 'MANUAL_ENTRY'}
-                        editable={pt.sourceKey === 'MANUAL_ENTRY'}
-                      />
-                    ))}
-                  </View>
-                ));
+                });
+                const sorted = Array.from(grouped.entries()).sort((a, b) => b[1].ts - a[1].ts).slice(0, 20);
+                return (
+                  <ScrollView nestedScrollEnabled>
+                    {sorted.map(([key, data]) => {
+                      const d = new Date(data.ts);
+                      const timeLabel = d.toLocaleTimeString(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+                      return (
+                        <View key={key} style={[styles.logItem, { borderBottomColor: historyLine }]}>
+                          <View style={styles.logItemLeft}>
+                            <Text style={[styles.logItemTime, { color: historyTextPrimary }]}>{timeLabel}</Text>
+                          </View>
+                          <View style={styles.logItemRight}>
+                            <Text style={[styles.logItemValue, { color: historyTextPrimary }]}>
+                              {data.avg.toFixed(1)} {config.unitVi}
+                            </Text>
+                            <Text style={[styles.logItemRange, { color: historyTextSecondary }]}>
+                              {data.min.toFixed(0)} – {data.max.toFixed(0)}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                );
               })()
             )}
           </View>
         </View>
 
-        {/* Error */}
-        {error && (
-          <View style={styles.errorBox}>
-            <MaterialIcons name="error-outline" size={16} color="#ef4444" />
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        )}
       </ScrollView>
 
       {/* FAB — Add measurement */}
@@ -4768,6 +3686,26 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   sourceFilterText: { fontSize: 12, fontWeight: '900' },
+  viewModeTabs: {
+    flexDirection: 'row',
+    marginHorizontal: 14,
+    marginTop: 10,
+    borderRadius: 10,
+    padding: 3,
+    gap: 3,
+  },
+  viewModeTab: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewModeTabText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
   insightCard: {
     marginHorizontal: 14,
     marginTop: 10,
@@ -4797,6 +3735,7 @@ const styles = StyleSheet.create({
   },
   statLabel: { fontSize: 10, fontWeight: '700' },
   statValue: { fontSize: 14, fontWeight: '800', marginTop: 3 },
+  statUnit: { fontSize: 10, fontWeight: '600', marginTop: 1 },
 
   // Log
   logCard: {

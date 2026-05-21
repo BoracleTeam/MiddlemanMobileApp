@@ -10,7 +10,7 @@
  */
 
 import { Platform } from 'react-native';
-import { getBleModule } from '@/services/NativeModuleBridge';
+import { getDataModule } from '@/services/NativeModuleBridge';
 
 export interface ObservationDTO {
   id: string;
@@ -44,7 +44,7 @@ class NativeDatabaseBridge {
     }
 
     try {
-      const results = await getBleModule().getObservationsForChart(
+      const results = await getDataModule().getObservationsForChart(
         deviceId,
         metricKey,
         startTime,
@@ -75,7 +75,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return null;
 
     try {
-      const result = await getBleModule().getLatestObservation(deviceId, metricKey);
+      const result = await getDataModule().getLatestObservation(deviceId, metricKey);
       if (!result) return null;
 
       return {
@@ -100,7 +100,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return [];
 
     try {
-      const results = await getBleModule().getUnsyncedObservations(limit);
+      const results = await getDataModule().getUnsyncedObservations(limit);
       return (results || []).map((obs: any) => ({
         id: obs.id || obs.observationId,
         deviceId: obs.deviceId,
@@ -124,7 +124,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return 0;
 
     try {
-      return await getBleModule().markObservationsSynced(ids.join(','));
+      return await getDataModule().markObservationsSynced(ids.join(','));
     } catch (e) {
       console.error('[NativeDatabaseBridge] markObservationsSynced failed:', e);
       return 0;
@@ -138,7 +138,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return [];
 
     try {
-      const results = await getBleModule().getObservationsInRange(startTime, endTime);
+      const results = await getDataModule().getObservationsInRange(startTime, endTime);
       return (results || []).map((obs: any) => ({
         id: obs.id || obs.observationId,
         deviceId: obs.deviceId,
@@ -161,7 +161,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return 0;
 
     try {
-      return await getBleModule().getUnsyncedCount();
+      return await getDataModule().getUnsyncedCount();
     } catch (e) {
       console.error('[NativeDatabaseBridge] getUnsyncedCount failed:', e);
       return 0;
@@ -175,7 +175,7 @@ class NativeDatabaseBridge {
     if (Platform.OS !== 'android') return 0;
 
     try {
-      return await getBleModule().getTotalObservationCount();
+      return await getDataModule().getTotalObservationCount();
     } catch (e) {
       console.error('[NativeDatabaseBridge] getTotalObservationCount failed:', e);
       return 0;

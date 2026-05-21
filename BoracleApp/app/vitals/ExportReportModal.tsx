@@ -1,6 +1,6 @@
 /**
  * ExportReportModal
- * Modal cho xuất báo cáo - đơn giản chỉ có 3 tùy chọn thời gian
+ * Modal cho xuất báo cáo PDF - chọn thời gian
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -65,7 +65,7 @@ export function ExportReportModal({ visible, onClose, metricKey, metricLabel, ac
     setIsExporting(true);
 
     try {
-      await ReportExportService.exportAndShare(metricKey, selectedPeriod, metricLabel);
+      await ReportExportService.exportPDF(metricKey, selectedPeriod, metricLabel, lang);
       setShowSuccess(true);
       setTimeout(() => onClose(), 1500);
     } catch (e) {
@@ -108,11 +108,11 @@ export function ExportReportModal({ visible, onClose, metricKey, metricLabel, ac
 
           <View style={styles.sheetHeader}>
             <View style={[styles.sheetIconWrap, { backgroundColor: `${accentColor}18` }]}>
-              <MaterialIcons name="file-download" size={20} color={accentColor} />
+              <MaterialIcons name="picture-as-pdf" size={20} color={accentColor} />
             </View>
             <View style={styles.sheetHeaderText}>
               <Text style={[styles.sheetTitle, { color: isDark ? '#f1f5f9' : '#0f172a' }]}>
-                {lang === 'vi' ? 'Xuất báo cáo' : 'Export Report'}
+                {lang === 'vi' ? 'Xuất báo cáo PDF' : 'Export PDF Report'}
               </Text>
               <Text style={[styles.sheetSubtitle, { color: isDark ? '#64748b' : '#64748b' }]}>
                 {metricLabel}
@@ -123,7 +123,10 @@ export function ExportReportModal({ visible, onClose, metricKey, metricLabel, ac
             </Pressable>
           </View>
 
-          {/* Period Options - Radio Only */}
+          {/* Period Options */}
+          <Text style={[styles.sectionLabel, { color: isDark ? '#94a3b8' : '#64748b' }]}>
+            {lang === 'vi' ? 'Khoảng thời gian' : 'Time Period'}
+          </Text>
           <View style={styles.optionsContainer}>
             {PERIOD_OPTIONS.map((option) => {
               const isSelected = selectedPeriod === option.period;
@@ -176,7 +179,7 @@ export function ExportReportModal({ visible, onClose, metricKey, metricLabel, ac
                 <>
                   <MaterialIcons name="share" size={20} color="#fff" />
                   <Text style={styles.exportBtnText}>
-                    {lang === 'vi' ? 'Xuất báo cáo' : 'Export Report'}
+                    {lang === 'vi' ? 'Xuất & Chia sẻ PDF' : 'Export & Share PDF'}
                   </Text>
                 </>
               )}
@@ -237,6 +240,15 @@ const styles = StyleSheet.create({
     height: 32,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sectionLabel: {
+    fontSize: 13,
+    fontWeight: '500',
+    marginTop: 8,
+    marginBottom: 8,
+    paddingHorizontal: 20,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   optionsContainer: {
     paddingHorizontal: 20,

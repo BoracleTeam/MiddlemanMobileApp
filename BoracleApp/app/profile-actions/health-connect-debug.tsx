@@ -43,11 +43,15 @@ import {
   triggerImmediateSyncWorkTest,
 } from '@/domains/healthconnect/core/UnifiedSyncBridge';
 import {
+  HCSyncBridge,
+} from '@/domains/healthconnect/native/HCSyncBridge';
+import {
   getLastSyncResult,
   isBackgroundFetchAvailable,
   isBackgroundTaskRegistered,
   getNativeSyncStatus,
 } from '@/shared/background/BackgroundTaskManager';
+import { VitalsChartModule } from '@/app/vitals/native/VitalsChartModule';
 
 // ---------------------------------------------------------------------------
 // Main Screen
@@ -171,6 +175,43 @@ export default function HealthConnectDebugScreen() {
     }
   }, [handleCheckFlowStatus]);
 
+  const handleForceRefresh = useCallback(async () => {
+    setLoadingSync(true);
+    try {
+      console.log('[HC Debug] Force refreshing Health Connect data...');
+      const result = await HCSyncBridge.readAndStore(true); // forceRefresh = true
+
+      setLastSyncResult({
+        success: !result.error,
+        recordsCount: result.recordCount,
+        insertedCount: result.recordCount,
+        timestamp: Date.now(),
+        isManualSync: true,
+        error: result.error,
+      });
+
+      if (!result.error && result.recordCount > 0) {
+        Alert.alert(
+          tr('Thanh cong', 'Success'),
+          tr(`Doc ${result.recordCount} records (force refresh)`, `Read ${result.recordCount} records (force refresh)`),
+        );
+      } else if (!result.error) {
+        Alert.alert(tr('Thanh cong', 'Success'), tr('Khong co du lieu moi', 'No new data'));
+      } else {
+        Alert.alert(tr('Loi', 'Error'), result.error || tr('Sync that bai', 'Sync failed'));
+      }
+
+      setTimeout(() => {
+        void handleCheckFlowStatus();
+      }, 1000);
+    } catch (e) {
+      console.error('Force refresh error:', e);
+      Alert.alert(tr('Loi', 'Error'), tr('Khong the force refresh', 'Cannot force refresh'));
+    } finally {
+      setLoadingSync(false);
+    }
+  }, [handleCheckFlowStatus]);
+
   const handleTriggerWorkManagerNow = useCallback(async () => {
     setLoadingSync(true);
     try {
@@ -229,6 +270,23 @@ export default function HealthConnectDebugScreen() {
       ],
     );
   }, [handleCheckFlowStatus]);
+
+  const handleDebugPrintObservations = useCallback(async () => {
+    setLoadingSync(true);
+    try {
+      console.log('[HC Debug] Calling debugPrintAllObservations...');
+      const count = await VitalsChartModule.debugPrintAllObservations();
+      Alert.alert(
+        tr('Debug', 'Debug'),
+        tr(`Da in ${count} records vao log. Xem logcat de xem chi tiet.`, `Printed ${count} records to log. Check logcat for details.`),
+      );
+    } catch (e) {
+      console.error('Debug print error:', e);
+      Alert.alert(tr('Loi', 'Error'), e instanceof Error ? e.message : 'Unknown error');
+    } finally {
+      setLoadingSync(false);
+    }
+  }, []);
 
   // ---------------------------------------------------------------------------
   // Effects
@@ -580,6 +638,22 @@ export default function HealthConnectDebugScreen() {
 
             <Text style={[styles.description, { color: ui.textSecondary }]}>
               {tr(
+                'Force Refresh: Doc lai toan bo du lieu tu 7 ngay truoc (bo qua lastReadTime).',
+                'Force Refresh: Re-read all data from last 7 days (ignore lastReadTime).',
+              )}
+            </Text>
+            {renderButton(
+              tr('Force Refresh', 'Force Refresh'),
+              'restart-alt',
+              handleForceRefresh,
+              '#ec4899',
+              loadingSync,
+            )}
+
+            <View style={[styles.divider, { backgroundColor: ui.divider }]} />
+
+            <Text style={[styles.description, { color: ui.textSecondary }]}>
+              {tr(
                 'Lich dong bo: Dat lich dong bo deu (1min dev, 15min prod).',
                 'Schedule sync: Set up periodic sync (1min dev, 15min prod).',
               )}
@@ -618,6 +692,22 @@ export default function HealthConnectDebugScreen() {
               '#ef4444',
               false,
               !bgTaskRegistered,
+            )}
+
+            <View style={[styles.divider, { backgroundColor: ui.divider }]} />
+
+            <Text style={[styles.description, { color: ui.textSecondary }]}>
+              {tr(
+                'Debug: In tat ca records trong health_observations ra log.',
+                'Debug: Print all health_observations records to log.',
+              )}
+            </Text>
+            {renderButton(
+              tr('Debug DB', 'Debug DB'),
+              'storage',
+              handleDebugPrintObservations,
+              '#8b5cf6',
+              loadingSync,
             )}
           </View>,
         )}

@@ -35,7 +35,8 @@ function normalizeNotificationType(apiType: string): NotificationType {
 /**
  * Normalize a list of notifications from API response
  */
-function normalizeNotifications(notifications: NotificationItem[]): NotificationItem[] {
+function normalizeNotifications(notifications: NotificationItem[] | undefined | null): NotificationItem[] {
+  if (!notifications) return [];
   return notifications.map((n) => ({
     ...n,
     type: normalizeNotificationType(n.type as unknown as string),
@@ -119,12 +120,12 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
   const fetchFromApi = useCallback(
     async (pageNum: number, type: NotificationType | 'All', isRefresh = false) => {
       try {
-        const response: NotificationsResponse = await fetchNotifications(pageNum, PAGE_SIZE, type);
+        const response: NotificationsResponse | undefined = await fetchNotifications(pageNum, PAGE_SIZE, type);
 
         if (!isMountedRef.current) return;
 
         // Normalize notification types from API format to app format
-        const normalizedNotifications = normalizeNotifications(response.content);
+        const normalizedNotifications = normalizeNotifications(response?.content);
 
         if (pageNum === 0) {
           // Fresh fetch or refresh
@@ -134,8 +135,8 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
           setNotifications((prev) => [...prev, ...normalizedNotifications]);
         }
 
-        setTotalPages(response.totalPages);
-        setTotalElements(response.totalElements);
+        setTotalPages(response?.totalPages ?? 0);
+        setTotalElements(response?.totalElements ?? 0);
         setError(null);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -153,6 +154,10 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
       const response = await fetchUnreadCount();
       if (!isMountedRef.current) return;
 
+      if (!response) {
+        return;
+      }
+
       // Map API uppercase keys to app capitalized keys
       const apiToAppType: Record<string, NotificationType> = {
         HEALTH: 'Health',
@@ -168,20 +173,22 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
         System: 0,
       };
 
-      for (const [key, value] of Object.entries(response.unreadByTypes)) {
-        const appType = apiToAppType[key];
-        if (appType) {
-          unreadByTypes[appType] = value;
+      if (response.unreadByTypes) {
+        for (const [key, value] of Object.entries(response.unreadByTypes)) {
+          const appType = apiToAppType[key];
+          if (appType) {
+            unreadByTypes[appType] = value;
+          }
         }
       }
 
       // Convert to app format
       const newCounts: Record<NotificationType | 'All', number> = {
-        All: response.unreadAll,
+        All: response.unreadAll ?? 0,
         ...unreadByTypes,
       };
       setCounts(newCounts);
-      setUnreadCount(response.unreadAll);
+      setUnreadCount(response.unreadAll ?? 0);
     } catch (err) {
       console.error('[useNotifications] counts error:', err);
     }

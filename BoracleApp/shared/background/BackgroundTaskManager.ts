@@ -72,33 +72,19 @@ export type ManualSyncResult = {
 export async function performManualSync(): Promise<ManualSyncResult> {
   console.log('[BackgroundTaskManager] performManualSync called');
   try {
-    const { healthConnectService } = await import('@/domains/healthconnect/services/HealthConnectService');
+    const { HCSyncBridge } = await import('@/domains/healthconnect/native/HCSyncBridge');
 
     console.log('[BackgroundTaskManager] Syncing Health Connect...');
-    const hcResult = await healthConnectService.syncData(1);
+    const result = await HCSyncBridge.readAndStore();
 
-    console.log('[BackgroundTaskManager] Sync result:', hcResult);
-
-    // Emit DB_UPDATED event so HomeScreen refreshes metrics after sync
-    if (hcResult.success && hcResult.count > 0) {
-      try {
-        const { NativeModules } = await import('react-native');
-        const module = NativeModules.HealthDBModule;
-        if (module?.emitDbUpdatedEvent) {
-          module.emitDbUpdatedEvent();
-          console.log('[BackgroundTaskManager] Emitted DB_UPDATED event after sync');
-        }
-      } catch (emitErr) {
-        console.warn('[BackgroundTaskManager] Failed to emit DB_UPDATED:', emitErr);
-      }
-    }
+    console.log('[BackgroundTaskManager] Sync result:', result);
 
     return {
-      success: hcResult.success,
-      recordsCount: hcResult.count,
-      insertedCount: hcResult.count,
+      success: !result.error,
+      recordsCount: result.recordCount,
+      insertedCount: result.recordCount,
       timestamp: Date.now(),
-      error: hcResult.error,
+      error: result.error,
     };
   } catch (err) {
     console.error('[BackgroundTaskManager] performManualSync failed:', err);

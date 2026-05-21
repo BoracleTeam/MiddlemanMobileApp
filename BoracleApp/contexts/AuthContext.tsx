@@ -9,6 +9,7 @@ import {
   clearAuthCredentials,
   StoredAuthCredentials,
 } from '../services/tokenManager';
+import { deregisterFCMTokenOnLogout } from '../domains/notifications/notificationService';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -44,6 +45,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const handleLogout = async () => {
+    try {
+      await deregisterFCMTokenOnLogout();
+    } catch (error) {
+      console.warn('[AuthContext] Failed to deregister FCM token:', error);
+    }
     await clearAuthCredentials();
     setUser(null);
     setIsLoggedIn(false);

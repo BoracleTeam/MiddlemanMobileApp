@@ -57,7 +57,7 @@ function getEventEmitter(): NativeEventEmitter | null {
     return null;
   }
 
-  if (!eventEmitter) {
+  if (!eventEmitter && (BackgroundSyncModule as any).addListener) {
     eventEmitter = new NativeEventEmitter(BackgroundSyncModule);
   }
 
@@ -296,5 +296,23 @@ export async function getHCSyncStatus(): Promise<{
     };
   } catch {
     return { scheduled: false, state: 'UNKNOWN' };
+  }
+}
+
+/**
+ * Lưu credentials vào SharedPreferences để WorkManager đọc được (kể cả khi app bị kill)
+ */
+export async function setSyncCredentials(userId: string, token: string): Promise<boolean> {
+  if (Platform.OS !== 'android' || !BackgroundSyncModule) {
+    return false;
+  }
+
+  try {
+    await BackgroundSyncModule.setSyncCredentials(userId, token);
+    console.log('[UnifiedSyncBridge] Saved sync credentials');
+    return true;
+  } catch (err) {
+    console.error('[UnifiedSyncBridge] Failed to save credentials:', err);
+    return false;
   }
 }

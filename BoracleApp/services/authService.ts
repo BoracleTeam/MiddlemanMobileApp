@@ -1,5 +1,8 @@
 import { getApiBaseUrl } from '../config/api';
 
+// Ngrok yêu cầu header này để bypass warning page
+const NGROK_SKIP_HEADER = { 'ngrok-skip-browser-warning': 'true' };
+
 export type RegisterRequestPayload = {
   fullName: string;
   email: string;
@@ -99,6 +102,7 @@ export async function registerUser(payload: RegisterRequestPayload): Promise<Reg
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -116,6 +120,7 @@ export async function verifyOtp(payload: VerifyOtpPayload): Promise<AuthResponse
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -133,6 +138,7 @@ export async function resendOtp(email: string): Promise<ResendOtpResponse> {
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify({ email }),
   });
@@ -150,6 +156,7 @@ export async function requestForgotPasswordOtp(payload: ForgotPasswordRequest): 
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -167,6 +174,7 @@ export async function resetPasswordWithOtp(payload: ResetPasswordWithOtpRequest)
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -188,6 +196,7 @@ export async function refreshAccessToken(payload: RefreshTokenRequest): Promise<
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -208,6 +217,7 @@ export async function signIn(payload: SignInPayload): Promise<AuthResponse> {
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });
@@ -228,6 +238,7 @@ export async function signInWithGoogle(payload: GoogleSignInPayload): Promise<Au
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      ...NGROK_SKIP_HEADER,
     },
     body: JSON.stringify(payload),
   });

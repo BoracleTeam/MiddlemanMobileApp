@@ -121,11 +121,14 @@ function getEventEmitter(): NativeEventEmitter | null {
 
   if (Platform.OS !== 'android') return null;
 
+  const module = NativeModules.HealthDBModule;
+  if (!module || !(module as any).addListener) return null;
+
   try {
-    eventEmitter = new NativeEventEmitter(NativeModules.HealthDBModule);
+    eventEmitter = new NativeEventEmitter(module);
     return eventEmitter;
   } catch (e) {
-    console.warn('[HealthDB] Failed to create event emitter:', e);
+    console.log('[HealthDB] Event emitter not available - DB_UPDATED events will not be received');
     return null;
   }
 }

@@ -5,6 +5,10 @@
  * manual entry sheet, swipe-to-delete, color-coded sources.
  */
 /* eslint-disable @typescript-eslint/no-unused-vars */
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useFocusEffect } from '@react-navigation/native';
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import React, {
   useCallback,
   useEffect,
@@ -17,7 +21,6 @@ import {
   Dimensions,
   FlatList,
   KeyboardAvoidingView,
-  NativeSyntheticEvent,
   PanResponder,
   Platform,
   Pressable,
@@ -26,21 +29,28 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  View,
+  View
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
 
+import { useAuth } from '@/contexts/AuthContext';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { useAuth } from '@/contexts/AuthContext';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 // Storage stub - no native dependencies
-import { SOURCE_CONFIG, resolveSourceKey } from '@/shared/constants/sourceColors';
-import { fetchLatestMetrics, getLatestTimestamp, buildFromLatest, type MetricLatestMap, type MetricLatestResponse } from '@/services/vitalsService';
+import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
+
+// All supported metric keys for Vitals tab
+const ALL_METRIC_KEYS: MetricKey[] = [
+  'HEART_RATE', 'RESTING_HEART_RATE', 'WALKING_HEART_RATE_AVERAGE',
+  'BLOOD_PRESSURE', 'BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC',
+  'SPO2', 'TEMPERATURE',
+  'STEP_COUNT', 'ACTIVE_ENERGY_BURNED', 'WEIGHT', 'HEIGHT',
+  'RESPIRATION_RATE', 'HEART_RATE_VARIABILITY_SDNN', 'BLOOD_GLUCOSE', 'BODY_FAT_PERCENTAGE',
+  'BODY_MASS_INDEX', 'LEAN_BODY_MASS',
+  'DISTANCE_WALKING_RUNNING', 'DISTANCE_CYCLING', 'FLIGHTS_CLIMBED',
+  'BASAL_ENERGY_BURNED', 'EXERCISE_TIME', 'CYCLING_POWER',
+];
 
 type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
 
@@ -225,10 +235,28 @@ function normalizeHeightMeters(height: number): number | null {
   return height > 3 ? height / 100 : height;
 }
 
+type MetricType = 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'
+  | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
+  | 'SPO2' | 'TEMPERATURE' | 'STEP_COUNT' | 'ACTIVE_ENERGY_BURNED'
+  | 'WEIGHT' | 'HEIGHT' | 'RESPIRATION_RATE' | 'HEART_RATE_VARIABILITY_SDNN'
+  | 'BLOOD_GLUCOSE' | 'BODY_FAT_PERCENTAGE' | 'BODY_MASS_INDEX'
+  | 'LEAN_BODY_MASS' | 'DISTANCE_WALKING_RUNNING' | 'DISTANCE_CYCLING'
+  | 'FLIGHTS_CLIMBED' | 'BASAL_ENERGY_BURNED' | 'EXERCISE_TIME' | 'CYCLING_POWER';
+
+type UnitType = 'bpm' | '%' | 'Celsius' | 'Fahrenheit' | 'mmHg' | 'string' | 'raw' | 'kg' | 'lbs' | 'W';
+
+interface DerivedPayload {
+  device_id: string;
+  metric_type: MetricType;
+  payload: { value: number; secondary_values: Record<string, unknown> };
+  unit: UnitType;
+  timestamp: number;
+}
+
 function buildDerivedBloodPressurePayload(
   systolicPayload: BoraclePayload | null,
   diastolicPayload: BoraclePayload | null
-): BoraclePayload | null {
+): DerivedPayload | null {
   const systolic = getNumericPayloadValue(systolicPayload);
   const diastolic = getNumericPayloadValue(diastolicPayload);
   if (systolic == null || diastolic == null) return null;
@@ -236,8 +264,7 @@ function buildDerivedBloodPressurePayload(
 
   return {
     device_id: 'derived:blood_pressure',
-    device_name: 'DERIVED',
-    metric_type: 'BLOOD_PRESSURE' as BoraclePayload['metric_type'],
+    metric_type: 'BLOOD_PRESSURE',
     payload: {
       value: Math.round((systolic + diastolic) / 2),
       secondary_values: {
@@ -246,7 +273,7 @@ function buildDerivedBloodPressurePayload(
         diastolic_mmHg: diastolic,
       },
     },
-    unit: 'mmHg' as BoraclePayload['unit'],
+    unit: 'mmHg',
     timestamp: Math.max(systolicPayload?.timestamp ?? 0, diastolicPayload?.timestamp ?? 0),
   };
 }
@@ -254,7 +281,7 @@ function buildDerivedBloodPressurePayload(
 function buildDerivedBmiPayload(
   weightPayload: BoraclePayload | null,
   heightPayload: BoraclePayload | null
-): BoraclePayload | null {
+): DerivedPayload | null {
   const weightKg = getNumericPayloadValue(weightPayload);
   const rawHeight = getNumericPayloadValue(heightPayload);
   const heightM = rawHeight == null ? null : normalizeHeightMeters(rawHeight);
@@ -265,8 +292,7 @@ function buildDerivedBmiPayload(
 
   return {
     device_id: 'derived:bmi',
-    device_name: 'DERIVED',
-    metric_type: 'BODY_MASS_INDEX' as BoraclePayload['metric_type'],
+    metric_type: 'BODY_MASS_INDEX',
     payload: {
       value: bmi,
       secondary_values: {
@@ -275,7 +301,7 @@ function buildDerivedBmiPayload(
         height_m: heightM,
       },
     },
-    unit: 'raw' as BoraclePayload['unit'],
+    unit: 'raw',
     timestamp: Math.max(weightPayload?.timestamp ?? 0, heightPayload?.timestamp ?? 0),
   };
 }
@@ -322,7 +348,6 @@ function MetricNotebookRow({
   const isDark = useColorScheme() === 'dark';
   const extracted = payload ? getMetricValue(config.key, payload) : null;
   const hasData = extracted?.value != null;
-  const srcInfo = payload ? SOURCE_CONFIG[resolveSourceKey(payload)] ?? SOURCE_CONFIG.DEFAULT : null;
 
   return (
     <Pressable
@@ -357,14 +382,6 @@ function MetricNotebookRow({
               ? `${lang === 'vi' ? 'Cập nhật' : 'Updated'} ${formatAgo(payload.timestamp, lang)}`
               : lang === 'vi' ? 'Bấm vào để xem hoặc nhập số mới' : 'Tap to view or add a number'}
           </Text>
-          {srcInfo && (
-            <View style={[styles.sourceTinyBadge, { backgroundColor: srcInfo.bgColor }]}>
-              <View style={[styles.srcDotSm, { backgroundColor: srcInfo.color }]} />
-              <Text style={[styles.sourceTinyText, { color: srcInfo.color }]}>
-                {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
-              </Text>
-            </View>
-          )}
         </View>
       </View>
       <MaterialIcons name="chevron-right" size={20} color={isDark ? '#334155' : '#cbd5e1'} />
@@ -445,8 +462,6 @@ function VitalChart({
         {/* Dots */}
         {dots.map((dot) => {
           const pt = points[dot.i];
-          const srcKey = pt?.sourceKey ?? 'DEFAULT';
-          const srcColor = SOURCE_CONFIG[srcKey]?.color ?? SOURCE_CONFIG.DEFAULT.color;
           const isSelected = selectedPoint?.ts === pt?.ts;
           const r = isSelected ? 7 : 4;
           return (
@@ -455,7 +470,7 @@ function VitalChart({
               cx={dot.x}
               cy={dot.y}
               r={r}
-              fill={srcColor}
+              fill={config.accent}
               stroke="#fff"
               strokeWidth={isSelected ? 2.5 : 1.5}
               onPress={() => onSelectPoint(pt ?? null)}
@@ -487,22 +502,15 @@ function VitalChart({
         const idx = points.findIndex((p) => p.ts === selectedPoint.ts);
         const dot = dots[idx];
         if (!dot) return null;
-        const srcInfo = SOURCE_CONFIG[selectedPoint.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
         const tooltipX = Math.max(8, Math.min(dot.x - 72, width - 160));
         return (
-          <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 95) }]}>
-            <Text style={[styles.tooltipValue, { color: srcInfo.color }]}>
+          <View style={[styles.tooltip, { left: tooltipX, top: Math.max(0, dot.y - 70) }]}>
+            <Text style={[styles.tooltipValue, { color: config.accent }]}>
               {formatValue(config.key, selectedPoint.value, selectedPoint.secondary ?? null, config, lang)}
             </Text>
             <Text style={styles.tooltipTime}>
               {formatDate(selectedPoint.ts, lang)} · {formatTime(selectedPoint.ts, lang)}
             </Text>
-            <View style={styles.tooltipSrc}>
-              <View style={[styles.srcDotSm, { backgroundColor: srcInfo.color }]} />
-              <Text style={[styles.tooltipSrcText, { color: srcInfo.color }]}>
-                {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
-              </Text>
-            </View>
           </View>
         );
       })()}
@@ -727,7 +735,7 @@ function ManualEntrySheet({
 
           {/* Source indicator */}
           <View style={styles.sheetSourceRow}>
-            <View style={[styles.srcDotSm, { backgroundColor: SOURCE_CONFIG.MANUAL_ENTRY.color }]} />
+            <View style={[styles.srcDotSm, { backgroundColor: config.accent }]} />
             <Text style={[styles.sheetSourceText, { color: isDark ? '#475569' : '#94a3af' }]}>
               {lang === 'vi' ? 'Nguồn: Nhập tay' : 'Source: Manual Entry'}
             </Text>
@@ -793,23 +801,20 @@ function StatsRow({ points, config, lang }: { points: SeriesPoint[]; config: Met
 
 // ─── Source Legend ────────────────────────────────────────────────────────────
 
-function SourceLegend({ sources, lang }: { sources: string[]; lang: 'vi' | 'en' }) {
+function SourceLegend({ config, sources, lang }: { config: MetricConfig; sources: string[]; lang: 'vi' | 'en' }) {
   const isDark = useColorScheme() === 'dark';
   const unique = [...new Set(sources)];
   if (unique.length <= 1) return null;
   return (
     <View style={styles.legendRow}>
-      {unique.map((key) => {
-        const src = SOURCE_CONFIG[key] ?? SOURCE_CONFIG.DEFAULT;
-        return (
-          <View key={key} style={styles.legendItem}>
-            <View style={[styles.srcDotSm, { backgroundColor: src.color }]} />
-            <Text style={[styles.legendText, { color: isDark ? '#64748b' : '#64748b' }]}>
-              {lang === 'vi' ? src.labelVi : src.labelEn}
-            </Text>
-          </View>
-        );
-      })}
+      {unique.map((key) => (
+        <View key={key} style={styles.legendItem}>
+          <View style={[styles.srcDotSm, { backgroundColor: config.accent }]} />
+          <Text style={[styles.legendText, { color: isDark ? '#64748b' : '#64748b' }]}>
+            {key}
+          </Text>
+        </View>
+      ))}
     </View>
   );
 }
@@ -830,7 +835,6 @@ function SwipeableRow({
   const isDark = useColorScheme() === 'dark';
   const tx = useRef(new Animated.Value(0)).current;
   const open = useRef(false);
-  const srcInfo = SOURCE_CONFIG[point.sourceKey] ?? SOURCE_CONFIG.DEFAULT;
 
   const close = useCallback(() => {
     Animated.spring(tx, { toValue: 0, friction: 8, useNativeDriver: true }).start();
@@ -889,12 +893,6 @@ function SwipeableRow({
               <Text style={[styles.logTime, { color: isDark ? '#475569' : '#94a3af' }]}>
                 {formatDate(point.ts, lang)} · {formatTime(point.ts, lang)}
               </Text>
-              <View style={[styles.srcBadge, { backgroundColor: srcInfo.bgColor }]}>
-                <View style={[styles.srcDotSm, { backgroundColor: srcInfo.color }]} />
-                <Text style={[styles.srcBadgeText, { color: srcInfo.color }]}>
-                  {lang === 'vi' ? srcInfo.labelVi : srcInfo.labelEn}
-                </Text>
-              </View>
             </View>
             <Text style={[styles.logVal, { color: isDark ? '#f1f5f9' : '#0f172a' }]}>
               {formatValue(config.key, point.value, point.secondary ?? null, config, lang)}
@@ -1635,64 +1633,29 @@ export default function VitalsScreen() {
   const load = useCallback(
     async (silent = false) => {
       if (!silent) { setError(null); setLoading(true); }
-      if (authLoading) {
-        return;
-      }
+      
       try {
-        await store.init();
-
-        const keys = METRICS.map((m) => m.key);
-
-        // Load SQLite data and BE data in parallel
-        const [latestResults, syncedAt] = await Promise.all([
-          Promise.all(keys.map((k) => store.latestByMetric(k as any))),
-          store.latestPayloadTimestamp(),
-        ]);
-
-        // Fetch latest from backend only after auth/token is ready.
-        const beLatest: MetricLatestMap = isLoggedIn && user?.token ? await fetchLatestMetrics(keys) : {};
-
-        // Merge: BE wins if its timestamp is newer, otherwise keep SQLite
+        const store = new SqlitePayloadStore();
+        const latestMap = await store.latestCanonicalByAllMetrics(ALL_METRIC_KEYS);
+        
         const newLatest: Partial<Record<MetricKey, BoraclePayload | null>> = {};
-        keys.forEach((k, i) => {
-          const sqlite = latestResults[i];
-          const be = beLatest[k] ?? null;
-
-          if (be && sqlite) {
-            const beTs = getLatestTimestamp(be);
-            // BE wins if it has a strictly newer timestamp
-            newLatest[k] = beTs != null && beTs > sqlite.timestamp ? buildFromLatest(be) : sqlite;
-          } else if (be) {
-            newLatest[k] = buildFromLatest(be);
-          } else {
-            newLatest[k] = sqlite;
+        
+        latestMap.forEach((value, key) => {
+          if (value) {
+            newLatest[key as MetricKey] = value;
           }
         });
-
-        if (!newLatest.BODY_MASS_INDEX) {
-          newLatest.BODY_MASS_INDEX = buildDerivedBmiPayload(
-            newLatest.WEIGHT ?? null,
-            newLatest.HEIGHT ?? null
-          );
-        }
-
-        if (!newLatest.BLOOD_PRESSURE) {
-          newLatest.BLOOD_PRESSURE = buildDerivedBloodPressurePayload(
-            newLatest.BLOOD_PRESSURE_SYSTOLIC ?? null,
-            newLatest.BLOOD_PRESSURE_DIASTOLIC ?? null
-          );
-        }
-
+        
         setLatestByKey(newLatest);
-        setLastSynced(syncedAt);
+        setLastSynced(Date.now());
+        if (!silent) { setLoading(false); setDataLoaded(true); }
       } catch (e) {
-        setError(e instanceof Error ? e.message : lang === 'vi' ? 'Không tải được dữ liệu' : 'Failed to load');
-      } finally {
-        setLoading(false);
-        setDataLoaded(true);
+        console.warn('[VitalsScreen] load failed:', e);
+        setError('Failed to load vitals data');
+        if (!silent) { setLoading(false); setDataLoaded(true); }
       }
     },
-    [authLoading, isLoggedIn, store, lang, user?.token]
+    []
   );
 
   useFocusEffect(
@@ -1788,14 +1751,14 @@ export default function VitalsScreen() {
 
     if (bmi) {
       const value = getMetricValue('BODY_MASS_INDEX', bmi).value;
-      const source = resolveSourceKey(bmi);
+      const isDerived = bmi.device_id === 'derived:bmi';
       if (value != null) {
         items.push({
           icon: 'straighten',
           color: '#6366f1',
           text: lang === 'vi'
-            ? `BMI ${value.toFixed(1)}${source === 'DERIVED' ? ' - suy ra từ chiều cao và cân nặng' : ''}`
-            : `BMI ${value.toFixed(1)}${source === 'DERIVED' ? ' - derived from height and weight' : ''}`,
+            ? `BMI ${value.toFixed(1)}${isDerived ? ' - suy ra từ chiều cao và cân nặng' : ''}`
+            : `BMI ${value.toFixed(1)}${isDerived ? ' - derived from height and weight' : ''}`,
           metricKey: 'BODY_MASS_INDEX',
           timestamp: bmi.timestamp,
         });

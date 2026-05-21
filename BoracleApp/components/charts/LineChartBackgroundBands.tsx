@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Rect } from 'react-native-svg';
+import { Rect, Text as SvgText } from 'react-native-svg';
 
 // Hourly colors for 24h view
 export const HOURLY_COLORS = [
@@ -99,20 +99,24 @@ export const LineChartBackgroundBands: React.FC<LineChartBackgroundBandsProps> =
   }
 
   // Default time-based bands (for line/area charts)
+  console.log('[Bands] range:', range, 'since:', new Date(since).toISOString(), 'until:', new Date(until).toISOString(), 'pad:', pad, 'expandedUw:', expandedUw, 'height:', height);
+
   if (range === '1d') {
     // Hourly bands for 1 day (24 hours)
+    // Use since as the first band start (not ceil/floor which can misalign)
     const hourMs = 60 * 60 * 1000;
-    const firstHour = Math.ceil(since / hourMs) * hourMs;
     const bands: { x: number; width: number; hour: number }[] = [];
 
-    for (let ts = firstHour; ts <= until; ts += hourMs) {
-      const tStart = (ts - since) / periodMs;
+    for (let ts = since; ts <= until; ts += hourMs) {
+      const tStart = Math.max(0, (ts - since) / periodMs);
       const tEnd = Math.min(1, (ts + hourMs - since) / periodMs);
       const xStart = pad + tStart * expandedUw;
       const xEnd = pad + tEnd * expandedUw;
-      const hour = new Date(ts).getHours();
+      const hour = new Date(ts).getUTCHours();
       bands.push({ x: xStart, width: xEnd - xStart, hour });
     }
+
+    console.log('[Bands] 1d: generating', bands.length, 'hourly bands, firstBand at:', new Date(since).toISOString());
 
     return (
       <>
@@ -127,26 +131,30 @@ export const LineChartBackgroundBands: React.FC<LineChartBackgroundBandsProps> =
             opacity={opacity}
           />
         ))}
+        {/* Debug: show band count */}
+        <SvgText x={pad + 5} y={pad + 15} fontSize={12} fill="#fff" fontWeight="bold">
+          {bands.length} bands
+        </SvgText>
       </>
     );
   }
 
   if (range === '1w' || range === '1m') {
     // Daily bands for week (7 days) or month (31 days)
-    const dayMs = 24 * 60 * 60 * 1000;
-    const firstDay = Math.ceil(since / dayMs) * dayMs;
+    // Use equal-width bands based on maxColors (not time-based which can misalign)
     const bands: { x: number; width: number; dayIdx: number }[] = [];
     const colorArray = range === '1m' ? MONTHLY_COLORS : DAILY_COLORS;
     const maxColors = range === '1m' ? 31 : 7;
 
-    for (let ts = firstDay; ts <= until; ts += dayMs) {
-      const tStart = (ts - since) / periodMs;
-      const tEnd = Math.min(1, (ts + dayMs - since) / periodMs);
+    for (let i = 0; i < maxColors; i++) {
+      const tStart = i / maxColors;
+      const tEnd = (i + 1) / maxColors;
       const xStart = pad + tStart * expandedUw;
       const xEnd = pad + tEnd * expandedUw;
-      const dayIdx = Math.floor((ts - firstDay) / dayMs) % maxColors;
-      bands.push({ x: xStart, width: xEnd - xStart, dayIdx });
+      bands.push({ x: xStart, width: xEnd - xStart, dayIdx: i });
     }
+
+    console.log('[Bands] ' + range + ': generating', bands.length, 'equal-width daily bands');
 
     return (
       <>
@@ -161,6 +169,10 @@ export const LineChartBackgroundBands: React.FC<LineChartBackgroundBandsProps> =
             opacity={opacity}
           />
         ))}
+        {/* Debug: show band count */}
+        <SvgText x={pad + 5} y={pad + 15} fontSize={12} fill="#fff" fontWeight="bold">
+          {bands.length} bands
+        </SvgText>
       </>
     );
   }

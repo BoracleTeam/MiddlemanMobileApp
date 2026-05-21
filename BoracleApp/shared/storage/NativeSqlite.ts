@@ -2,9 +2,8 @@
  * NativeSqlite.ts
  * Wrapper for native Room DB - delegates all operations to native layer
  */
-import { NativeModules, Platform } from 'react-native';
-
-const { BleModule } = NativeModules;
+import { Platform } from 'react-native';
+import { getSyncModule } from '@/services/NativeModuleBridge';
 
 export class NativeSqlite {
   async batchInsert(_tableName: string, _records: any[]): Promise<number> {
@@ -12,25 +11,26 @@ export class NativeSqlite {
   }
 
   async insertBlePayloads(payloads: any[]): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const formatted = payloads.map(p => ({
-        deviceId: p.device_id || p.deviceId || '',
-        deviceName: p.device_name || p.deviceName,
-        metricType: p.metric_type || p.metricType || '',
-        value: p.value || 0,
-        unit: p.unit || '',
-        timestamp: p.timestamp || Date.now(),
-      }));
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.upsertPayloads(JSON.stringify(formatted), {
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
+      let inserted = 0;
+      for (const p of payloads) {
+        const rawPacketId = `raw_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const payloadJson = JSON.stringify({
+          device_id: p.device_id || p.deviceId || '',
+          device_name: p.device_name || p.deviceName || '',
+          metric_type: p.metric_type || p.metricType || '',
+          value: p.value || 0,
+          unit: p.unit || '',
+          timestamp: p.timestamp || Date.now(),
         });
-      });
-      return result;
+        await SyncModule.insertRawPacket(rawPacketId, payloadJson, 'json');
+        inserted++;
+      }
+      return inserted;
     } catch (e) {
       console.warn('[NativeSqlite] insertBlePayloads failed:', e);
       return 0;
@@ -38,17 +38,31 @@ export class NativeSqlite {
   }
 
   async getUnsyncedPayloads(limit: number = 100): Promise<any[]> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return [];
     }
     try {
-      const result = await new Promise<any[]>((resolve, reject) => {
-        BleModule.getUnsyncedPayloads(limit, {
-          resolve: (data: any[]) => resolve(data || []),
-          reject: (err: any) => reject(err)
-        });
+      const result = await SyncModule.getUnsyncedRawPackets(limit);
+      return (result || []).map((p: any) => {
+        try {
+          const parsed = JSON.parse(p.payload);
+          return {
+            id: p.rawPacketId,
+            deviceId: parsed.device_id || parsed.deviceId,
+            deviceName: parsed.device_name || parsed.deviceName,
+            metricType: parsed.metric_type || parsed.metricType,
+            value: parsed.value,
+            unit: parsed.unit,
+            timestamp: parsed.timestamp,
+          };
+        } catch {
+          return {
+            id: p.rawPacketId,
+            payload: p.payload,
+          };
+        }
       });
-      return result;
     } catch (e) {
       console.warn('[NativeSqlite] getUnsyncedPayloads failed:', e);
       return [];
@@ -56,17 +70,14 @@ export class NativeSqlite {
   }
 
   async markSynced(ids: number[]): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.markPayloadsSynced(JSON.stringify(ids), {
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
-        });
-      });
-      return result;
+      const stringIds = ids.map(id => id.toString()).join(',');
+      const result = await SyncModule.markRawPacketsSynced(stringIds);
+      return typeof result === 'number' ? result : 0;
     } catch (e) {
       console.warn('[NativeSqlite] markSynced failed:', e);
       return 0;
@@ -78,17 +89,13 @@ export class NativeSqlite {
   }
 
   async getUnsyncedCount(): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
+    const SyncModule = getSyncModule();
+    if (Platform.OS !== 'android' || !SyncModule) {
       return 0;
     }
     try {
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.getUnsyncedPayloadCount({
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
-        });
-      });
-      return result;
+      const result = await SyncModule.getUnsyncedRawPacketCount();
+      return typeof result === 'number' ? result : 0;
     } catch (e) {
       console.warn('[NativeSqlite] getUnsyncedCount failed:', e);
       return 0;
@@ -99,22 +106,9 @@ export class NativeSqlite {
     return true;
   }
 
-  async deleteByDeviceId(deviceId: string): Promise<number> {
-    if (Platform.OS !== 'android' || !BleModule) {
-      return 0;
-    }
-    try {
-      const result = await new Promise<number>((resolve, reject) => {
-        BleModule.deletePayloadsByDevice(deviceId, {
-          resolve: (count: number) => resolve(count),
-          reject: (err: any) => reject(err)
-        });
-      });
-      return result;
-    } catch (e) {
-      console.warn('[NativeSqlite] deleteByDeviceId failed:', e);
-      return 0;
-    }
+  async deleteByDeviceId(_deviceId: string): Promise<number> {
+    // Not directly supported - would need custom implementation
+    return 0;
   }
 
   async executeSql(_sql: string, _params?: any[]): Promise<any[]> {

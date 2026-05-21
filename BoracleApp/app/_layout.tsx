@@ -33,7 +33,17 @@ import NetInfo from '@react-native-community/netinfo';
 // ─── STUB FUNCTIONS ───────────────────────────────────────────────────────────
 const initSyncRuntime = async () => {};
 const cancelSyncWork = async () => {};
-const scheduleSyncWork = async (..._args: any[]) => {};
+const scheduleSyncWork = async (endpoint: string, token: string, userId: string) => {
+  // Lưu credentials để WorkManager đọc được kể cả khi app bị kill
+  if (Platform.OS === 'android') {
+    try {
+      const { setSyncCredentials } = await import('@/domains/healthconnect/core/UnifiedSyncBridge');
+      await setSyncCredentials(userId, token);
+    } catch (e) {
+      console.warn('[Layout] Failed to save sync credentials:', e);
+    }
+  }
+};
 const cancelBackgroundSync = async () => {};
 const scheduleBackgroundSync = async () => {};
 const startBleForegroundService = async () => {};

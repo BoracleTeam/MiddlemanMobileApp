@@ -32,7 +32,7 @@ function getEventEmitter(): NativeEventEmitter | null {
     return null;
   }
 
-  if (!eventEmitter) {
+  if (!eventEmitter && (HCSyncModule as any).addListener) {
     eventEmitter = new NativeEventEmitter(HCSyncModule);
   }
 
@@ -123,15 +123,42 @@ export const HCSyncBridge = {
 
   /**
    * Read & Store: Đọc HC → Room → Notification
-   * KHÔNG sync lên BE - BackgroundSyncWorker sẽ làm việc đó
+   * @param forceRefresh If true, ignores lastReadTime and fetches all data from 7 days ago
    */
-  async readAndStore(): Promise<ReadResult> {
+  async readAndStore(forceRefresh: boolean = false): Promise<ReadResult> {
     if (Platform.OS !== 'android') {
       return { recordCount: 0, error: 'NOT_ANDROID' };
     }
 
     try {
-      const result = await HCSyncModule.readAndStore();
+      console.log(`[HCSyncBridge] readAndStore called, forceRefresh=${forceRefresh}`);
+
+      // Always use readAndStoreWithForce if available (our new method)
+      if (typeof (HCSyncModule as any).readAndStoreWithForce === 'function') {
+        console.log('[HCSyncBridge] Using readAndStoreWithForce');
+        const result = await (HCSyncModule as any).readAndStoreWithForce(forceRefresh);
+        console.log('[HCSyncBridge] Result:', result);
+        return {
+          recordCount: result.recordCount ?? 0,
+          error: result.error,
+        };
+      }
+
+      // Fallback: use readAndStore with boolean parameter
+      if (typeof (HCSyncModule as any).readAndStore === 'function') {
+        console.log('[HCSyncBridge] Using readAndStore with boolean');
+        const result = await (HCSyncModule as any).readAndStore(forceRefresh);
+        console.log('[HCSyncBridge] Result:', result);
+        return {
+          recordCount: result.recordCount ?? 0,
+          error: result.error,
+        };
+      }
+
+      // Fallback: use the no-args version
+      console.log('[HCSyncBridge] Using readAndStoreNoArgs (fallback)');
+      const result = await HCSyncModule.readAndStoreNoArgs();
+      console.log('[HCSyncBridge] Result:', result);
       return {
         recordCount: result.recordCount ?? 0,
         error: result.error,

@@ -12,7 +12,7 @@
  */
 
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-import type { HealthConnectMetric } from '../services/HealthConnectService';
+import type { HealthConnectMetric } from '../types/HealthConnectTypes';
 
 const HC_DEVICE_ID = 'healthconnect:android';
 const HC_DEVICE_NAME = 'Health Connect (Android)';

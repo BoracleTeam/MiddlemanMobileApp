@@ -46,6 +46,7 @@ import {
 } from "../shared/storage/UserProfileStore";
 import { getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
+import { registerFCMTokenAfterLogin } from "../domains/notifications/notificationService";
 
 export default function SignInScreen() {
   const { setUser } = useAuth();
@@ -278,6 +279,15 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to start background sync:', syncError);
       }
 
+      // Register FCM token with backend after successful login
+      try {
+        console.log('[SignIn] Registering FCM token with backend...');
+        await registerFCMTokenAfterLogin();
+        console.log('[SignIn] FCM token registered successfully');
+      } catch (fcmError) {
+        console.warn('[SignIn] Failed to register FCM token:', fcmError);
+      }
+
       const onboardingDone = await getOnboardingCompleted();
       const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
 
@@ -403,6 +413,15 @@ export default function SignInScreen() {
         console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
+      }
+
+      // Register FCM token with backend after successful biometric login
+      try {
+        console.log('[SignIn] Registering FCM token with backend...');
+        await registerFCMTokenAfterLogin();
+        console.log('[SignIn] FCM token registered successfully');
+      } catch (fcmError) {
+        console.warn('[SignIn] Failed to register FCM token:', fcmError);
       }
 
       const onboardingDone = await getOnboardingCompleted();
@@ -541,6 +560,15 @@ export default function SignInScreen() {
         console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
+      }
+
+      // Register FCM token with backend after successful Google login
+      try {
+        console.log('[SignIn] Registering FCM token with backend...');
+        await registerFCMTokenAfterLogin();
+        console.log('[SignIn] FCM token registered successfully');
+      } catch (fcmError) {
+        console.warn('[SignIn] Failed to register FCM token:', fcmError);
       }
 
       const onboardingDone = await getOnboardingCompleted();

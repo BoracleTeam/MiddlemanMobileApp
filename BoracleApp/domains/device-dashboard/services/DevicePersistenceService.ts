@@ -1,9 +1,10 @@
 /**
  * DevicePersistenceService.ts
- * Handles device persistence using NativeBleService for SQLite access
+ * Handles device persistence using DataModule for SQLite access
  */
 
 import { NativeBleService, updateDeviceNameCache } from '@/domains/ble/core/NativeBleService';
+import { getDataModule } from '@/services/NativeModuleBridge';
 import { VIRTUAL_DEVICE_IDS } from '@/services/BleService';
 import type { DeviceRecord, DeviceMode } from '@/services/BleService';
 
@@ -85,9 +86,11 @@ export class DevicePersistenceService {
   private async seedVirtualDevices(): Promise<void> {
     if (this.virtualDevicesSeeded) return;
     try {
-      const existingDevices = await NativeBleService.getAllDevicesFromDb();
+      const DataModule = getDataModule();
+      const existingDevices = await DataModule.getAllDevices();
+
       for (const [, vDevice] of Object.entries(VIRTUAL_DEVICES)) {
-        const exists = existingDevices.some(d => d.device_id === vDevice.id);
+        const exists = existingDevices.some((d: any) => d.deviceId === vDevice.id);
         if (!exists) {
           await NativeBleService.upsertDeviceToDb(
             vDevice.id,
@@ -195,16 +198,17 @@ export class DevicePersistenceService {
 
   async getRegisteredDevices(): Promise<ManagedDevice[]> {
     await this.init();
-    const devices = await NativeBleService.getAllDevicesFromDb();
-    const normalized = devices.map(d => this.normalizeDevice(d));
+    const DataModule = getDataModule();
+    const devices = await DataModule.getAllDevices();
+    const normalized = devices.map((d: any) => this.normalizeDevice(d));
 
     // Populate device name cache for BLE data events
     const bleDevices = normalized.filter(d => !d.is_deleted && d.mode === 'BLE');
-    updateDeviceNameCache(bleDevices.map(d => ({ id: d.device_id, name: d.name })));
+    updateDeviceNameCache(bleDevices.map((d: any) => ({ id: d.device_id, name: d.name })));
 
-    console.log('[DevicePersistence] getRegisteredDevices - all devices from DB:', normalized.map(d => ({ id: d.device_id, name: d.name, mode: d.mode, is_deleted: d.is_deleted })));
-    console.log('[DevicePersistence] getRegisteredDevices - filtered BLE devices:', bleDevices.map(d => ({ id: d.device_id, name: d.name })));
-    return bleDevices.map((d) => ({
+    console.log('[DevicePersistence] getRegisteredDevices - all devices from DB:', normalized.map((d: any) => ({ id: d.device_id, name: d.name, mode: d.mode, is_deleted: d.is_deleted })));
+    console.log('[DevicePersistence] getRegisteredDevices - filtered BLE devices:', bleDevices.map((d: any) => ({ id: d.device_id, name: d.name })));
+    return bleDevices.map((d: any) => ({
       id: String(d.device_id),
       lastKnownBleId: null,
       serialNumber: null,
@@ -221,15 +225,16 @@ export class DevicePersistenceService {
 
   async getAllDevices(): Promise<ManagedDevice[]> {
     await this.init();
-    const devices = await NativeBleService.getAllDevicesFromDb();
-    const normalized = devices.map(d => this.normalizeDevice(d));
+    const DataModule = getDataModule();
+    const devices = await DataModule.getAllDevices();
+    const normalized = devices.map((d: any) => this.normalizeDevice(d));
 
     // Populate device name cache for BLE data events
-    updateDeviceNameCache(normalized.filter(d => !d.is_deleted).map(d => ({ id: d.device_id, name: d.name })));
+    updateDeviceNameCache(normalized.filter((d: any) => !d.is_deleted).map((d: any) => ({ id: d.device_id, name: d.name })));
 
     return normalized
-      .filter(d => !d.is_deleted)
-      .map((d) => ({
+      .filter((d: any) => !d.is_deleted)
+      .map((d: any) => ({
         id: String(d.device_id),
         lastKnownBleId: null,
         serialNumber: null,

@@ -13,7 +13,6 @@ import {
   getSharedPayloadStore,
   getSharedSyncManagerAsync,
 } from "@/shared/storage/syncRuntime";
-import { getDownsamplingScheduler } from "@/shared/storage/DownsamplingScheduler";
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
@@ -45,10 +44,6 @@ export default function TabLayout() {
         if (!isMounted) return;
 
         manager.start();
-
-        // Start Downsampling Scheduler
-        const scheduler = await getDownsamplingScheduler();
-        await scheduler.start();
       } catch (error) {
         console.error("[TabLayout] Failed to start services:", error);
       }
@@ -59,8 +54,6 @@ export default function TabLayout() {
     return () => {
       isMounted = false;
       syncManagerInstance?.stop();
-      // Note: Don't stop the downsampling scheduler on unmount
-      // It should keep running in the background
     };
   }, [authLoading, isLoggedIn, store, user?.token, user?.userId]);
 
@@ -89,8 +82,6 @@ export default function TabLayout() {
           tabBarIcon: ({ color }) => (
             <MaterialIcons name="monitor-heart" size={28} color={color} />
           ),
-          // Temporarily disabled - vitals tab uses expo-sqlite
-          href: null,
         }}
       />
       <Tabs.Screen

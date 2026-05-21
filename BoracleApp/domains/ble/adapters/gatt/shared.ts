@@ -218,7 +218,7 @@ export type BoracleMetricType =
 
 export type BoraclePayload = {
   device_id: string;
-  device_name: string;
+  device_name?: string | null;
   metric_type: BoracleMetricType;
   payload: { value: number | string; secondary_values: Record<string, unknown> };
   unit:

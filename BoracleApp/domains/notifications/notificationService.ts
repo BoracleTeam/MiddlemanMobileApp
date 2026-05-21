@@ -1,7 +1,12 @@
 /**
  * notificationService.ts
- * Stub version - no backend calls
+ * Quản lý notifications và FCM token với backend
  */
+
+import {
+  registerCachedTokenWithBackend,
+  deregisterTokenFromBackend,
+} from '../../services/pushNotificationService';
 
 export interface NotificationsResponse {
   items: any[];
@@ -52,9 +57,9 @@ export async function deleteNotification(_id: number): Promise<ApiSuccessRespons
 }
 
 export async function registerFCMTokenAfterLogin(): Promise<void> {
-  console.log('[NotificationService] registerFCMTokenAfterLogin stub');
+  await registerCachedTokenWithBackend();
 }
 
 export async function deregisterFCMTokenOnLogout(): Promise<void> {
-  console.log('[NotificationService] deregisterFCMTokenOnLogout stub');
+  await deregisterTokenFromBackend();
 }

@@ -12,6 +12,7 @@ const PERM_KEYS = {
   location: 'boracle.pref.perm.location',
   health: 'boracle.pref.perm.health',
   push: 'boracle.pref.perm.push',
+  research: 'boracle.pref.perm.research',
 } as const;
 
 // BLE app-level enable flag — controls whether BLE scanning runs in this app
@@ -51,13 +52,14 @@ export async function setPermissionPreference(key: PermissionKey, enabled: boole
 }
 
 export async function getAllPermissionPreferences(): Promise<Record<PermissionKey, boolean>> {
-  const [ble, location, health, push] = await Promise.all([
+  const [ble, location, health, push, research] = await Promise.all([
     getPermissionPreference('ble'),
     getPermissionPreference('location'),
     getPermissionPreference('health'),
     getPermissionPreference('push'),
+    getPermissionPreference('research'),
   ]);
-  return { ble, location, health, push };
+  return { ble, location, health, push, research };
 }
 
 // BLE app-level enable — controls whether this app performs BLE scanning

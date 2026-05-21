@@ -14,10 +14,25 @@ import {
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { registerUser } from "../services/authService";
+import Constants from "expo-constants";
+import * as Application from "expo-application";
+import { registerUser, signInWithGoogle, type GooglePlatform } from "../services/authService";
 import { setPendingSignupData } from "../shared/storage/UserProfileStore";
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import {
+  deriveNameFromEmail,
+  getCurrentUserProfile,
+  getRegisteredUserProfile,
+  setCurrentUserProfile,
+  setRegisteredUserProfile,
+  type AppUserProfile,
+} from "../shared/storage/UserProfileStore";
+import { saveAuthCredentials } from "../services/tokenManager";
+import { useAuth } from "../contexts/AuthContext";
+import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
 
 export default function SignUpScreen() {
+  const { setUser } = useAuth();
   const params = useLocalSearchParams<{
     email?: string | string[];
   }>();
@@ -39,12 +54,70 @@ export default function SignUpScreen() {
     phoneNumber?: string;
     password?: string;
     confirmPassword?: string;
+    terms?: string;
   }>({});
+
+  // Checkbox states
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
+  const [shareForResearch, setShareForResearch] = useState(false);
 
   const emailInputRef = useRef<TextInput>(null);
   const phoneInputRef = useRef<TextInput>(null);
   const passwordInputRef = useRef<TextInput>(null);
   const confirmPasswordInputRef = useRef<TextInput>(null);
+
+  // Google Sign-In state
+  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
+
+  // Google Auth config from env/app.json
+  const appExtra = (Constants.expoConfig?.extra ?? {}) as {
+    googleAuth?: {
+      androidClientId?: string;
+      iosClientId?: string;
+      webClientId?: string;
+    };
+  };
+  const androidGoogleClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ||
+    appExtra.googleAuth?.androidClientId ||
+    "";
+  const iosGoogleClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ||
+    appExtra.googleAuth?.iosClientId ||
+    "";
+  const webGoogleClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || appExtra.googleAuth?.webClientId || '';
+  const effectiveWebClientId = webGoogleClientId;
+  const isGoogleConfiguredForPlatform =
+    Platform.OS === "ios"
+      ? Boolean(iosGoogleClientId)
+      : Platform.OS === "android"
+        ? Boolean(androidGoogleClientId)
+        : Boolean(webGoogleClientId);
+
+  // Initialize Google Sign-In
+  useEffect(() => {
+    GoogleSignin.configure({
+      iosClientId: iosGoogleClientId,
+      webClientId: effectiveWebClientId,
+      scopes: ['openid', 'profile', 'email'],
+    });
+  }, []);
+
+  const getDeviceId = async () => {
+    try {
+      if (Platform.OS === "android") {
+        return Application.getAndroidId() || "";
+      }
+      if (Platform.OS === "ios") {
+        return (await Application.getIosIdForVendorAsync()) || "";
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  };
 
   useEffect(() => {
     if (prefilledEmail) {
@@ -54,6 +127,9 @@ export default function SignUpScreen() {
     setPhoneNumber("");
     setPassword("");
     setConfirmPassword("");
+    setAcceptTerms(false);
+    setAcceptPrivacy(false);
+    setShareForResearch(false);
     if (prefilledEmail) {
       setErrors({});
     }
@@ -110,6 +186,14 @@ export default function SignUpScreen() {
       newErrors.confirmPassword = "Passwords do not match";
     }
 
+    // Validate checkboxes
+    if (!acceptTerms) {
+      newErrors.terms = "You must accept the Terms of Service";
+    }
+    if (!acceptPrivacy) {
+      newErrors.terms = "You must accept the Privacy Policy";
+    }
+
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
@@ -160,10 +244,152 @@ export default function SignUpScreen() {
   };
 
   const handleSocialSignIn = (provider: string) => {
+    if (provider === "Google") {
+      void handleGoogleSignUp();
+      return;
+    }
     Alert.alert(
       `${provider} Sign-Up`,
       `${provider} sign-up will be connected later.`,
     );
+  };
+
+  const handleGoogleSignUp = async () => {
+    console.log('[Google Auth] handleGoogleSignUp called');
+    if (!isGoogleConfiguredForPlatform) {
+      const missingKey =
+        Platform.OS === "ios"
+          ? "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID"
+          : Platform.OS === "android"
+            ? "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID"
+            : "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID";
+      Alert.alert(
+        "Google Sign-In Not Configured",
+        `Missing ${missingKey}. Please set this env var and restart Expo.`,
+      );
+      return;
+    }
+
+    try {
+      setIsGoogleSubmitting(true);
+
+      const configureOptions: Parameters<typeof GoogleSignin.configure>[0] = {
+        iosClientId: Platform.OS === 'ios' ? iosGoogleClientId : undefined,
+        webClientId: effectiveWebClientId,
+        offlineAccess: false,
+      };
+      await GoogleSignin.configure(configureOptions);
+      console.log('[Google Auth] GoogleSignin.configure() called, platform:', Platform.OS);
+
+      await GoogleSignin.signOut();
+      console.log('[Google Auth] calling GoogleSignin.signIn()...');
+      const signInResponse = await GoogleSignin.signIn();
+      console.log('[Google Auth] signIn() response type:', signInResponse.type);
+      if (signInResponse.type !== 'success') {
+        setIsGoogleSubmitting(false);
+        return;
+      }
+
+      console.log('[Google Auth] Getting tokens...');
+      const tokens = await GoogleSignin.getTokens();
+      const idToken = tokens.idToken;
+      console.log('[Google Auth] idToken:', idToken ? 'present' : 'MISSING');
+      if (!idToken) {
+        setIsGoogleSubmitting(false);
+        Alert.alert('Google Sign-In Failed', 'Missing idToken from Google.');
+        return;
+      }
+
+      const platform: GooglePlatform =
+        Platform.OS === 'ios' ? 'IOS' : Platform.OS === 'android' ? 'ANDROID' : 'WEB';
+      const deviceId = await getDeviceId();
+
+      const payload = {
+        idToken,
+        platform,
+        deviceId,
+        deviceName: Constants.deviceName || '',
+        deviceType: Platform.OS.toUpperCase(),
+      };
+      console.log('[Google Auth] Sending to backend:', {
+        ...payload,
+        idToken: idToken ? '[present]' : '[missing]',
+      });
+
+      const response = await signInWithGoogle(payload);
+
+      await saveAuthCredentials({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      // Update AuthContext
+      setUser({
+        token: response.token,
+        refreshToken: response.refreshToken || '',
+        type: response.type,
+        userId: String(response.user.id),
+        email: response.user.email,
+      });
+
+      // Start background sync after successful signup - Native WorkManager
+      try {
+        console.log('[SignUp] Starting background sync after Google signup...');
+        await scheduleBackgroundSync();
+        console.log('[SignUp] Background sync started successfully');
+      } catch (syncError) {
+        console.warn('[SignUp] Failed to start background sync:', syncError);
+      }
+
+      const existingRegistered = await getRegisteredUserProfile();
+      const existingCurrent = await getCurrentUserProfile();
+      const baseProfile: AppUserProfile = existingRegistered ?? existingCurrent ?? {
+        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || undefined,
+        role: 'Middleman Mobile Operator',
+        updatedAt: Date.now(),
+      };
+      const updatedProfile: AppUserProfile = {
+        ...baseProfile,
+        fullName: response.user.fullName || baseProfile.fullName || deriveNameFromEmail(response.user.email),
+        email: response.user.email,
+        phoneNumber: response.user.phoneNumber || baseProfile.phoneNumber,
+        birthDate: response.user.birthDate || baseProfile.birthDate,
+        gender: (response.user.gender as 'male' | 'female' | 'other') || baseProfile.gender,
+        height: response.user.height || baseProfile.height,
+        weight: response.user.weight || baseProfile.weight,
+        goal: response.user.goal || baseProfile.goal,
+        avatarUri: response.user.avatarUrl || baseProfile.avatarUri,
+        updatedAt: Date.now(),
+      };
+      await setRegisteredUserProfile(updatedProfile);
+      await setCurrentUserProfile(updatedProfile);
+
+      console.log('[SignUp] Google signup profile saved:', JSON.stringify(updatedProfile, null, 2));
+
+      Alert.alert('Success', 'Signed up with Google successfully!', [
+        {
+          text: 'OK',
+          onPress: () => router.replace('/(tabs)'),
+        },
+      ]);
+    } catch (error: unknown) {
+      console.log('[Google Auth] signIn error:', error);
+      const knownError = error as { code?: string };
+      if (knownError.code === 'SIGN_IN_CANCELLED') {
+        setIsGoogleSubmitting(false);
+        return;
+      }
+      const message =
+        error instanceof Error ? error.message : 'Google Sign-In failed. Please try again.';
+      Alert.alert('Google Sign-Up Failed', message);
+    } finally {
+      setIsGoogleSubmitting(false);
+    }
   };
 
   return (
@@ -376,12 +602,57 @@ export default function SignUpScreen() {
           <Text style={styles.errorText}>{errors.confirmPassword}</Text>
         )}
 
-        <View style={styles.termsContainer}>
-          <Text style={styles.termsText}>
-            By continuing, you agree to{`\n`}
-            <Text style={styles.termsLink}>Terms of Use</Text> and{" "}
-            <Text style={styles.termsLink}>Privacy Policy</Text>.
-          </Text>
+        {errors.terms && (
+          <Text style={styles.errorText}>{errors.terms}</Text>
+        )}
+
+        {/* Terms Checkboxes */}
+        <View style={styles.checkboxContainer}>
+          {/* Terms of Service */}
+          <View style={styles.checkboxRow}>
+            <TouchableOpacity onPress={() => { setAcceptTerms(!acceptTerms); setErrors({ ...errors, terms: undefined }); }} style={styles.checkboxTouchable}>
+              <View style={[styles.checkbox, acceptTerms && styles.checkboxChecked]}>
+                {acceptTerms && <Ionicons name="checkmark" size={14} color="#fff" />}
+              </View>
+            </TouchableOpacity>
+            <Text style={styles.checkboxText}>
+              I agree to the{' '}
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
+              <Text style={styles.checkboxLink}>Terms of Service</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Privacy Policy */}
+          <View style={styles.checkboxRow}>
+            <TouchableOpacity onPress={() => { setAcceptPrivacy(!acceptPrivacy); setErrors({ ...errors, terms: undefined }); }} style={styles.checkboxTouchable}>
+              <View style={[styles.checkbox, acceptPrivacy && styles.checkboxChecked]}>
+                {acceptPrivacy && <Ionicons name="checkmark" size={14} color="#fff" />}
+              </View>
+            </TouchableOpacity>
+            <Text style={styles.checkboxText}>
+              I agree to the{' '}
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
+              <Text style={styles.checkboxLink}>Privacy Policy</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Share for Research - Optional */}
+          <View style={styles.checkboxRow}>
+            <TouchableOpacity onPress={() => setShareForResearch(!shareForResearch)} style={styles.checkboxTouchable}>
+              <View style={[styles.checkbox, shareForResearch && styles.checkboxChecked]}>
+                {shareForResearch && <Ionicons name="checkmark" size={14} color="#fff" />}
+              </View>
+            </TouchableOpacity>
+            <Text style={styles.checkboxText}>
+              I agree to{' '}
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
+              <Text style={styles.checkboxLink}>share anonymized data for medical research</Text>
+            </TouchableOpacity>
+            <Text style={styles.checkboxText}> (Optional)</Text>
+          </View>
         </View>
 
         <TouchableOpacity
@@ -404,10 +675,18 @@ export default function SignUpScreen() {
 
         <View style={styles.socialContainer}>
           <TouchableOpacity
-            style={styles.socialButton}
+            style={[
+              styles.socialButton,
+              isGoogleSubmitting && styles.socialButtonDisabled,
+            ]}
             onPress={() => handleSocialSignIn("Google")}
+            disabled={isGoogleSubmitting || !isGoogleConfiguredForPlatform}
           >
-            <Ionicons name="logo-google" size={28} color="#DB4437" />
+            {isGoogleSubmitting ? (
+              <ActivityIndicator size="small" color="#DB4437" />
+            ) : (
+              <Ionicons name="logo-google" size={28} color="#DB4437" />
+            )}
           </TouchableOpacity>
         </View>
 
@@ -517,20 +796,42 @@ const styles = StyleSheet.create({
   eyeIcon: {
     padding: 5,
   },
-  termsContainer: {
+  checkboxContainer: {
+    marginTop: 15,
+    marginBottom: 20,
+    gap: 12,
+  },
+  checkboxRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    flexWrap: "wrap",
+  },
+  checkboxTouchable: {
+    padding: 2,
+    marginRight: 4,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: "#999",
     alignItems: "center",
-    marginTop: 10,
-    marginBottom: 25,
+    justifyContent: "center",
   },
-  termsText: {
-    fontSize: 12,
-    color: "#666",
-    textAlign: "center",
-    lineHeight: 18,
+  checkboxChecked: {
+    backgroundColor: "#0066CC",
+    borderColor: "#0066CC",
   },
-  termsLink: {
-    color: "#00008B",
+  checkboxText: {
+    fontSize: 13,
+    color: "#555",
+    lineHeight: 22,
+  },
+  checkboxLink: {
+    color: "#0066CC",
     fontWeight: "600",
+    textDecorationLine: "underline",
   },
   signUpButton: {
     backgroundColor: "#0066CC",
@@ -574,6 +875,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "#FFFFFF",
+  },
+  socialButtonDisabled: {
+    opacity: 0.6,
   },
   signInContainer: {
     flexDirection: "row",

@@ -11,12 +11,11 @@ type UserHeaderProps = {
     role: string;
     avatarUri?: string;
     phoneNumber?: string;
-    birthDate?: string; // ISO date string "yyyy-MM-dd" from backend
+    birthDate?: string;
     gender?: string;
     height?: number;
     weight?: number;
   } | null;
-  syncStatusText: string;
   language: 'vi' | 'en';
   onEditAvatar: () => void;
   onEditProfile: () => void;
@@ -53,7 +52,7 @@ const genderLabel = (gender: string | undefined, lang: 'vi' | 'en') => {
   return lang === 'vi' ? 'Khác' : 'Other';
 };
 
-export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar, onEditProfile }: UserHeaderProps) {
+export function UserHeader({ userProfile, language, onEditAvatar, onEditProfile }: UserHeaderProps) {
   const ui = useProfileTheme();
   const uiString = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
@@ -190,12 +189,6 @@ export function UserHeader({ userProfile, syncStatusText, language, onEditAvatar
               >
                 <MaterialIcons name="edit" size={13} color={glass.chipText} />
               </Pressable>
-            </View>
-
-            {/* Role badge */}
-            <View style={[styles.roleBadge, { backgroundColor: glass.chipBg, borderColor: glass.chipBorder }]}>
-              <MaterialIcons name="verified-user" size={12} color={glass.chipText} />
-              <Text style={[styles.roleText, { color: glass.chipText }]}>{userProfile?.role}</Text>
             </View>
 
             {/* Email */}
@@ -365,22 +358,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1,
     flexShrink: 0,
-  },
-  roleBadge: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  roleText: {
-    fontSize: 10,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.8,
   },
   contactRow: {
     flexDirection: 'row',
