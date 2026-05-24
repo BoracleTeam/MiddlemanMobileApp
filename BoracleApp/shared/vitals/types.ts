@@ -8,16 +8,16 @@ import type { MaterialIcons } from '@expo/vector-icons';
 // RANGES
 // ============================================================
 
-export type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m' | '1y';
+export type MetricRange = '1d' | '1w' | '1m' | '1y';
 
-export const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '3m', '6m', '1y'];
+export const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '1y'];
 
 export const RANGE_LABELS_VI: Record<MetricRange, string> = {
-  '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '3m': '3 tháng', '6m': '6 tháng', '1y': '1 năm',
+  '1d': 'Hôm nay', '1w': 'Tuần', '1m': 'Tháng', '1y': '1 năm',
 };
 
 export const RANGE_LABELS_EN: Record<MetricRange, string> = {
-  '1d': 'Today', '1w': 'Week', '1m': 'Month', '3m': '3 mo', '6m': '6 mo', '1y': '1 year',
+  '1d': 'Today', '1w': 'Week', '1m': 'Month', '1y': '1 year',
 };
 
 // ============================================================
@@ -252,8 +252,6 @@ export function getRangeMs(range: MetricRange): number {
     case '1d': return 24 * 60 * 60 * 1000;
     case '1w': return 7 * 24 * 60 * 60 * 1000;
     case '1m': return 30 * 24 * 60 * 60 * 1000;
-    case '3m': return 90 * 24 * 60 * 60 * 1000;
-    case '6m': return 180 * 24 * 60 * 60 * 1000;
     case '1y': return 365 * 24 * 60 * 60 * 1000;
     default: return 24 * 60 * 60 * 1000;
   }

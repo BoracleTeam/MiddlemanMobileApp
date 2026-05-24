@@ -2,7 +2,7 @@
  * Vitals Types - Shared type definitions for Vitals feature
  */
 
-export type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
+export type MetricRange = '1d' | '1w' | '1m' | '1y';
 
 export type MetricKey =
   | 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'

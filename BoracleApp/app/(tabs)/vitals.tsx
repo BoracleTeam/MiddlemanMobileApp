@@ -43,7 +43,7 @@ import { SqlitePayloadStore } from '@/shared/storage/SqlitePayloadStore';
 // All supported metric keys for Vitals tab
 const ALL_METRIC_KEYS: MetricKey[] = [
   'HEART_RATE', 'RESTING_HEART_RATE', 'WALKING_HEART_RATE_AVERAGE',
-  'BLOOD_PRESSURE', 'BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC',
+  'BLOOD_PRESSURE',
   'SPO2', 'TEMPERATURE',
   'STEP_COUNT', 'ACTIVE_ENERGY_BURNED', 'WEIGHT', 'HEIGHT',
   'RESPIRATION_RATE', 'HEART_RATE_VARIABILITY_SDNN', 'BLOOD_GLUCOSE', 'BODY_FAT_PERCENTAGE',
@@ -52,11 +52,11 @@ const ALL_METRIC_KEYS: MetricKey[] = [
   'BASAL_ENERGY_BURNED', 'EXERCISE_TIME', 'CYCLING_POWER',
 ];
 
-type MetricRange = '1d' | '1w' | '1m' | '3m' | '6m';
+type MetricRange = '1d' | '1w' | '1m' | '1y';
 
 type MetricKey =
   | 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'
-  | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
+  | 'BLOOD_PRESSURE'
   | 'SPO2' | 'TEMPERATURE'
   | 'STEP_COUNT' | 'ACTIVE_ENERGY_BURNED' | 'WEIGHT' | 'HEIGHT'
   | 'RESPIRATION_RATE' | 'HEART_RATE_VARIABILITY_SDNN' | 'BLOOD_GLUCOSE' | 'BODY_FAT_PERCENTAGE'
@@ -99,8 +99,6 @@ const METRICS: MetricConfig[] = [
   { key: 'RESTING_HEART_RATE', labelVi: 'Nhịp tim nghỉ', labelEn: 'Resting Heart Rate', icon: 'hotel',               accent: '#fb7185', accentLight: '#fff1f2', unitVi: 'nhịp/phút', unitEn: 'bpm',    sectionKey: 'cardio', range: [35, 140] },
   { key: 'WALKING_HEART_RATE_AVERAGE', labelVi: 'Nhịp tim khi đi bộ', labelEn: 'Walking Heart Rate', icon: 'directions-walk', accent: '#f43f5e', accentLight: '#fff1f2', unitVi: 'nhịp/phút', unitEn: 'bpm', sectionKey: 'cardio', range: [50, 190] },
   { key: 'BLOOD_PRESSURE',    labelVi: 'Huyết áp',       labelEn: 'Blood Pressure',   icon: 'monitor-heart',         accent: '#f97316', accentLight: '#fff7ed', unitVi: 'mmHg',      unitEn: 'mmHg',   sectionKey: 'cardio', hero: true, hasSecondary: true, range: [70, 220] },
-  { key: 'BLOOD_PRESSURE_SYSTOLIC', labelVi: 'Huyết áp số trên', labelEn: 'Systolic Pressure', icon: 'water-drop',     accent: '#f97316', accentLight: '#fff7ed', unitVi: 'mmHg',      unitEn: 'mmHg',   sectionKey: 'cardio', range: [70, 220] },
-  { key: 'BLOOD_PRESSURE_DIASTOLIC', labelVi: 'Huyết áp số dưới', labelEn: 'Diastolic Pressure', icon: 'water-drop',   accent: '#fb923c', accentLight: '#fff7ed', unitVi: 'mmHg',      unitEn: 'mmHg',   sectionKey: 'cardio', range: [40, 140] },
   { key: 'SPO2',              labelVi: 'Oxy trong máu',  labelEn: 'Blood Oxygen',     icon: 'air',                   accent: '#0ea5e9', accentLight: '#f0f9ff', unitVi: '%',         unitEn: '%',      sectionKey: 'cardio', hero: true, range: [70, 100] },
   { key: 'WEIGHT',            labelVi: 'Cân nặng',       labelEn: 'Weight',           icon: 'fitness-center',        accent: '#84cc16', accentLight: '#f7fee7', unitVi: 'kg',        unitEn: 'kg',     sectionKey: 'body', hero: true, range: [30, 200] },
   { key: 'HEIGHT',            labelVi: 'Chiều cao',       labelEn: 'Height',           icon: 'height',               accent: '#22c55e', accentLight: '#f0fdf4', unitVi: 'cm',     unitEn: 'cm',     sectionKey: 'body' },
@@ -128,9 +126,9 @@ const SECTIONS: { key: string; icon: keyof typeof MaterialIcons.glyphMap; labelV
   { key: 'extra',     icon: 'more-horiz',        labelVi: 'Khác',       labelEn: 'More' },
 ];
 
-const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m'];
-const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần này', '1m': 'Tháng này', '3m': '3 tháng', '6m': '6 tháng' };
-const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'This week', '1m': 'This month', '3m': '3 mo', '6m': '6 mo' };
+const RANGE_OPTIONS: MetricRange[] = ['1d', '1w', '1m', '1y'];
+const RANGE_LABELS_VI: Record<MetricRange, string> = { '1d': 'Hôm nay', '1w': 'Tuần này', '1m': 'Tháng này', '1y': 'Năm' };
+const RANGE_LABELS_EN: Record<MetricRange, string> = { '1d': 'Today', '1w': 'This week', '1m': 'This month', '1y': 'Year' };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -141,8 +139,7 @@ function startForRange(range: MetricRange): number | undefined {
     case '1d': return now - d;
     case '1w': return now - 7 * d;
     case '1m': return now - 30 * d;
-    case '3m': return now - 90 * d;
-    case '6m': return now - 180 * d;
+    case '1y': return now - 365 * d;
   }
 }
 
@@ -160,16 +157,6 @@ function windowForRange(range: MetricRange, offset: number): { since: number; un
   if (range === '1m') {
     const monthStart = new Date(now.getFullYear(), now.getMonth() + offset, 1);
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
-    return { since: monthStart.getTime(), until: monthEnd.getTime() };
-  }
-  if (range === '3m') {
-    const monthStart = new Date(now.getFullYear(), now.getMonth() + offset * 3, 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset * 3 + 3, 1);
-    return { since: monthStart.getTime(), until: monthEnd.getTime() };
-  }
-  if (range === '6m') {
-    const monthStart = new Date(now.getFullYear(), now.getMonth() + offset * 6, 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + offset * 6 + 6, 1);
     return { since: monthStart.getTime(), until: monthEnd.getTime() };
   }
   if (range === '1y') {
@@ -236,7 +223,7 @@ function normalizeHeightMeters(height: number): number | null {
 }
 
 type MetricType = 'HEART_RATE' | 'RESTING_HEART_RATE' | 'WALKING_HEART_RATE_AVERAGE'
-  | 'BLOOD_PRESSURE' | 'BLOOD_PRESSURE_SYSTOLIC' | 'BLOOD_PRESSURE_DIASTOLIC'
+  | 'BLOOD_PRESSURE'
   | 'SPO2' | 'TEMPERATURE' | 'STEP_COUNT' | 'ACTIVE_ENERGY_BURNED'
   | 'WEIGHT' | 'HEIGHT' | 'RESPIRATION_RATE' | 'HEART_RATE_VARIABILITY_SDNN'
   | 'BLOOD_GLUCOSE' | 'BODY_FAT_PERCENTAGE' | 'BODY_MASS_INDEX'
@@ -268,7 +255,6 @@ function buildDerivedBloodPressurePayload(
     payload: {
       value: Math.round((systolic + diastolic) / 2),
       secondary_values: {
-        derived_from: ['BLOOD_PRESSURE_SYSTOLIC', 'BLOOD_PRESSURE_DIASTOLIC'],
         systolic_mmHg: systolic,
         diastolic_mmHg: diastolic,
       },
@@ -937,14 +923,6 @@ function PeriodNav({
     if (range === '1m') {
       const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
       return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'long', year: 'numeric' });
-    }
-    if (range === '3m') {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset * 3, 1);
-      return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
-    }
-    if (range === '6m') {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset * 6, 1);
-      return d.toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', year: 'numeric' });
     }
     return '';
   }, [range, offset, lang]);
@@ -1805,15 +1783,6 @@ export default function VitalsScreen() {
         text: lang === 'vi'
           ? 'Thêm cân nặng để app tự tính BMI cho bạn'
           : 'Add weight so the app can derive BMI for you',
-      });
-    }
-    if (latestByKey.BLOOD_PRESSURE_SYSTOLIC && !latestByKey.BLOOD_PRESSURE_DIASTOLIC) {
-      next.push({
-        icon: 'water-drop',
-        metricKey: 'BLOOD_PRESSURE_DIASTOLIC',
-        text: lang === 'vi'
-          ? 'Bạn có số huyết áp trên, thêm số dưới để theo dõi đủ hơn'
-          : 'Add the lower blood pressure number for a complete reading',
       });
     }
     return next.slice(0, 2);

@@ -223,8 +223,9 @@ function RootNavigator() {
           <Stack.Screen name="modal" options={{ presentation: "modal", title: "Modal" }} />
           <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
           <Stack.Screen name="setup" options={{ headerShown: false }} />
-          <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
+          <Stack.Screen name="vitals/hourly-chart-test" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/test-chart" options={{ headerShown: false }} />
+          <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
           <Stack.Screen name="notifications" options={{ headerShown: false }} />
         </Stack>
         <NotificationBannerOverlay />

@@ -1,0 +1,50 @@
+{
+  "project_info": {
+    "project_number": "890578569952",
+    "project_id": "boracle-d037c",
+    "storage_bucket": "boracle-d037c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:890578569952:android:8eb5df161dbb99dff41e85",
+        "android_client_info": {
+          "package_name": "com.sangquangnqs.BoracleApp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "890578569952-1063c2kifboilfdkm8mci6b1otonpijc.apps.googleusercontent.com",
+          "client_type": 3
+        },
+        {
+          "client_id": "890578569952-8ec38pls7s93t236po60a9ajh2g3sc2t.apps.googleusercontent.com",
+          "client_type": 1
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB7dOsWlXXy2kisUNtrNpsQtqdBKWuC6K0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "890578569952-1063c2kifboilfdkm8mci6b1otonpijc.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "890578569952-5cpni62m1g41lebd3ju49b8vh2cgjeu5.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.sangquangnqs.BoracleApp"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

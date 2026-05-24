@@ -29,43 +29,47 @@ export type ChartMode = 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
 export function getChartWindow(mode: ChartMode, timestamp: number): { startUtc: number; endUtc: number } {
   const d = new Date(timestamp);
   // getTimezoneOffset() = local - UTC in minutes
-  // ICT (UTC+7) → -420 minutes (local is 7h ahead of UTC)
-  // To convert local midnight → UTC: UTC = local - tzOffset
-  // tzOffset = getTimezoneOffset() * 60 * 1000 (negative for UTC+X zones)
+  // ICT (UTC+7) → -420 minutes (negative because local is ahead of UTC)
+  // To get UTC timestamp for local midnight: UTC_midnight - tzOffset (add negative = subtract)
+  // Example: Local May 1 00:00 (UTC+7) = Apr 30 17:00 UTC
+  // Date.UTC(2026,4,1) = May 1 00:00 UTC, then + tzOffsetMs (negative) = Apr 30 17:00 UTC ✓
   const tzOffsetMs = d.getTimezoneOffset() * 60 * 1000;
 
   switch (mode) {
     case 'DAY': {
-      const tzOffsetMs = d.getTimezoneOffset() * 60 * 1000;
-      // local midnight = UTC midnight of that date + tzOffset
-      // UTC+7 (tzOffsetMs=-25200000): Date.UTC(2026,4,19) + (-25200000) = 2026-05-18T17:00 UTC
+      // Local midnight of the day → UTC timestamp
       const startUtc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0) + tzOffsetMs;
       const endUtc = startUtc + 86400000;
       return { startUtc, endUtc };
     }
     case 'WEEK': {
       const dayOfWeek = d.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
-      const daysToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-      const mondayLocal = new Date(d);
-      mondayLocal.setHours(0, 0, 0, 0);
-      mondayLocal.setDate(mondayLocal.getDate() + daysToMon);
-      const startUtc = mondayLocal.getTime() - tzOffsetMs;
+      // Tính ngày CN (chủ nhật) của tuần chứa timestamp
+      const sundayLocal = new Date(d);
+      sundayLocal.setHours(0, 0, 0, 0);
+      sundayLocal.setDate(sundayLocal.getDate() - dayOfWeek); // Trừ đi dayOfWeek để về CN
+      // Convert local CN midnight to UTC
+      const startUtc = Date.UTC(sundayLocal.getFullYear(), sundayLocal.getMonth(), sundayLocal.getDate(), 0, 0, 0, 0) + tzOffsetMs;
       return { startUtc, endUtc: startUtc + 7 * 86400000 };
     }
     case 'MONTH': {
-      const firstOfMonth = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0);
-      const firstOfNextMonth = new Date(d.getFullYear(), d.getMonth() + 1, 1, 0, 0, 0, 0);
+      // First day of month local midnight → UTC
+      const firstOfMonth = Date.UTC(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0) + tzOffsetMs;
+      // First day of next month local midnight → UTC
+      const firstOfNextMonth = Date.UTC(d.getFullYear(), d.getMonth() + 1, 1, 0, 0, 0, 0) + tzOffsetMs;
       return {
-        startUtc: firstOfMonth.getTime() - tzOffsetMs,
-        endUtc: firstOfNextMonth.getTime() - tzOffsetMs,
+        startUtc: firstOfMonth,
+        endUtc: firstOfNextMonth,
       };
     }
     case 'YEAR': {
-      const firstOfYear = new Date(d.getFullYear(), 0, 1, 0, 0, 0, 0);
-      const firstOfNextYear = new Date(d.getFullYear() + 1, 0, 1, 0, 0, 0, 0);
+      // Jan 1 of year local midnight → UTC
+      const firstOfYear = Date.UTC(d.getFullYear(), 0, 1, 0, 0, 0, 0) + tzOffsetMs;
+      // Jan 1 of next year local midnight → UTC
+      const firstOfNextYear = Date.UTC(d.getFullYear() + 1, 0, 1, 0, 0, 0, 0) + tzOffsetMs;
       return {
-        startUtc: firstOfYear.getTime() - tzOffsetMs,
-        endUtc: firstOfNextYear.getTime() - tzOffsetMs,
+        startUtc: firstOfYear,
+        endUtc: firstOfNextYear,
       };
     }
   }
@@ -77,7 +81,13 @@ export interface DownsampledBucket {
   min: number;
   max: number;
   avg: number;
+  sum: number;         // Tổng giá trị trong slot (dùng cho activity metrics)
   count: number;
+  secondary_min?: number;
+  secondary_max?: number;
+  secondary_avg?: number;
+  secondary_sum?: number;
+  secondary_count?: number;
 }
 
 export interface DownsampledChartResult {
@@ -91,7 +101,7 @@ export interface DownsampledChartResult {
 
 export interface HistorySummaryBlock {
   timeBlock: string;
-  timestamp: number;
+  timestamp: number;  // parsed from timeBlock for convenience
   min: number;
   max: number;
   avg: number;
@@ -149,12 +159,14 @@ interface VitalsChartModuleInterface {
   // startUtc/endUtc = UTC milliseconds for the query window
   // deviceId = null → Tab "Tất cả" (CHỈ canonical=1)
   // deviceId = string → Tab "Nguồn Cụ Thể" (lấy đúng device, bỏ canonical)
+  // secondaryMetricKey = metric_key của secondary value (ví dụ: "BLOOD_PRESSURE_DIASTOLIC" cho blood pressure)
   getDownsampledChart(params: {
     metricKey: string;
     mode: ChartMode;
     startUtc: number;
     endUtc: number;
     deviceId: string | null;
+    secondaryMetricKey?: string | null;
   }): Promise<DownsampledChartResult>;
 
   // Feature 2: Dynamic Source List

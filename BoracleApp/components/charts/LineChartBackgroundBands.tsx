@@ -34,7 +34,7 @@ interface LineChartBackgroundBandsProps {
   pad: number;
   expandedUw: number;
   height: number;
-  range: '1d' | '1w' | '1m' | '3m' | '6m' | '1y';
+  range: '1d' | '1w' | '1m' | '1y';
   opacity?: number;
   /** For range bar charts: bucket timestamps to align bands correctly */
   bucketTimestamps?: number[];

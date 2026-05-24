@@ -22,6 +22,7 @@ import com.sangquangnqs.BoracleApp.database.entity.*
  * - offline_queue: Operations cần sync
  * - sync_conflicts: Conflicts cần resolve
  * - action_logs: Nhật ký actions
+ * - metric_configs: Cấu hình cho từng loại chỉ số (alerts, goals, baseline, chart domain)
  */
 @Database(
     entities = [
@@ -33,9 +34,10 @@ import com.sangquangnqs.BoracleApp.database.entity.*
         UserProfileEntity::class,
         OfflineQueueEntity::class,
         SyncConflictEntity::class,
-        ActionLogEntity::class
+        ActionLogEntity::class,
+        MetricConfigEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class BoracleDatabase : RoomDatabase() {
@@ -49,6 +51,7 @@ abstract class BoracleDatabase : RoomDatabase() {
     abstract fun offlineQueueDao(): OfflineQueueDao
     abstract fun syncConflictDao(): SyncConflictDao
     abstract fun actionLogDao(): ActionLogDao
+    abstract fun metricConfigDao(): MetricConfigDao
     abstract fun conflictResolutionDao(): ConflictResolutionDao
 
     companion object {
@@ -65,7 +68,7 @@ abstract class BoracleDatabase : RoomDatabase() {
         }
 
         private fun buildDatabase(context: Context): BoracleDatabase {
-            Log.d(TAG, "=== Building Room Database v8 ===")
+            Log.d(TAG, "=== Building Room Database v9 ===")
             Log.d(TAG, "Context: ${context.packageName}")
             Log.d(TAG, "Database name: $DATABASE_NAME")
 
@@ -95,6 +98,7 @@ abstract class BoracleDatabase : RoomDatabase() {
         fun getOfflineQueueDao(context: Context): OfflineQueueDao = getInstance(context).offlineQueueDao()
         fun getSyncConflictDao(context: Context): SyncConflictDao = getInstance(context).syncConflictDao()
         fun getActionLogDao(context: Context): ActionLogDao = getInstance(context).actionLogDao()
+        fun getMetricConfigDao(context: Context): MetricConfigDao = getInstance(context).metricConfigDao()
         fun getConflictResolutionDao(context: Context): ConflictResolutionDao = getInstance(context).conflictResolutionDao()
 
         /**

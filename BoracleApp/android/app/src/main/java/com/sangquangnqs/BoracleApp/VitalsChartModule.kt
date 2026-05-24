@@ -98,6 +98,10 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
         val deviceId = if (params.hasKey("deviceId") && !params.isNull("deviceId")) {
             params.getString("deviceId")
         } else null
+        // Secondary metric key cho blood pressure (ví dụ: "BLOOD_PRESSURE_DIASTOLIC")
+        val secondaryMetricKey = if (params.hasKey("secondaryMetricKey") && !params.isNull("secondaryMetricKey")) {
+            params.getString("secondaryMetricKey")
+        } else null
 
         val mode = try {
             ChartMode.valueOf(modeStr.uppercase())
@@ -110,45 +114,42 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
             try {
                 val dao = BoracleDatabase.getHealthObservationDao(reactContext)
 
-                Log.d(TAG, "getDownsampledChart: key=$metricKey mode=$mode since=$since until=$until deviceId=$deviceId")
+                Log.d(TAG, "getDownsampledChart: key=$metricKey mode=$mode since=$since until=$until deviceId=$deviceId secondaryKey=$secondaryMetricKey")
 
                 val rawPoints = when (mode) {
-                    ChartMode.DAY   -> dao.getDownsampledChartDay(metricKey, since, until, deviceId)
-                    ChartMode.WEEK  -> dao.getDownsampledChartWeek(metricKey, since, until, deviceId)
-                    ChartMode.MONTH -> dao.getDownsampledChartMonth(metricKey, since, until, deviceId)
-                    ChartMode.YEAR  -> dao.getDownsampledChartYear(metricKey, since, until, deviceId)
+                    ChartMode.DAY   -> dao.getDownsampledChartDay(metricKey, since, until, deviceId, secondaryMetricKey)
+                    ChartMode.WEEK  -> dao.getDownsampledChartWeek(metricKey, since, until, deviceId, secondaryMetricKey)
+                    ChartMode.MONTH -> dao.getDownsampledChartMonth(metricKey, since, until, deviceId, secondaryMetricKey)
+                    ChartMode.YEAR  -> dao.getDownsampledChartYear(metricKey, since, until, deviceId, secondaryMetricKey)
                 }
 
-                val ictTimezone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
-                val dateFormat = when (mode) {
-                    ChartMode.DAY   -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = ictTimezone }
-                    ChartMode.WEEK,
-                    ChartMode.MONTH -> SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ictTimezone }
-                    ChartMode.YEAR  -> SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = ictTimezone }
+                // DEBUG: Log raw DAO result
+                Log.d(TAG, "  rawPoints from DAO: ${rawPoints.size} rows")
+                for (pt in rawPoints) {
+                    Log.d(TAG, "    DAO row: timeBlock=${pt.timeBlock}, min=${pt.minValue}, max=${pt.maxValue}, avg=${pt.avgValue}, count=${pt.count}, secondaryAvg=${pt.secondaryAvgValue}")
                 }
 
+                // timeBlock đã được SQLite group đúng rồi (dùng 'localtime')
+                // Không cần parse lại để so sánh - SQLite WHERE đã filter rồi
                 val buckets = Arguments.createArray()
                 for (pt in rawPoints) {
-                    // timeBlock is "2026-05-19 07:00:00" (ICT local time from SQLite 'localtime')
-                    // SimpleDateFormat with ictTimezone reads it as ICT → JVM epoch returns correct UTC ms
-                    val blockTs = try {
-                        pt.timeBlock?.let { dateFormat.parse(it)?.time } ?: 0L
-                    } catch (e: Exception) { 0L }
-
-                    if (blockTs < since) {
-                        Log.d(TAG, "  SKIP bucket: timeBlock=${pt.timeBlock} ts=$blockTs < since=$since")
-                        continue
-                    }
-
-                    Log.d(TAG, "  bucket: timeBlock=${pt.timeBlock}, ts=$blockTs, min=${pt.minValue}, max=${pt.maxValue}, avg=${pt.avgValue}, count=${pt.count}")
+                    Log.d(TAG, "  bucket: timeBlock=${pt.timeBlock}, min=${pt.minValue}, max=${pt.maxValue}, avg=${pt.avgValue}, count=${pt.count}")
 
                     buckets.pushMap(Arguments.createMap().apply {
                         putString("timeBlock", pt.timeBlock ?: "")
-                        putDouble("timestamp", blockTs.toDouble())
                         putDouble("min", pt.minValue ?: 0.0)
                         putDouble("max", pt.maxValue ?: 0.0)
                         putDouble("avg", pt.avgValue ?: 0.0)
+                        putDouble("sum", pt.sumValue ?: 0.0)
                         putInt("count", pt.count ?: 0)
+                        // Secondary values (blood pressure diastolic)
+                        if (pt.secondaryAvgValue != null) {
+                            putDouble("secondary_min", pt.secondaryMinValue ?: 0.0)
+                            putDouble("secondary_max", pt.secondaryMaxValue ?: 0.0)
+                            putDouble("secondary_avg", pt.secondaryAvgValue ?: 0.0)
+                            putDouble("secondary_sum", pt.secondarySumValue ?: 0.0)
+                            putInt("secondary_count", pt.secondaryCount ?: 0)
+                        }
                     })
                 }
 
@@ -324,28 +325,14 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
                     ChartMode.YEAR  -> dao.getHistorySummaryYear(metricKey, since, until)
                 }
 
-                val ictTimezone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
-                val dateFormat = when (mode) {
-                    ChartMode.DAY   -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = ictTimezone }
-                    ChartMode.WEEK,
-                    ChartMode.MONTH -> SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ictTimezone }
-                    ChartMode.YEAR  -> SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = ictTimezone }
-                }
-
+                // timeBlock đã được SQLite group đúng rồi (dùng 'localtime')
+                // Không cần parse lại để so sánh - SQLite WHERE đã filter rồi
                 val blocks = Arguments.createArray()
                 for (pt in rawPoints) {
-                    val blockTs = try {
-                        pt.timeBlock?.let { dateFormat.parse(it)?.time } ?: 0L
-                    } catch (e: Exception) { 0L }
-
-                    if (blockTs < since) {
-                        Log.d(TAG, "  SKIP block: timeBlock=${pt.timeBlock} ts=$blockTs < since=$since")
-                        continue
-                    }
+                    Log.d(TAG, "  block: timeBlock=${pt.timeBlock}, min=${pt.minValue}, max=${pt.maxValue}, avg=${pt.avgValue}, count=${pt.count}")
 
                     blocks.pushMap(Arguments.createMap().apply {
                         putString("timeBlock", pt.timeBlock ?: "")
-                        putDouble("timestamp", blockTs.toDouble())
                         putDouble("min", pt.minValue ?: 0.0)
                         putDouble("max", pt.maxValue ?: 0.0)
                         putDouble("avg", pt.avgValue ?: 0.0)
@@ -644,19 +631,15 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
                 val allObs = dao.getAllObservationsSync()
 
                 Log.d(TAG, "========== DEBUG: ALL OBSERVATIONS (${allObs.size} records) ==========")
-                Log.d(TAG, "Local timezone: ${TimeZone.getDefault().id}")
+                Log.d(TAG, "Timezone: ${TimeZone.getDefault().id} (all timestamps stored as UTC epoch)")
 
-                val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
-                    timeZone = TimeZone.getDefault()
-                }
                 val utcDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
                 }
 
                 for (obs in allObs) {
-                    val localTime = dateFormat.format(Date(obs.capturedAt))
                     val utcTime = utcDateFormat.format(Date(obs.capturedAt))
-                    Log.d(TAG, "  id=${obs.observationId.take(8)} capturedAt=$localTime (UTC:$utcTime) value=${obs.value} metric=${obs.metricKey} canonical=${obs.isCanonical} device=${obs.deviceId}")
+                    Log.d(TAG, "  id=${obs.observationId.take(8)} capturedAt=$utcTime value=${obs.value} metric=${obs.metricKey} canonical=${obs.isCanonical} device=${obs.deviceId}")
                 }
                 Log.d(TAG, "========== END DEBUG ==========")
 

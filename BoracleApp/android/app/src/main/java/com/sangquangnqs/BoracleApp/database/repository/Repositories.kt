@@ -6,6 +6,9 @@ import com.sangquangnqs.BoracleApp.database.BoracleDatabase
 import com.sangquangnqs.BoracleApp.database.dao.DailySummaryDao
 import com.sangquangnqs.BoracleApp.database.dao.DeviceDao
 import com.sangquangnqs.BoracleApp.database.dao.HealthObservationDao
+import com.sangquangnqs.BoracleApp.database.dao.MetricConfigDao
+import com.sangquangnqs.BoracleApp.database.dao.BaselineResult
+import com.sangquangnqs.BoracleApp.database.dao.ChartDomainResult
 import com.sangquangnqs.BoracleApp.database.dao.RawPacketDao
 import com.sangquangnqs.BoracleApp.database.dao.SyncEnvelopeDao
 import com.sangquangnqs.BoracleApp.database.dao.ConflictResolutionDao
@@ -13,6 +16,7 @@ import com.sangquangnqs.BoracleApp.database.dao.ConflictResolutionDao.Resolution
 import com.sangquangnqs.BoracleApp.database.entity.DailySummaryEntity
 import com.sangquangnqs.BoracleApp.database.entity.DeviceEntity
 import com.sangquangnqs.BoracleApp.database.entity.HealthObservationEntity
+import com.sangquangnqs.BoracleApp.database.entity.MetricConfigEntity
 import com.sangquangnqs.BoracleApp.database.entity.RawPacketEntity
 import com.sangquangnqs.BoracleApp.database.entity.SyncEnvelopeEntity
 import kotlinx.coroutines.CoroutineScope
@@ -566,3 +570,478 @@ class DeviceRepository private constructor(context: Context) {
         deviceDao.deleteAll()
     }
 }
+
+/**
+ * Repository cho MetricConfig operations
+ * High-level API cho việc quản lý cấu hình chỉ số sức khỏe (alerts, goals, baseline, chart domain)
+ */
+class MetricConfigRepository private constructor(context: Context) {
+
+    private val metricConfigDao: MetricConfigDao = BoracleDatabase.getMetricConfigDao(context)
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    companion object {
+        private const val TAG = "MetricConfigRepository"
+
+        @Volatile
+        private var INSTANCE: MetricConfigRepository? = null
+
+        fun getInstance(context: Context): MetricConfigRepository {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: MetricConfigRepository(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+
+        /**
+         * Default configurations for all metrics
+         * These will be used to seed the database on first run
+         */
+        fun getDefaultConfigs(): List<MetricConfigEntity> {
+            val now = System.currentTimeMillis()
+            return listOf(
+                // === VITALS ===
+                MetricConfigEntity(
+                    metricKey = "HEART_RATE",
+                    isAlertEnabled = false,
+                    alertMin = 50.0,
+                    alertMax = 120.0,
+                    baselineMin = 60.0,
+                    baselineMax = 100.0,
+                    chartDomainYMin = 40.0,
+                    chartDomainYMax = 180.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "RESTING_HEART_RATE",
+                    isAlertEnabled = false,
+                    alertMin = 40.0,
+                    alertMax = 100.0,
+                    baselineMin = 50.0,
+                    baselineMax = 80.0,
+                    chartDomainYMin = 35.0,
+                    chartDomainYMax = 140.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "WALKING_HEART_RATE_AVERAGE",
+                    isAlertEnabled = false,
+                    alertMin = 60.0,
+                    alertMax = 150.0,
+                    baselineMin = 70.0,
+                    baselineMax = 120.0,
+                    chartDomainYMin = 50.0,
+                    chartDomainYMax = 190.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "SPO2",
+                    isAlertEnabled = false,
+                    alertMin = 90.0,
+                    alertMax = null,
+                    baselineMin = 95.0,
+                    baselineMax = 100.0,
+                    chartDomainYMin = 85.0,
+                    chartDomainYMax = 100.0,
+                    dailyGoal = 95.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "TEMPERATURE",
+                    isAlertEnabled = false,
+                    alertMin = 35.5,
+                    alertMax = 38.5,
+                    baselineMin = 36.5,
+                    baselineMax = 37.5,
+                    chartDomainYMin = 35.0,
+                    chartDomainYMax = 42.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "RESPIRATION_RATE",
+                    isAlertEnabled = false,
+                    alertMin = 10.0,
+                    alertMax = 25.0,
+                    baselineMin = 12.0,
+                    baselineMax = 20.0,
+                    chartDomainYMin = 8.0,
+                    chartDomainYMax = 40.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "HEART_RATE_VARIABILITY_SDNN",
+                    isAlertEnabled = false,
+                    baselineMin = 20.0,
+                    baselineMax = 100.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 150.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "BLOOD_GLUCOSE",
+                    isAlertEnabled = false,
+                    alertMin = 60.0,
+                    alertMax = 180.0,
+                    baselineMin = 70.0,
+                    baselineMax = 140.0,
+                    chartDomainYMin = 40.0,
+                    chartDomainYMax = 300.0,
+                    updatedAt = now
+                ),
+
+                // === BLOOD PRESSURE ===
+                MetricConfigEntity(
+                    metricKey = "BLOOD_PRESSURE",
+                    isAlertEnabled = false,
+                    alertMin = 80.0,
+                    alertMax = 140.0,
+                    baselineMin = 90.0,
+                    baselineMax = 120.0,
+                    chartDomainYMin = 40.0,
+                    chartDomainYMax = 200.0,
+                    updatedAt = now
+                ),
+
+                // === BODY METRICS ===
+                MetricConfigEntity(
+                    metricKey = "WEIGHT",
+                    chartDomainYMin = 40.0,
+                    chartDomainYMax = 120.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "HEIGHT",
+                    chartDomainYMin = 140.0,
+                    chartDomainYMax = 200.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "BODY_MASS_INDEX",
+                    chartDomainYMin = 15.0,
+                    chartDomainYMax = 40.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "LEAN_BODY_MASS",
+                    chartDomainYMin = 30.0,
+                    chartDomainYMax = 100.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "BODY_FAT_PERCENTAGE",
+                    chartDomainYMin = 5.0,
+                    chartDomainYMax = 50.0,
+                    updatedAt = now
+                ),
+
+                // === ACTIVITY ===
+                MetricConfigEntity(
+                    metricKey = "STEP_COUNT",
+                    dailyGoal = 10000.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 15000.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "DISTANCE_WALKING_RUNNING",
+                    dailyGoal = 8000.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 15000.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "DISTANCE_CYCLING",
+                    dailyGoal = 10000.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 50000.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "FLIGHTS_CLIMBED",
+                    dailyGoal = 10.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 50.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "EXERCISE_TIME",
+                    dailyGoal = 30.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 120.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "ACTIVE_ENERGY_BURNED",
+                    dailyGoal = 500.0,
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 2000.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "BASAL_ENERGY_BURNED",
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 3000.0,
+                    updatedAt = now
+                ),
+                MetricConfigEntity(
+                    metricKey = "CYCLING_POWER",
+                    chartDomainYMin = 0.0,
+                    chartDomainYMax = 1500.0,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    // ============== CRUD OPERATIONS ==============
+
+    /**
+     * Get config cho một metric
+     */
+    suspend fun getConfig(metricKey: String): MetricConfigEntity? {
+        return metricConfigDao.getByMetricKey(metricKey)
+    }
+
+    /**
+     * Get config cho một metric (sync version)
+     */
+    fun getConfigSync(metricKey: String): MetricConfigEntity? {
+        return metricConfigDao.getByMetricKeySync(metricKey)
+    }
+
+    /**
+     * Get tất cả configs
+     */
+    suspend fun getAllConfigs(): List<MetricConfigEntity> {
+        return metricConfigDao.getAll()
+    }
+
+    /**
+     * Get tất cả configs (sync version)
+     */
+    fun getAllConfigsSync(): List<MetricConfigEntity> {
+        return metricConfigDao.getAllSync()
+    }
+
+    /**
+     * Insert hoặc update một config
+     */
+    suspend fun saveConfig(config: MetricConfigEntity) {
+        metricConfigDao.insert(config.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
+    }
+
+    /**
+     * Insert hoặc update nhiều configs
+     */
+    suspend fun saveAllConfigs(configs: List<MetricConfigEntity>) {
+        val now = System.currentTimeMillis()
+        metricConfigDao.insertAll(configs.map { it.copy(updatedAt = now, isDirty = true) })
+    }
+
+    // ============== ALERT OPERATIONS ==============
+
+    /**
+     * Cập nhật cấu hình cảnh báo cho một metric
+     */
+    suspend fun updateAlertConfig(metricKey: String, isEnabled: Boolean, alertMin: Double?, alertMax: Double?) {
+        metricConfigDao.updateAlertConfig(metricKey, isEnabled, alertMin, alertMax)
+    }
+
+    /**
+     * Lấy tất cả configs có alert enabled
+     */
+    suspend fun getAlertEnabledConfigs(): List<MetricConfigEntity> {
+        return metricConfigDao.getAlertEnabledConfigs()
+    }
+
+    /**
+     * Kiểm tra xem giá trị có vượt ngưỡng cảnh báo không
+     */
+    suspend fun checkAlert(metricKey: String, value: Double): AlertResult {
+        val config = metricConfigDao.getByMetricKey(metricKey) ?: return AlertResult(isTriggered = false)
+
+        if (!config.isAlertEnabled) return AlertResult(isTriggered = false)
+
+        val isBelowMin = config.alertMin != null && value < config.alertMin
+        val isAboveMax = config.alertMax != null && value > config.alertMax
+
+        if (!isBelowMin && !isAboveMax) return AlertResult(isTriggered = false)
+
+        return AlertResult(
+            isTriggered = true,
+            isBelowMin = isBelowMin,
+            isAboveMax = isAboveMax,
+            thresholdMin = config.alertMin,
+            thresholdMax = config.alertMax,
+            currentValue = value
+        )
+    }
+
+    // ============== GOAL OPERATIONS ==============
+
+    /**
+     * Cập nhật mục tiêu hàng ngày cho một metric
+     */
+    suspend fun updateDailyGoal(metricKey: String, dailyGoal: Double?) {
+        metricConfigDao.updateDailyGoal(metricKey, dailyGoal)
+    }
+
+    /**
+     * Lấy tất cả configs có daily goal
+     */
+    suspend fun getConfigsWithGoal(): List<MetricConfigEntity> {
+        return metricConfigDao.getConfigsWithGoal()
+    }
+
+    /**
+     * Kiểm tra xem đã đạt mục tiêu chưa
+     */
+    suspend fun checkGoal(metricKey: String, currentValue: Double): GoalResult {
+        val config = metricConfigDao.getByMetricKey(metricKey) ?: return GoalResult(hasGoal = false)
+
+        val goal = config.dailyGoal ?: return GoalResult(hasGoal = false)
+
+        return GoalResult(
+            hasGoal = true,
+            goal = goal,
+            currentValue = currentValue,
+            progress = if (goal > 0) (currentValue / goal * 100).coerceIn(0.0, 100.0) else 0.0,
+            isAchieved = currentValue >= goal
+        )
+    }
+
+    // ============== BASELINE OPERATIONS ==============
+
+    /**
+     * Cập nhật baseline cho một metric
+     */
+    suspend fun updateBaseline(metricKey: String, baselineMin: Double?, baselineMax: Double?) {
+        metricConfigDao.updateBaseline(metricKey, baselineMin, baselineMax)
+    }
+
+    /**
+     * Lấy baseline của một metric
+     */
+    suspend fun getBaseline(metricKey: String): BaselineResult? {
+        return metricConfigDao.getBaselineForMetric(metricKey)
+    }
+
+    /**
+     * Lấy tất cả configs có baseline
+     */
+    suspend fun getConfigsWithBaseline(): List<MetricConfigEntity> {
+        return metricConfigDao.getConfigsWithBaseline()
+    }
+
+    // ============== CHART DOMAIN OPERATIONS ==============
+
+    /**
+     * Cập nhật chart domain cho một metric
+     */
+    suspend fun updateChartDomain(metricKey: String, yMin: Double?, yMax: Double?) {
+        metricConfigDao.updateChartDomain(metricKey, yMin, yMax)
+    }
+
+    /**
+     * Lấy chart domain của một metric
+     */
+    suspend fun getChartDomain(metricKey: String): ChartDomainResult? {
+        return metricConfigDao.getChartDomainForMetric(metricKey)
+    }
+
+    // ============== SYNC OPERATIONS ==============
+
+    /**
+     * Lấy tất cả configs cần sync (isDirty = true)
+     */
+    suspend fun getDirtyConfigs(): List<MetricConfigEntity> {
+        return metricConfigDao.getDirtyConfigs()
+    }
+
+    /**
+     * Đánh dấu config là đã sync
+     */
+    suspend fun markAsSynced(metricKey: String) {
+        metricConfigDao.markAsSynced(metricKey)
+    }
+
+    /**
+     * Đánh dấu tất cả configs là đã sync
+     */
+    suspend fun markAllAsSynced() {
+        metricConfigDao.markAllAsSynced()
+    }
+
+    // ============== UTILITY ==============
+
+    /**
+     * Initialize database với default configs nếu chưa có
+     */
+    suspend fun initializeIfNeeded() {
+        val count = metricConfigDao.getCount()
+        if (count == 0) {
+            Log.d(TAG, "Initializing metric configs with defaults (${getDefaultConfigs().size} metrics)")
+            metricConfigDao.insertAll(getDefaultConfigs())
+            Log.d(TAG, "Metric configs initialized")
+        }
+    }
+
+    /**
+     * Reset về default configs
+     */
+    suspend fun resetToDefaults() {
+        metricConfigDao.deleteAll()
+        metricConfigDao.insertAll(getDefaultConfigs())
+        Log.d(TAG, "Metric configs reset to defaults")
+    }
+
+    /**
+     * Xóa một config
+     */
+    suspend fun deleteConfig(metricKey: String) {
+        metricConfigDao.delete(metricKey)
+    }
+
+    /**
+     * Xóa tất cả configs
+     */
+    suspend fun deleteAll() {
+        metricConfigDao.deleteAll()
+    }
+
+    /**
+     * Đếm số lượng configs
+     */
+    suspend fun getCount(): Int {
+        return metricConfigDao.getCount()
+    }
+
+    /**
+     * Kiểm tra metric có tồn tại không
+     */
+    suspend fun exists(metricKey: String): Boolean {
+        return metricConfigDao.exists(metricKey)
+    }
+}
+
+/**
+ * Result class cho alert check
+ */
+data class AlertResult(
+    val isTriggered: Boolean,
+    val isBelowMin: Boolean = false,
+    val isAboveMax: Boolean = false,
+    val thresholdMin: Double? = null,
+    val thresholdMax: Double? = null,
+    val currentValue: Double = 0.0
+)
+
+/**
+ * Result class cho goal check
+ */
+data class GoalResult(
+    val hasGoal: Boolean,
+    val goal: Double = 0.0,
+    val currentValue: Double = 0.0,
+    val progress: Double = 0.0,
+    val isAchieved: Boolean = false
+)

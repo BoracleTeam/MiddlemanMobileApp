@@ -32,6 +32,7 @@ class MainApplication : Application(), ReactApplication {
               add(VitalsChartPackage())
               add(DataPackage())
               add(SyncPackage())
+              add(MetricConfigPackage())
             }
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"

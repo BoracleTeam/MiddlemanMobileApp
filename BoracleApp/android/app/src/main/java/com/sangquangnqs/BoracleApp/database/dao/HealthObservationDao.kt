@@ -16,7 +16,14 @@ data class DownsampledPoint(
     val minValue: Double?,
     val maxValue: Double?,
     val avgValue: Double?,
-    val count: Int?
+    val sumValue: Double?,
+    val count: Int?,
+    // Secondary values (dùng cho blood pressure diastolic)
+    val secondaryMinValue: Double? = null,
+    val secondaryMaxValue: Double? = null,
+    val secondaryAvgValue: Double? = null,
+    val secondarySumValue: Double? = null,
+    val secondaryCount: Int? = null
 )
 
 /**
@@ -259,110 +266,185 @@ interface HealthObservationDao {
      * Tab "Tất cả" (deviceId = null): CHỈ canonical records (is_canonical = 1)
      * Tab "Nguồn Cụ Thể" (deviceId != null): Lấy đúng device đó, bỏ qua canonical flag
      *
-     * mode = "DAY":   24 buckets (theo giờ)
+     * mode = "DAY":   48 buckets (theo 30 phút)
      * mode = "WEEK":  7 buckets (theo ngày)
      * mode = "MONTH": 28-31 buckets (theo ngày)
      * mode = "YEAR":  12 buckets (theo tháng)
+     *
+     * bloodPressureSecondaryKey: metric_key của secondary value (ví dụ: "BLOOD_PRESSURE_DIASTOLIC")
+     * Khi được cung cấp, query sẽ LEFT JOIN để lấy cả secondary values trong cùng 1 bucket
      */
 
-    // DAY mode: GROUP BY theo giờ local (captured_at stored in local time ICT)
+    // DAY mode: GROUP BY 30 phút local (Việt Nam)
     @Query("""
         SELECT
             :metricKey AS metricKey,
-            strftime('%Y-%m-%d %H:00:00', captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
-            MIN(CAST(value AS REAL)) AS minValue,
-            MAX(CAST(value AS REAL)) AS maxValue,
-            AVG(CAST(value AS REAL)) AS avgValue,
-            COUNT(*) AS count
-        FROM health_observations
-        WHERE metric_key = :metricKey
-          AND captured_at >= :sinceTime
-          AND captured_at < :untilTime
-          AND (:deviceId IS NULL AND is_canonical = 1
-               OR :deviceId IS NOT NULL AND device_id = :deviceId)
-        GROUP BY strftime('%Y-%m-%d %H:00:00', captured_at / 1000, 'unixepoch', 'localtime')
+            strftime('%Y-%m-%d %H:', main.captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', main.captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00' AS timeBlock,
+            MIN(CAST(main.value AS REAL)) AS minValue,
+            MAX(CAST(main.value AS REAL)) AS maxValue,
+            AVG(CAST(main.value AS REAL)) AS avgValue,
+            SUM(CAST(main.value AS REAL)) AS sumValue,
+            COUNT(*) AS count,
+            -- Secondary (diastolic)
+            MIN(CAST(sec.value AS REAL)) AS secondaryMinValue,
+            MAX(CAST(sec.value AS REAL)) AS secondaryMaxValue,
+            AVG(CAST(sec.value AS REAL)) AS secondaryAvgValue,
+            SUM(CAST(sec.value AS REAL)) AS secondarySumValue,
+            COUNT(sec.value) AS secondaryCount
+        FROM health_observations main
+        LEFT JOIN health_observations sec
+            ON sec.metric_key = :secondaryMetricKey
+            AND sec.captured_at >= :sinceTime
+            AND sec.captured_at < :untilTime
+            AND (:deviceId IS NULL AND sec.is_canonical = 1
+                 OR :deviceId IS NOT NULL AND sec.device_id = :deviceId)
+            AND strftime('%Y-%m-%d %H:', sec.captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', sec.captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00'
+                = strftime('%Y-%m-%d %H:', main.captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', main.captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00'
+        WHERE main.metric_key = :metricKey
+          AND main.captured_at >= :sinceTime
+          AND main.captured_at < :untilTime
+          AND (:deviceId IS NULL AND main.is_canonical = 1
+               OR :deviceId IS NOT NULL AND main.device_id = :deviceId)
+        GROUP BY strftime('%Y-%m-%d %H:', main.captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', main.captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00'
         ORDER BY timeBlock ASC
     """)
     suspend fun getDownsampledChartDay(
         metricKey: String,
         sinceTime: Long,
         untilTime: Long,
-        deviceId: String?
+        deviceId: String?,
+        secondaryMetricKey: String?
     ): List<DownsampledPoint>
 
     // WEEK mode: GROUP BY theo ngày local
     @Query("""
         SELECT
             :metricKey AS metricKey,
-            strftime('%Y-%m-%d', captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
-            MIN(CAST(value AS REAL)) AS minValue,
-            MAX(CAST(value AS REAL)) AS maxValue,
-            AVG(CAST(value AS REAL)) AS avgValue,
-            COUNT(*) AS count
-        FROM health_observations
-        WHERE metric_key = :metricKey
-          AND captured_at >= :sinceTime
-          AND captured_at < :untilTime
-          AND (:deviceId IS NULL AND is_canonical = 1
-               OR :deviceId IS NOT NULL AND device_id = :deviceId)
-        GROUP BY strftime('%Y-%m-%d', captured_at / 1000, 'unixepoch', 'localtime')
+            strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
+            MIN(CAST(main.value AS REAL)) AS minValue,
+            MAX(CAST(main.value AS REAL)) AS maxValue,
+            AVG(CAST(main.value AS REAL)) AS avgValue,
+            SUM(CAST(main.value AS REAL)) AS sumValue,
+            COUNT(*) AS count,
+            -- Secondary (diastolic)
+            MIN(CAST(sec.value AS REAL)) AS secondaryMinValue,
+            MAX(CAST(sec.value AS REAL)) AS secondaryMaxValue,
+            AVG(CAST(sec.value AS REAL)) AS secondaryAvgValue,
+            SUM(CAST(sec.value AS REAL)) AS secondarySumValue,
+            COUNT(sec.value) AS secondaryCount
+        FROM health_observations main
+        LEFT JOIN health_observations sec
+            ON sec.metric_key = :secondaryMetricKey
+            AND sec.captured_at >= :sinceTime
+            AND sec.captured_at < :untilTime
+            AND (:deviceId IS NULL AND sec.is_canonical = 1
+                 OR :deviceId IS NOT NULL AND sec.device_id = :deviceId)
+            AND strftime('%Y-%m-%d', sec.captured_at / 1000, 'unixepoch', 'localtime')
+                = strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime')
+        WHERE main.metric_key = :metricKey
+          AND main.captured_at >= :sinceTime
+          AND main.captured_at < :untilTime
+          AND (:deviceId IS NULL AND main.is_canonical = 1
+               OR :deviceId IS NOT NULL AND main.device_id = :deviceId)
+        GROUP BY strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime')
         ORDER BY timeBlock ASC
     """)
     suspend fun getDownsampledChartWeek(
         metricKey: String,
         sinceTime: Long,
         untilTime: Long,
-        deviceId: String?
+        deviceId: String?,
+        secondaryMetricKey: String?
     ): List<DownsampledPoint>
 
     // MONTH mode: GROUP BY theo ngày local
     @Query("""
         SELECT
             :metricKey AS metricKey,
-            strftime('%Y-%m-%d', captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
-            MIN(CAST(value AS REAL)) AS minValue,
-            MAX(CAST(value AS REAL)) AS maxValue,
-            AVG(CAST(value AS REAL)) AS avgValue,
-            COUNT(*) AS count
-        FROM health_observations
-        WHERE metric_key = :metricKey
-          AND captured_at >= :sinceTime
-          AND captured_at < :untilTime
-          AND (:deviceId IS NULL AND is_canonical = 1
-               OR :deviceId IS NOT NULL AND device_id = :deviceId)
-        GROUP BY strftime('%Y-%m-%d', captured_at / 1000, 'unixepoch', 'localtime')
+            strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
+            MIN(CAST(main.value AS REAL)) AS minValue,
+            MAX(CAST(main.value AS REAL)) AS maxValue,
+            AVG(CAST(main.value AS REAL)) AS avgValue,
+            SUM(CAST(main.value AS REAL)) AS sumValue,
+            COUNT(*) AS count,
+            -- Secondary (diastolic)
+            MIN(CAST(sec.value AS REAL)) AS secondaryMinValue,
+            MAX(CAST(sec.value AS REAL)) AS secondaryMaxValue,
+            AVG(CAST(sec.value AS REAL)) AS secondaryAvgValue,
+            SUM(CAST(sec.value AS REAL)) AS secondarySumValue,
+            COUNT(sec.value) AS secondaryCount
+        FROM health_observations main
+        LEFT JOIN health_observations sec
+            ON sec.metric_key = :secondaryMetricKey
+            AND sec.captured_at >= :sinceTime
+            AND sec.captured_at < :untilTime
+            AND (:deviceId IS NULL AND sec.is_canonical = 1
+                 OR :deviceId IS NOT NULL AND sec.device_id = :deviceId)
+            AND strftime('%Y-%m-%d', sec.captured_at / 1000, 'unixepoch', 'localtime')
+                = strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime')
+        WHERE main.metric_key = :metricKey
+          AND main.captured_at >= :sinceTime
+          AND main.captured_at < :untilTime
+          AND (:deviceId IS NULL AND main.is_canonical = 1
+               OR :deviceId IS NOT NULL AND main.device_id = :deviceId)
+        GROUP BY strftime('%Y-%m-%d', main.captured_at / 1000, 'unixepoch', 'localtime')
         ORDER BY timeBlock ASC
     """)
     suspend fun getDownsampledChartMonth(
         metricKey: String,
         sinceTime: Long,
         untilTime: Long,
-        deviceId: String?
+        deviceId: String?,
+        secondaryMetricKey: String?
     ): List<DownsampledPoint>
 
     // YEAR mode: GROUP BY theo tháng local
     @Query("""
         SELECT
             :metricKey AS metricKey,
-            strftime('%Y-%m', captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
-            MIN(CAST(value AS REAL)) AS minValue,
-            MAX(CAST(value AS REAL)) AS maxValue,
-            AVG(CAST(value AS REAL)) AS avgValue,
-            COUNT(*) AS count
-        FROM health_observations
-        WHERE metric_key = :metricKey
-          AND captured_at >= :sinceTime
-          AND captured_at < :untilTime
-          AND (:deviceId IS NULL AND is_canonical = 1
-               OR :deviceId IS NOT NULL AND device_id = :deviceId)
-        GROUP BY strftime('%Y-%m', captured_at / 1000, 'unixepoch', 'localtime')
+            strftime('%Y-%m', main.captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
+            MIN(CAST(main.value AS REAL)) AS minValue,
+            MAX(CAST(main.value AS REAL)) AS maxValue,
+            AVG(CAST(main.value AS REAL)) AS avgValue,
+            SUM(CAST(main.value AS REAL)) AS sumValue,
+            COUNT(*) AS count,
+            -- Secondary (diastolic)
+            MIN(CAST(sec.value AS REAL)) AS secondaryMinValue,
+            MAX(CAST(sec.value AS REAL)) AS secondaryMaxValue,
+            AVG(CAST(sec.value AS REAL)) AS secondaryAvgValue,
+            SUM(CAST(sec.value AS REAL)) AS secondarySumValue,
+            COUNT(sec.value) AS secondaryCount
+        FROM health_observations main
+        LEFT JOIN health_observations sec
+            ON sec.metric_key = :secondaryMetricKey
+            AND sec.captured_at >= :sinceTime
+            AND sec.captured_at < :untilTime
+            AND (:deviceId IS NULL AND sec.is_canonical = 1
+                 OR :deviceId IS NOT NULL AND sec.device_id = :deviceId)
+            AND strftime('%Y-%m', sec.captured_at / 1000, 'unixepoch', 'localtime')
+                = strftime('%Y-%m', main.captured_at / 1000, 'unixepoch', 'localtime')
+        WHERE main.metric_key = :metricKey
+          AND main.captured_at >= :sinceTime
+          AND main.captured_at < :untilTime
+          AND (:deviceId IS NULL AND main.is_canonical = 1
+               OR :deviceId IS NOT NULL AND main.device_id = :deviceId)
+        GROUP BY strftime('%Y-%m', main.captured_at / 1000, 'unixepoch', 'localtime')
         ORDER BY timeBlock ASC
     """)
     suspend fun getDownsampledChartYear(
         metricKey: String,
         sinceTime: Long,
         untilTime: Long,
-        deviceId: String?
+        deviceId: String?,
+        secondaryMetricKey: String?
     ): List<DownsampledPoint>
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -428,11 +510,13 @@ interface HealthObservationDao {
      * Kết quả: timeBlock, min, max, avg, count
      */
 
-    // DAY: GROUP BY giờ local (captured_at stored in local time ICT)
+    // DAY: GROUP BY 30 phút local
     @Query("""
         SELECT
             :metricKey AS metricKey,
-            strftime('%Y-%m-%d %H:00:00', captured_at / 1000, 'unixepoch', 'localtime') AS timeBlock,
+            strftime('%Y-%m-%d %H:', captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00' AS timeBlock,
             MIN(CAST(value AS REAL)) AS minValue,
             MAX(CAST(value AS REAL)) AS maxValue,
             AVG(CAST(value AS REAL)) AS avgValue,
@@ -442,7 +526,9 @@ interface HealthObservationDao {
           AND captured_at >= :sinceTime
           AND captured_at < :untilTime
           AND is_canonical = 1
-        GROUP BY strftime('%Y-%m-%d %H:00:00', captured_at / 1000, 'unixepoch', 'localtime')
+        GROUP BY strftime('%Y-%m-%d %H:', captured_at / 1000, 'unixepoch', 'localtime')
+                || printf('%02d', (CAST(strftime('%M', captured_at / 1000, 'unixepoch', 'localtime') AS INTEGER) / 30) * 30)
+                || ':00'
         ORDER BY timeBlock ASC
     """)
     suspend fun getHistorySummaryDay(

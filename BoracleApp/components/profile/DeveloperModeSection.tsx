@@ -274,6 +274,7 @@ export function DeveloperModeSection({
                 HC Debug
               </Text>
             </Pressable>
+
           </View>
         </View>
       )}

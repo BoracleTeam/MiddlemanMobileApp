@@ -53,7 +53,7 @@ export interface RawSeriesPoint {
 
 // ─── Aggregation Config ─────────────────────────────────────────────────────────
 
-export type BucketSize = '15min' | '1hour' | '1day' | '1week' | '1month';
+export type BucketSize = '15min' | '30min' | '1hour' | '1day' | '1week' | '1month';
 
 export interface AggregationConfig {
   bucket: BucketSize;
@@ -216,8 +216,6 @@ export function bucketForRange(range: string): BucketSize {
   return range === '1d' ? '1hour' :
     range === '1w' ? '1day' :
     range === '1m' ? '1day' :
-    range === '3m' ? '1week' :
-    range === '6m' ? '1week' :
     '1month';
 }
 
@@ -229,6 +227,10 @@ export function timestampToBucketStart(ts: number, bucket: BucketSize): number {
     case '15min': {
       const m15 = 15 * 60 * 1000;
       return Math.floor(d.getTime() / m15) * m15;
+    }
+    case '30min': {
+      const m30 = 30 * 60 * 1000;
+      return Math.floor(d.getTime() / m30) * m30;
     }
     case '1hour': {
       const h = 60 * 60 * 1000;
@@ -252,6 +254,7 @@ export function nextBucketStart(ts: number, bucket: BucketSize): number {
   const d = new Date(ts);
   switch (bucket) {
     case '15min': return ts + 15 * 60 * 1000;
+    case '30min': return ts + 30 * 60 * 1000;
     case '1hour': return ts + 60 * 60 * 1000;
     case '1day':  return ts + 86400000;
     case '1week':  return ts + 7 * 86400000;

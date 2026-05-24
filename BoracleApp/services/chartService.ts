@@ -8,13 +8,17 @@ export type AggregationGranularity = 'HOURLY' | 'DAILY' | 'WEEKLY' | 'MONTHLY';
 export interface ChartDataPoint {
   bucket: string;
   avg: number | null;
+  sum: number | null; // Tổng giá trị (dùng cho activity metrics như steps, calories)
   min: number | null;
   max: number | null;
   count: number;
   topSource: string | null;
   topQuality: string | null;
   gap: boolean;
-  secondary_avg?: number | null;
+  secondary_avg?: number | null;  // Giá trị trung bình phụ (dùng cho blood pressure diastolic)
+  secondary_min?: number | null;
+  secondary_max?: number | null;
+  secondary_sum?: number | null;
 }
 
 export interface ChartSeriesResponse {
@@ -155,18 +159,6 @@ export function buildWindow(
     case '1m': {
       const monthStart = new Date(new Date().getFullYear(), new Date().getMonth() + offset, 1);
       const monthEnd = new Date(new Date().getFullYear(), new Date().getMonth() + offset + 1, 1);
-      return { since: monthStart.getTime(), until: monthEnd.getTime() };
-    }
-    case '3m': {
-      const nowDate = new Date();
-      const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 3 - 2, 1);
-      const monthEnd = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 3 + 1, 1);
-      return { since: monthStart.getTime(), until: monthEnd.getTime() };
-    }
-    case '6m': {
-      const nowDate = new Date();
-      const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 6 - 5, 1);
-      const monthEnd = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset * 6 + 1, 1);
       return { since: monthStart.getTime(), until: monthEnd.getTime() };
     }
     case '1y': {

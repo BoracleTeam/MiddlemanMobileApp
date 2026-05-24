@@ -23,6 +23,159 @@ import type {
 } from './VitalsChartModule';
 
 // ═════════════════════════════════════════════════════════════════════════════
+// MISSING BUCKET FILLING UTILITY
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Parse timeBlock "yyyy-MM-dd HH:00:00" or "yyyy-MM-dd HH:30:00" or "yyyy-MM-dd" or "yyyy-MM" to local ms
+ * timeBlock is in LOCAL timezone (Vietnam) from SQLite 'localtime'
+ */
+function parseTimeBlock(timeBlock: string): number {
+  if (!timeBlock) return 0;
+
+  const parts = timeBlock.split(' ');
+  const datePart = parts[0];
+  const timePart = parts.length > 1 ? parts[1] : '00:00:00';
+
+  const [year, month, day] = datePart.split('-').map(Number);
+  const [hour, minute] = timePart.split(':').map(Number);
+
+  // Create date in local timezone (matches SQLite 'localtime')
+  const localDate = new Date(year, month - 1, day, hour, minute, 0, 0);
+  return localDate.getTime();
+}
+
+/**
+ * Format a local ms timestamp back to timeBlock string
+ * Format depends on the mode:
+ * - DAY: "yyyy-MM-dd HH:00:00" or "yyyy-MM-dd HH:30:00"
+ * - WEEK/MONTH: "yyyy-MM-dd"
+ * - YEAR: "yyyy-MM"
+ */
+function formatTimeBlock(ts: number, mode: ChartMode = 'DAY'): string {
+  const d = new Date(ts);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+
+  if (mode === 'YEAR') {
+    return `${year}-${month}`;
+  }
+
+  const day = String(d.getDate()).padStart(2, '0');
+  const hour = String(d.getHours()).padStart(2, '0');
+  const minute = d.getMinutes() < 30 ? '00' : '30';
+  return `${year}-${month}-${day} ${hour}:${minute}:00`;
+}
+
+/**
+ * Parse timeBlock to local ms - handles all formats
+ */
+function parseTimeBlockForMode(timeBlock: string, mode: ChartMode): number {
+  if (!timeBlock) return 0;
+
+  if (mode === 'YEAR') {
+    // Format: "yyyy-MM"
+    const [year, month] = timeBlock.split('-').map(Number);
+    return new Date(year, month - 1, 1, 0, 0, 0, 0).getTime();
+  }
+
+  // Format: "yyyy-MM-dd HH:00:00" or "yyyy-MM-dd HH:30:00" or "yyyy-MM-dd"
+  const parts = timeBlock.split(' ');
+  const datePart = parts[0];
+  const timePart = parts.length > 1 ? parts[1] : '00:00:00';
+
+  const [year, month, day] = datePart.split('-').map(Number);
+  const [hour, minute] = timePart.split(':').map(Number);
+
+  return new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+}
+
+/**
+ * Fill missing buckets for all modes (DAY, WEEK, MONTH, YEAR)
+ * DAY: 48 x 30-min slots
+ * WEEK: 7 x daily slots
+ * MONTH: 31 x daily slots
+ * YEAR: 12 x monthly slots
+ */
+export function fillMissingBuckets(
+  buckets: DownsampledBucket[],
+  mode: ChartMode,
+  windowStart: number,
+  windowEnd: number,
+): DownsampledBucket[] {
+  if (!buckets || buckets.length === 0) return [];
+
+  const SLOT_MS_30MIN = 30 * 60 * 1000;
+
+  // Build lookup map with mode-specific keys
+  const bucketMap = new Map<string, DownsampledBucket>();
+  for (const b of buckets) {
+    if (!b.timeBlock) continue;
+    const ts = parseTimeBlockForMode(b.timeBlock, mode);
+    bucketMap.set(String(ts), b);
+  }
+
+  const result: DownsampledBucket[] = [];
+  let cursor = windowStart;
+
+  if (mode === 'DAY') {
+    // 48 x 30-min slots (24 hours)
+    const maxSlots = 48;
+    for (let i = 0; i < maxSlots; i++) {
+      const existing = bucketMap.get(String(cursor));
+      result.push(existing || createGapBucket(cursor, mode));
+      cursor += SLOT_MS_30MIN;
+    }
+  } else if (mode === 'WEEK') {
+    // 7 daily slots
+    const dayMs = 86400000;
+    for (let i = 0; i < 7; i++) {
+      const existing = bucketMap.get(String(cursor));
+      result.push(existing || createGapBucket(cursor, mode));
+      cursor += dayMs;
+    }
+  } else if (mode === 'MONTH') {
+    // 31 daily slots
+    const dayMs = 86400000;
+    for (let i = 0; i < 31; i++) {
+      const existing = bucketMap.get(String(cursor));
+      result.push(existing || createGapBucket(cursor, mode));
+      cursor += dayMs;
+    }
+  } else if (mode === 'YEAR') {
+    // 12 monthly slots - start from Jan 1st
+    const year = new Date(windowStart).getFullYear();
+    for (let month = 0; month < 12; month++) {
+      cursor = new Date(year, month, 1, 0, 0, 0, 0).getTime();
+      const existing = bucketMap.get(String(cursor));
+      result.push(existing || createGapBucket(cursor, mode));
+    }
+    return result;
+  } else {
+    // fallback: return as-is
+    return buckets;
+  }
+
+  return result;
+}
+
+function createGapBucket(timestamp: number, mode: ChartMode = 'DAY'): DownsampledBucket {
+  return {
+    timeBlock: formatTimeBlock(timestamp, mode),
+    timestamp,
+    min: null as unknown as number,
+    max: null as unknown as number,
+    avg: null as unknown as number,
+    sum: null as unknown as number,
+    count: 0,
+    secondary_avg: undefined,
+    secondary_min: undefined,
+    secondary_max: undefined,
+    secondary_sum: undefined,
+  };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // TYPES
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -30,13 +183,17 @@ export interface ChartDataPoint {
   bucket: string;       // ISO timestamp string
   timestamp: number;    // Unix ms
   avg: number | null;
+  sum: number | null;   // Tổng giá trị (dùng cho activity metrics)
   min: number | null;
   max: number | null;
   count: number;
   topSource: string | null;
   topQuality: string | null;  // match chartService ChartDataPoint
   gap: boolean;
-  secondary_avg?: number | null;
+  secondary_avg?: number | null;  // Giá trị trung bình phụ (dùng cho blood pressure diastolic)
+  secondary_min?: number | null;
+  secondary_max?: number | null;
+  secondary_sum?: number | null;
 }
 
 export interface UseHealthDataOptions {
@@ -46,6 +203,8 @@ export interface UseHealthDataOptions {
   timestamp: number;
   /** null = Tab "Tất cả" (CHỈ canonical=1) | string = Tab "Nguồn Cụ Thể" (lấy đúng device) */
   deviceId: string | null;
+  /** metric_key của secondary value (ví dụ: "BLOOD_PRESSURE_DIASTOLIC" cho blood pressure) */
+  secondaryMetricKey?: string | null;
 }
 
 export interface UseHealthDataResult {
@@ -83,7 +242,7 @@ export interface UseHealthDataResult {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export function useHealthData(options: UseHealthDataOptions): UseHealthDataResult {
-  const { metricKey, mode, timestamp, deviceId } = options;
+  const { metricKey, mode, timestamp, deviceId, secondaryMetricKey } = options;
 
   // ── Loading states ──────────────────────────────────────────────
   const [isLoadingChart, setIsLoadingChart] = useState(false);
@@ -114,15 +273,16 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
     setIsLoadingChart(true);
     setChartError(null);
     const { startUtc, endUtc } = getChartWindow(mode, timestamp);
-    const startDate = new Date(startUtc).toISOString();
-    const endDate = new Date(endUtc).toISOString();
+    const startDate = new Date(startUtc);
+    const endDate = new Date(endUtc);
     console.log('[useHealthData] loadChartData:', {
       metricKey, mode,
       timestamp,
+      windowTimestampLocal: new Date(timestamp).toISOString(),
       startUtc,
       endUtc,
-      startDateUTC: startDate,
-      endDateUTC: endDate,
+      startDateUTC: startDate.toISOString(),
+      endDateUTC: endDate.toISOString(),
     });
     try {
       const result = await VitalsChartModule.getDownsampledChart({
@@ -131,6 +291,7 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
         startUtc,
         endUtc,
         deviceId,
+        secondaryMetricKey: secondaryMetricKey ?? null,
       });
       console.log('[useHealthData] loadChartData: got result', { bucketsCount: result?.buckets?.length });
       console.log('[useHealthData] loadChartData: result =', JSON.stringify(result, null, 2));
@@ -142,7 +303,7 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
     } finally {
       setIsLoadingChart(false);
     }
-  }, [metricKey, mode, timestamp, deviceId]);
+  }, [metricKey, mode, timestamp, deviceId, secondaryMetricKey]);
 
   // ═════════════════════════════════════════════════════════════════════════════
   // FEATURE 2: loadActiveSources
@@ -188,7 +349,12 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
         startUtc,
         endUtc,
       });
-      setHistorySummary(result.blocks);
+      // Parse timeBlock to timestamp for each block
+      const blocks = result.blocks.map(block => ({
+        ...block,
+        timestamp: parseTimeBlock(block.timeBlock),
+      }));
+      setHistorySummary(blocks);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load history';
       setHistoryError(msg);
@@ -204,9 +370,11 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
   const loadHistoryDetail = useCallback(async (block: HistorySummaryBlock) => {
     setSelectedBlock(block);
     try {
+      // Parse timeBlock (local time) to timestamp
+      const blockTimestamp = parseTimeBlock(block.timeBlock);
       const result = await VitalsChartModule.getHistoryDetail({
         metricKey,
-        blockTimestamp: block.timestamp,
+        blockTimestamp,
         mode,
       });
       setHistoryDetail(result);
@@ -255,27 +423,35 @@ export function useHealthData(options: UseHealthDataOptions): UseHealthDataResul
 
     console.log('[useHealthData] chartData: chartResult.buckets.length =', chartResult.buckets.length);
     chartResult.buckets.forEach((b, i) => {
-      console.log(`[useHealthData] bucket[${i}]: timeBlock=${b.timeBlock}, timestamp=${b.timestamp}, avg=${b.avg}, min=${b.min}, max=${b.max}, count=${b.count}`);
+      console.log(`[useHealthData] bucket[${i}]: timeBlock=${b.timeBlock}, avg=${b.avg}, min=${b.min}, max=${b.max}, count=${b.count}`);
     });
 
-    const data = chartResult.buckets.map((bucket: DownsampledBucket) => ({
-      // bucket.timeBlock is already local time (ICT), JS parses timestamp back to ms
+    // Fill missing buckets for ALL modes (DAY: 48 slots, WEEK: 7 slots, MONTH: 31 slots, YEAR: 12 slots)
+    const processedBuckets = fillMissingBuckets(chartResult.buckets, mode, chartResult.since, chartResult.until);
+    console.log(`[useHealthData] chartData: after fillMissingBuckets (${mode}), total buckets =`, processedBuckets.length);
+
+    const data = processedBuckets.map((bucket: DownsampledBucket) => ({
+      // Parse timeBlock (local time) to timestamp for ChartDataPoint
       bucket: bucket.timeBlock,
-      timestamp: bucket.timestamp,
+      timestamp: parseTimeBlock(bucket.timeBlock),
       avg: bucket.avg,
+      sum: bucket.sum,
       min: bucket.min,
       max: bucket.max,
       count: bucket.count,
       topSource: null,
       topQuality: null,
       gap: bucket.count === 0,
-      secondary_avg: undefined,
+      secondary_avg: bucket.secondary_avg ?? null,
+      secondary_min: bucket.secondary_min ?? null,
+      secondary_max: bucket.secondary_max ?? null,
+      secondary_sum: bucket.secondary_sum ?? null,
     }));
 
     console.log('[useHealthData] chartData: returning', data.length, 'points');
     console.log('[useHealthData] chartData: gap counts:', data.filter(d => d.gap).length, 'gaps,', data.filter(d => !d.gap).length, 'real points');
     return data;
-  }, [chartResult]);
+  }, [chartResult, mode]);
 
   return {
     // Loading

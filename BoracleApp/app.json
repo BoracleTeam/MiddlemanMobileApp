@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "BoracleApp",
-    "slug": "BoracleApp",
+    "name": "Boracle",
+    "slug": "Boracle",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/logo.png",
@@ -17,7 +17,10 @@
         "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
         "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
         "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": ["fetch", "bluetooth-central"]
+        "UIBackgroundModes": [
+          "fetch",
+          "bluetooth-central"
+        ]
       },
       "bundleIdentifier": "com.sangquangnqs.BoracleApp"
     },
@@ -26,7 +29,7 @@
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/logo_no_text.png"
+        "foregroundImage": "./assets/images/logo.png"
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
@@ -74,7 +77,9 @@
         "react-native-ble-plx",
         {
           "isBackgroundEnabled": true,
-          "modes": ["central"],
+          "modes": [
+            "central"
+          ],
           "bluetoothAlwaysPermission": "Allow $(PRODUCT_NAME) to connect to bluetooth devices"
         }
       ],
@@ -94,7 +99,7 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-icon.png",
+          "image": "./assets/images/logo.png",
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff",
@@ -105,7 +110,8 @@
       ],
       "expo-secure-store",
       "@react-native-community/datetimepicker",
-      "./plugins/withDisablePushEntitlement"
+      "./plugins/withDisablePushEntitlement",
+      "expo-font"
     ],
     "experiments": {
       "typedRoutes": true,
