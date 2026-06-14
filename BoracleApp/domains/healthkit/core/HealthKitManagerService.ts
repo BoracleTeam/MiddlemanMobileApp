@@ -131,29 +131,23 @@ export class HealthKitManagerService {
   }
 
   /**
-   * Registers observers to wake up the app when new metrics are pushed into HealthKit.
+   * Enables HKObserverQuery + background delivery via the native module.
+   * This is the Apple-compliant path — replaces the previous global flag approach.
    */
-  public async setupBackgroundDelivery(): Promise<void> {
+  public async setupBackgroundDelivery(): Promise<boolean> {
     if (!HealthKitAvailable) {
       console.warn('[HealthKitManagerService] HealthKit not available on this platform');
-      return;
+      return false;
     }
 
     try {
-      if (globalThis) {
-        (globalThis as any).__HEALTHKIT_BACKGROUND_DELIVERY_ENABLED__ = true;
-      }
-      
-      console.log('[HealthKitManagerService] Setting up background deliveries for health types...');
-      const promises = this.toRead.map(metric => enableBackgroundDelivery(metric as any, 1)); // 1 is UpdateFrequency.immediate
-      await Promise.allSettled(promises);
-      
-      console.log('[HealthKitManagerService] Background deliveries setup completed.');
+      const { startObserving } = await import('../core/HealthKitObserverBridge');
+      const result = await startObserving(this.toRead as unknown as string[]);
+      console.log('[HealthKitManagerService] Background deliveries setup completed.', result);
+      return result !== null;
     } catch (error) {
       console.error('[HealthKitManagerService] Failed to enable background delivery', error);
-      if (globalThis) {
-        (globalThis as any).__HEALTHKIT_BACKGROUND_DELIVERY_ENABLED__ = false;
-      }
+      return false;
     }
   }
 }

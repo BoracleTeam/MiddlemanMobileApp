@@ -16,7 +16,7 @@ export type UnifiedIngestEnvelopeV1 = {
   schemaVersion: 1;
   envelopeId: string;
   idempotencyKey: string;
-  source: 'BLE';
+  source: 'BLE' | 'HEALTH_KIT' | 'HEALTH_CONNECT';
   sourceVersion: string;
   userId: string;
   device: {
@@ -38,6 +38,7 @@ export type UnifiedIngestEnvelopeV1 = {
     timezone: string;
     locale: string;
     syncedAt: string;
+    osVersion?: string;
     sessionId?: string;
     appBuildNumber?: string;
     networkType?: string;
@@ -52,13 +53,13 @@ export type UnifiedIngestEnvelopeV1 = {
     value: JsonValue;
     unit: 'BPM' | 'PERCENT' | 'MMHG' | 'KG' | 'LBS' | 'CELSIUS' | 'FAHRENHEIT' | 'BR_PER_MIN' | 'STEPS' | 'KCAL' | 'METER' | 'KM' | 'MS' | 'MG_DL' | 'MMOL_L' | 'WATT' | 'COUNT' | 'RAW' | 'STRING' | 'UNKNOWN';
     capturedAt: string;
-    source: 'BLE';
+    source: 'BLE' | 'HEALTH_KIT' | 'HEALTH_CONNECT';
     valueSource: 'device';
     measurementMethod: 'DEVICE_SYNC';
     dataQuality: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
     confidenceScore?: number;
     secondaryValues?: JsonObject;
-    /** Base64 encoded raw BLE data: "base64:{data}" */
+    /** Reference ID matching a rawPayload.packets[].rawRef entry */
     rawRef: string;
     notes?: string;
     flags?: JsonObject;
@@ -70,7 +71,18 @@ export type UnifiedIngestEnvelopeV1 = {
   }>;
   sentAt: string;
   capturedAt?: string;
-  rawPayload?: JsonObject;
+  rawPayload?: {
+    sourceRawType: string;
+    sourceRawVersion?: string;
+    payload: {
+      packets: Array<{
+        rawRef: string;
+        encoding: 'base64';
+        value: string;
+      }>;
+    };
+    ingestWarnings?: string[];
+  };
   tags?: Record<string, string>;
   trace?: JsonObject;
 };
@@ -83,6 +95,8 @@ export type UnifiedIngestPayloadV1 = {
 type ObservationMapResult = {
   observation: UnifiedIngestEnvelopeV1['observations'][number];
   dbId?: number;
+  /** Base64 encoded raw BLE data for rawPayload.packets[] */
+  rawBase64?: string;
 };
 
 const MAX_OBSERVATIONS_PER_ENVELOPE = 500;
@@ -139,6 +153,8 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
   const envelopeDigest = await sha256Hex(`${userId}:${batchSignature}`);
   const envelopeId = uuidFromHexHash(envelopeDigest);
 
+  const osVersion = resolveOsVersion();
+
   const envelope: UnifiedIngestEnvelopeV1 = {
     schemaVersion: 1,
     envelopeId,
@@ -153,7 +169,7 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
       deviceName: bleDevice.deviceName ?? deviceName,
       manufacturer: resolveManufacturer(),
       model: bleDevice.model ?? undefined,
-      osVersion: resolveOsVersion(),
+      osVersion,
       appInstalledDeviceId: phoneDeviceId,
     },
     syncContext: {
@@ -163,6 +179,7 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
       timezone,
       locale,
       syncedAt: nowIso,
+      osVersion,
       appBuildNumber,
       networkType: normalizeNetworkType(options.networkType),
       retryCount: Math.max(0, options.retryCount ?? 0),
@@ -170,6 +187,7 @@ export async function mapBleBatchToUnifiedIngestPayloadV1(
     observations,
     sentAt: nowIso,
     capturedAt,
+    rawPayload: buildRawPayload(observations, observationResults),
     tags: {
       source: 'BLE',
     },
@@ -204,16 +222,6 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
   const valueType: UnifiedIngestEnvelopeV1['observations'][number]['valueType'] =
     typeof value === 'number' ? 'NUMBER' : typeof value === 'boolean' ? 'BOOLEAN' : 'STRING';
 
-  // Get raw data: prefer base64, fallback to hex (converted to base64)
-  const rawBase64 = (item.payload?.secondary_values?.raw_base64 as string | undefined) ?? item.raw_base64;
-  const rawHex = typeof secondaryValues.raw_hex === 'string' ? secondaryValues.raw_hex : '';
-  // Use base64 if available, otherwise convert hex to base64
-  const rawRef = rawBase64 
-    ? `base64:${rawBase64}` 
-    : rawHex 
-      ? `base64:${hexToBase64(rawHex)}` 
-      : '';
-
   const observationDigest = await sha256Hex(
     JSON.stringify({
       deviceId: item.device_id,
@@ -224,6 +232,17 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       dbId: item.db_id ?? null,
     })
   );
+
+  const rawRefDigest = await sha256Hex(
+    JSON.stringify({
+      deviceId: item.device_id,
+      metricType: item.metric_type,
+      timestamp: item.timestamp,
+      rawBase64: item.raw_base64 ?? item.payload?.secondary_values?.raw_base64 ?? '',
+      dbId: item.db_id ?? null,
+    })
+  );
+  const rawRef = uuidFromHexHash(rawRefDigest);
 
   return {
     dbId: item.db_id,
@@ -245,6 +264,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       serviceUuid: stringValue(secondaryValues.service_uuid),
       characteristicUuid: stringValue(secondaryValues.characteristic_uuid),
     },
+    rawBase64: (item.payload?.secondary_values?.raw_base64 as string | undefined) ?? item.raw_base64,
   };
 }
 
@@ -450,6 +470,33 @@ function normalizeNetworkType(value: string | undefined): string {
   if (!value) return 'unknown';
   const normalized = value.trim().toLowerCase();
   return normalized.length > 0 ? normalized : 'unknown';
+}
+
+function buildRawPayload(
+  observations: UnifiedIngestEnvelopeV1['observations'],
+  results: ObservationMapResult[]
+): UnifiedIngestEnvelopeV1['rawPayload'] {
+  const packets: Array<{ rawRef: string; encoding: 'base64'; value: string }> = [];
+
+  for (let i = 0; i < observations.length; i++) {
+    const observation = observations[i];
+    const rawBase64 = results[i]?.rawBase64;
+    if (rawBase64) {
+      packets.push({
+        rawRef: observation.rawRef,
+        encoding: 'base64',
+        value: rawBase64,
+      });
+    }
+  }
+
+  if (packets.length === 0) return undefined;
+
+  return {
+    sourceRawType: 'BLE_GATT_PACKET',
+    sourceRawVersion: '1',
+    payload: { packets },
+  };
 }
 
 function assertValidEnvelope(envelope: UnifiedIngestEnvelopeV1): void {

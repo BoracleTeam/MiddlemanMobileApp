@@ -125,8 +125,8 @@ Bạn có quyền:
 **6. LIÊN HỆ**
 
 Nếu có câu hỏi về chính sách bảo mật, vui lòng liên hệ:
-📧 privacy@boracle.app
-📞 +84 28 1234 5678
+📧 boracleplatform@gmail.com
+📞 0911527683
     `,
     contentEn: `
 **1. INFORMATION WE COLLECT**
@@ -171,8 +171,8 @@ You have the right to:
 **6. CONTACT**
 
 For questions about this policy, contact us:
-📧 privacy@boracle.app
-📞 +84 28 1234 5678
+📧 boracleplatform@gmail.com
+📞 0911527683
     `,
   },
   {

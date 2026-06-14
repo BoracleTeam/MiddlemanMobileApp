@@ -1,7 +1,9 @@
 /**
  * userService.ts
- * Stub version - profile data stored locally, no backend calls
+ * User profile helpers. Some profile fields are still stored locally,
+ * while avatar updates are persisted to the backend after Cloudinary upload.
  */
+import { apiCall } from './apiClient';
 
 export type UpdateProfilePayload = {
   fullName?: string;
@@ -33,8 +35,10 @@ export async function getRemoteProfile(): Promise<any> {
 }
 
 export async function updateAvatar(_payload: UpdateAvatarPayload): Promise<any> {
-  console.log('[userService] updateAvatar stub - data stored locally');
-  return {};
+  return apiCall('/users/me/avatar', {
+    method: 'POST',
+    body: JSON.stringify(_payload),
+  });
 }
 
 export async function changePhoneNumber(_payload: ChangePhonePayload): Promise<any> {

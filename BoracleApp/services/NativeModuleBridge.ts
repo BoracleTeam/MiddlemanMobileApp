@@ -21,6 +21,8 @@ interface NativeModuleInterface {
   HealthDBModule?: any;
   BluetoothAdapter?: any;
   NativeBleService?: any;
+  BoracleDBModule?: any; // iOS native SQLite (LocalPods)
+  HealthKitObserverModule?: any; // HKObserverQuery + background delivery
 }
 
 /**
@@ -77,6 +79,14 @@ export function getHealthDBModule() {
  */
 export function getBluetoothAdapter() {
   return getNativeModule('BluetoothAdapter');
+}
+
+/**
+ * Get BoracleDBModule (iOS native SQLite — LocalPods)
+ * Android uses BleModule for Room DB; iOS uses BoracleDBModule for SQLite.swift
+ */
+export function getBoracleDBModule() {
+  return getNativeModule('BoracleDBModule');
 }
 
 /**

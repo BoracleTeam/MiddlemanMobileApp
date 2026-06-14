@@ -26,6 +26,11 @@ import {
 } from "@/shared/preferences/AppPreferencesContext";
 import { NotificationBannerOverlay } from "@/domains/notifications/components/NotificationBanner";
 import { getIntroOnboardingCompleted, getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import {
+  cleanupPushNotifications,
+  initPushNotifications,
+  registerCachedTokenWithBackend,
+} from "@/services/pushNotificationService";
 
 // ─── NETWORK STATUS ───────────────────────────────────────────────────────────
 import NetInfo from '@react-native-community/netinfo';
@@ -37,8 +42,6 @@ const scheduleSyncWork = async (..._args: any[]) => {};
 const cancelBackgroundSync = async () => {};
 const scheduleBackgroundSync = async () => {};
 const startBleForegroundService = async () => {};
-const initPushNotifications = async () => {};
-const cleanupPushNotifications = () => {};
 const getBleOfflineMonitor = () => ({ initialize: async () => {}, startMonitoring: () => {}, stopMonitoring: () => {} });
 const healthCheckService = { start: (_opts: any) => {}, stop: () => {} };
 
@@ -98,6 +101,7 @@ function RootNavigator() {
         void cancelSyncWork();
         void cancelBackgroundSync();
       }
+      cleanupPushNotifications();
       return;
     }
     if (Platform.OS === "android") {
@@ -105,11 +109,17 @@ function RootNavigator() {
       void scheduleBackgroundSync();
       void startBleForegroundService();
     }
+    void (async () => {
+      try {
+        await initPushNotifications();
+        await registerCachedTokenWithBackend();
+      } catch (error) {
+        console.warn('[FCM] Push setup skipped:', error);
+      }
+    })();
   }, [user?.token, user?.userId]);
 
   useEffect(() => {
-    void initPushNotifications();
-
     const bleMonitor = getBleOfflineMonitor();
     void bleMonitor.initialize();
     bleMonitor.startMonitoring();

@@ -631,15 +631,6 @@ export default function EditProfileScreen() {
 							icon="call"
 							ui={ui}
 						/>
-						<Pressable
-							onPress={() => router.push('/profile-actions/change-phone' as any)}
-							style={[styles.linkBtn, { backgroundColor: ui.chipBackground, borderColor: ui.chipBorder }]}
-						>
-							<MaterialIcons name="edit" size={14} color={ui.primaryButton} />
-							<Text style={[styles.linkBtnText, { color: ui.textPrimary }]}>
-								{tr('Đổi số điện thoại (xác thực mật khẩu)', 'Change phone number (verify password)')}
-							</Text>
-						</Pressable>
 					</View>
 				</View>
 

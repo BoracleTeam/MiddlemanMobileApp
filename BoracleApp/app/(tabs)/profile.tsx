@@ -20,6 +20,7 @@ import {
   uploadAvatarToCloudinary,
   validateAvatarFileOrThrow,
 } from '@/services/avatarUploadService';
+import { updateAvatar } from '@/services/userService';
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
 

@@ -10,7 +10,7 @@
  */
 
 import { Platform } from 'react-native';
-import { getBleModule } from '@/services/NativeModuleBridge';
+import { getBleModule, getBoracleDBModule } from '@/services/NativeModuleBridge';
 
 export interface ObservationDTO {
   id: string;
@@ -38,28 +38,27 @@ class NativeDatabaseBridge {
     startTime: number,
     endTime: number
   ): Promise<ChartObservation[]> {
-    if (Platform.OS !== 'android') {
-      console.warn('[NativeDatabaseBridge] Only Android supported');
-      return [];
-    }
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return [];
 
     try {
-      const results = await getBleModule().getObservationsForChart(
-        deviceId,
-        metricKey,
-        startTime,
-        endTime
-      );
+      let results: any[];
+      if (Platform.OS === 'android') {
+        results = await mod.getObservationsForChart(deviceId, metricKey, startTime, endTime);
+      } else {
+        // iOS: use getObservationsForChartAllDevices — deviceId param ignored
+        results = await mod.getObservationsForChartAllDevices(metricKey, startTime, endTime);
+      }
 
       return (results || []).map((obs: any) => ({
-        id: obs.id || obs.observationId,
+        id: obs.observationId,
         deviceId: obs.deviceId,
         metricKey: obs.metricKey || obs.metricType,
         value: obs.value || 0,
         unit: obs.unit || '',
-        timestamp: obs.timestamp || obs.capturedAt,
+        timestamp: obs.capturedAt,
         createdAt: obs.createdAt,
-        synced: obs.synced || obs.syncStatus === 1,
+        synced: obs.syncStatus === 1,
         rawRef: obs.rawRef,
       }));
     } catch (e) {
@@ -97,17 +96,18 @@ class NativeDatabaseBridge {
    * Get unsynced observations for upload
    */
   async getUnsyncedObservations(limit: number = 100): Promise<ObservationDTO[]> {
-    if (Platform.OS !== 'android') return [];
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return [];
 
     try {
-      const results = await getBleModule().getUnsyncedObservations(limit);
+      const results: any[] = await mod.getUnsyncedHealthObservations(limit);
       return (results || []).map((obs: any) => ({
-        id: obs.id || obs.observationId,
+        id: obs.observationId,
         deviceId: obs.deviceId,
         metricKey: obs.metricKey,
         value: obs.value || 0,
         unit: obs.unit || '',
-        timestamp: obs.timestamp || obs.capturedAt,
+        timestamp: obs.capturedAt,
         synced: obs.syncStatus === 1,
         rawRef: obs.rawRef,
       }));
@@ -121,10 +121,15 @@ class NativeDatabaseBridge {
    * Mark observations as synced
    */
   async markObservationsSynced(ids: string[]): Promise<number> {
-    if (Platform.OS !== 'android') return 0;
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return 0;
 
     try {
-      return await getBleModule().markObservationsSynced(ids.join(','));
+      if (Platform.OS === 'android') {
+        return await mod.markObservationsSynced(ids.join(','));
+      } else {
+        return await mod.markHealthObservationsSynced(ids);
+      }
     } catch (e) {
       console.error('[NativeDatabaseBridge] markObservationsSynced failed:', e);
       return 0;
@@ -135,17 +140,23 @@ class NativeDatabaseBridge {
    * Get observations in time range (all devices)
    */
   async getObservationsInRange(startTime: number, endTime: number): Promise<ObservationDTO[]> {
-    if (Platform.OS !== 'android') return [];
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return [];
 
     try {
-      const results = await getBleModule().getObservationsInRange(startTime, endTime);
+      let results: any[];
+      if (Platform.OS === 'android') {
+        results = await mod.getObservationsInRange(startTime, endTime);
+      } else {
+        results = await mod.getObservationsInRange(startTime, endTime);
+      }
       return (results || []).map((obs: any) => ({
-        id: obs.id || obs.observationId,
+        id: obs.observationId,
         deviceId: obs.deviceId,
         metricKey: obs.metricKey,
         value: obs.value || 0,
         unit: obs.unit || '',
-        timestamp: obs.timestamp || obs.capturedAt,
+        timestamp: obs.capturedAt,
         synced: obs.syncStatus === 1,
       }));
     } catch (e) {
@@ -158,10 +169,15 @@ class NativeDatabaseBridge {
    * Get unsynced count
    */
   async getUnsyncedCount(): Promise<number> {
-    if (Platform.OS !== 'android') return 0;
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return 0;
 
     try {
-      return await getBleModule().getUnsyncedCount();
+      if (Platform.OS === 'android') {
+        return await mod.getUnsyncedCount();
+      } else {
+        return await mod.getUnsyncedHealthObservationsCount();
+      }
     } catch (e) {
       console.error('[NativeDatabaseBridge] getUnsyncedCount failed:', e);
       return 0;
@@ -172,10 +188,11 @@ class NativeDatabaseBridge {
    * Get total observation count
    */
   async getTotalObservationCount(): Promise<number> {
-    if (Platform.OS !== 'android') return 0;
+    const mod = Platform.OS === 'android' ? getBleModule() : getBoracleDBModule();
+    if (!mod) return 0;
 
     try {
-      return await getBleModule().getTotalObservationCount();
+      return await mod.getTotalObservationCount();
     } catch (e) {
       console.error('[NativeDatabaseBridge] getTotalObservationCount failed:', e);
       return 0;

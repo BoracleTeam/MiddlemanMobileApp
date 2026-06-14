@@ -1,60 +1,63 @@
 /**
  * notificationService.ts
- * Stub version - no backend calls
+ * API client for in-app notifications.
  */
-
-export interface NotificationsResponse {
-  items: any[];
-  page: number;
-  size: number;
-  total: number;
-}
-
-export interface ApiSuccessResponse {
-  success: boolean;
-}
-
-export interface UnreadCountResponse {
-  total: number;
-  byType: Record<string, number>;
-}
-
-export type NotificationType = 'DEVICE' | 'SYNC' | 'ALERT' | 'SYSTEM';
-
-const APP_TYPE_TO_API: Record<string, string> = {};
-
-async function stub(): Promise<any> {
-  return {};
-}
+import { apiCall } from '@/services/apiClient';
+import {
+  deregisterTokenFromBackend,
+  registerCachedTokenWithBackend,
+} from '@/services/pushNotificationService';
+import {
+  APP_TYPE_TO_API,
+  ApiSuccessResponse,
+  NotificationType,
+  NotificationsResponse,
+  UnreadCountResponse,
+} from './models';
 
 export async function fetchNotifications(
-  _page: number = 0,
-  _size: number = 20,
-  _type?: NotificationType | 'All'
+  page: number = 0,
+  size: number = 20,
+  type?: NotificationType | 'All'
 ): Promise<NotificationsResponse> {
-  return { items: [], page: 0, size: 20, total: 0 };
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+  });
+
+  if (type && type !== 'All') {
+    params.set('type', APP_TYPE_TO_API[type]);
+  }
+
+  return apiCall<NotificationsResponse>(`/users/notifications?${params.toString()}`);
 }
 
 export async function fetchUnreadCount(): Promise<UnreadCountResponse> {
-  return { total: 0, byType: {} };
+  return apiCall<UnreadCountResponse>('/users/notifications/unread-count');
 }
 
-export async function markNotificationAsRead(_id: number): Promise<ApiSuccessResponse> {
-  return { success: true };
+export async function markNotificationAsRead(id: number): Promise<ApiSuccessResponse> {
+  return apiCall<ApiSuccessResponse>(`/users/notifications/${id}/read`, {
+    method: 'PATCH',
+  });
 }
 
 export async function markAllNotificationsAsRead(): Promise<ApiSuccessResponse> {
-  return { success: true };
+  return apiCall<ApiSuccessResponse>('/users/notifications/read-all', {
+    method: 'PATCH',
+  });
 }
 
-export async function deleteNotification(_id: number): Promise<ApiSuccessResponse> {
-  return { success: true };
+export async function deleteNotification(id: number): Promise<ApiSuccessResponse> {
+  return apiCall<ApiSuccessResponse>(`/users/notifications/${id}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function registerFCMTokenAfterLogin(): Promise<void> {
-  console.log('[NotificationService] registerFCMTokenAfterLogin stub');
+  await registerCachedTokenWithBackend();
 }
 
 export async function deregisterFCMTokenOnLogout(): Promise<void> {
-  console.log('[NotificationService] deregisterFCMTokenOnLogout stub');
+  await deregisterTokenFromBackend();
 }

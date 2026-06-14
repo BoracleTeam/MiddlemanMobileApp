@@ -21,10 +21,8 @@ import * as WebBrowser from "expo-web-browser";
 // import * as Google from "expo-auth-session/providers/google";
 import { signIn, signInWithGoogle, GooglePlatform } from "../services/authService";
 import {
-  clearRememberedEmail,
   getRememberedEmail,
   saveAuthCredentials,
-  saveRememberedEmail,
 } from "../services/tokenManager";
 import {
   authenticateWithBiometric,
@@ -81,7 +79,6 @@ export default function SignInScreen() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
@@ -678,19 +675,6 @@ export default function SignInScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.rememberMeRow}
-              onPress={() => setRememberMe((prev) => !prev)}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name={rememberMe ? "checkbox" : "square-outline"}
-                size={20}
-                color={rememberMe ? "#00008B" : "#999"}
-              />
-              <Text style={styles.rememberMeText}>Remember me</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
               style={[
                 styles.signInButton,
                 isSubmitting && styles.signInButtonDisabled,
@@ -871,17 +855,6 @@ const styles = StyleSheet.create({
   },
   forgotPasswordText: {
     fontSize: 13,
-    color: "#333",
-    fontWeight: "500",
-  },
-  rememberMeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 18,
-  },
-  rememberMeText: {
-    marginLeft: 8,
-    fontSize: 14,
     color: "#333",
     fontWeight: "500",
   },

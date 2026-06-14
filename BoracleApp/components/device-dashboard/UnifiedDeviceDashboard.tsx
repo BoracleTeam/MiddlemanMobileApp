@@ -21,6 +21,7 @@ import {
   setHealthConnectEnabled,
 } from '@/shared/preferences/AppPreferencesStore';
 import { useNativeHealthConnect } from '@/domains/healthconnect/hooks/useNativeHealthConnect';
+import { useNativeHealthKit } from '@/domains/healthkit/hooks/useNativeHealthKit';
 import {
   useHealthConnectStream,
 } from '@/domains/healthconnect/hooks/useHealthConnectStream';
@@ -109,19 +110,28 @@ export function UnifiedDeviceDashboard() {
   const [blePermissionStatus, setBlePermissionStatus] = useState<BluetoothPermissionResultStatus>('ready');
   const [blePermissionLoading, setBlePermissionLoading] = useState(false);
 
-  // Health Connect status
+  // Health Connect status (Android only)
   const { available: hcAvailable, hasPermissions: hcHasPermissions, syncScheduled: hcSyncScheduled, refreshStatus: refreshHc } = useNativeHealthConnect();
   const [hcStatus, setHcStatus] = useState<HCSyncStatus | null>(null);
   const [hcLoading, setHcLoading] = useState(false);
   // Health platform enabled state - loaded from devices table
   const [hcEnabled, setHcEnabled] = useState(false);
 
-  // Load HC enabled from devices table
+  // HealthKit status (iOS only)
+  const { hasPermissions: hkHasPermissions, enabled: hkEnabled, grantPermission: hkGrantPermission, sync: hkSync, refreshStatus: refreshHk } = useNativeHealthKit();
+  const [hkEnabledState, setHkEnabledState] = useState(false);
+
+  // Load HC/HK enabled from devices table
   useEffect(() => {
     const loadPlatformStates = async () => {
       try {
-        const hcPlatform = await devicePersistenceService.getHealthPlatformById('HEALTH_CONNECT');
-        setHcEnabled(hcPlatform?.enabled ?? false);
+        if (Platform.OS === 'android') {
+          const hcPlatform = await devicePersistenceService.getHealthPlatformById('HEALTH_CONNECT');
+          setHcEnabled(hcPlatform?.enabled ?? false);
+        } else {
+          const hkPlatform = await devicePersistenceService.getHealthPlatformById('APPLE_HEALTH');
+          setHkEnabledState(hkPlatform?.enabled ?? false);
+        }
       } catch (e) {
         console.warn('[Dashboard] Failed to load platform states:', e);
       }
@@ -380,6 +390,33 @@ export function UnifiedDeviceDashboard() {
     // Refresh sau khi user quay lại từ Health Connect settings
     setTimeout(() => {
       refreshHc();
+    }, 1500);
+  };
+
+  // HealthKit handlers (iOS)
+  const handleToggleHkSync = async (enabled: boolean) => {
+    if (enabled && !hkHasPermissions) {
+      console.warn('[HK] Cannot enable - permissions not granted');
+      // On iOS, just trigger permission request
+      await hkGrantPermission();
+      return;
+    }
+    try {
+      await devicePersistenceService.setHealthPlatformEnabled('APPLE_HEALTH', enabled);
+      setHkEnabledState(enabled);
+    } catch (e) {
+      console.warn('HK toggle error:', e);
+    }
+  };
+
+  const handleTriggerHkSync = async () => {
+    await hkSync();
+  };
+
+  const handleRequestHKPermission = async () => {
+    await hkGrantPermission();
+    setTimeout(() => {
+      refreshHk();
     }, 1500);
   };
 
@@ -679,21 +716,41 @@ export function UnifiedDeviceDashboard() {
             {tr('Kết nối nền tảng', 'Platform Connection')}
           </Text>
 
-          <HealthPlatformCard
-            platform={{
-              id: 'healthconnect',
-              name: 'Health Connect',
-              sourceType: 'healthconnect',
-              enabled: hcEnabled,
-              lastSyncAt: hcStatus?.state ? Date.now() : null,
-              permissionStatus: hcHasPermissions ? 'granted' : 'undetermined',
-            }}
-            ui={theme}
-            language={language}
-            onSync={handleTriggerHcSync}
-            onToggleEnabled={handleToggleHcSync}
-            onRequestPermission={handleRequestHCPermission}
-          />
+          {Platform.OS === 'ios' ? (
+            /* Apple Health (iOS) */
+            <HealthPlatformCard
+              platform={{
+                id: 'applehealth',
+                name: 'Apple Health',
+                sourceType: 'healthkit',
+                enabled: hkEnabledState,
+                lastSyncAt: null,
+                permissionStatus: hkHasPermissions ? 'granted' : 'undetermined',
+              }}
+              ui={theme}
+              language={language}
+              onSync={handleTriggerHkSync}
+              onToggleEnabled={handleToggleHkSync}
+              onRequestPermission={handleRequestHKPermission}
+            />
+          ) : (
+            /* Health Connect (Android) */
+            <HealthPlatformCard
+              platform={{
+                id: 'healthconnect',
+                name: 'Health Connect',
+                sourceType: 'healthconnect',
+                enabled: hcEnabled,
+                lastSyncAt: hcStatus?.state ? Date.now() : null,
+                permissionStatus: hcHasPermissions ? 'granted' : 'undetermined',
+              }}
+              ui={theme}
+              language={language}
+              onSync={handleTriggerHcSync}
+              onToggleEnabled={handleToggleHcSync}
+              onRequestPermission={handleRequestHCPermission}
+            />
+          )}
         </View>
       </ScrollView>
 

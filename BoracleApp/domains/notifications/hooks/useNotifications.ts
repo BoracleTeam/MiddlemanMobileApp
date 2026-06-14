@@ -42,6 +42,24 @@ function normalizeNotifications(notifications: NotificationItem[]): Notification
   }));
 }
 
+function getResponseContent(response: NotificationsResponse | any): NotificationItem[] {
+  if (Array.isArray(response?.content)) return response.content;
+  if (Array.isArray(response?.items)) return response.items;
+  return [];
+}
+
+function getResponseTotalPages(response: NotificationsResponse | any, pageSize: number): number {
+  if (typeof response?.totalPages === 'number') return response.totalPages;
+  if (typeof response?.total === 'number') return Math.ceil(response.total / pageSize);
+  return 0;
+}
+
+function getResponseTotalElements(response: NotificationsResponse | any): number {
+  if (typeof response?.totalElements === 'number') return response.totalElements;
+  if (typeof response?.total === 'number') return response.total;
+  return 0;
+}
+
 export interface UseNotificationsOptions {
   /** Initial type filter */
   initialType?: NotificationType | 'All';
@@ -124,7 +142,7 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
         if (!isMountedRef.current) return;
 
         // Normalize notification types from API format to app format
-        const normalizedNotifications = normalizeNotifications(response.content);
+        const normalizedNotifications = normalizeNotifications(getResponseContent(response));
 
         if (pageNum === 0) {
           // Fresh fetch or refresh
@@ -134,8 +152,8 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
           setNotifications((prev) => [...prev, ...normalizedNotifications]);
         }
 
-        setTotalPages(response.totalPages);
-        setTotalElements(response.totalElements);
+        setTotalPages(getResponseTotalPages(response, PAGE_SIZE));
+        setTotalElements(getResponseTotalElements(response));
         setError(null);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -152,6 +170,7 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
     try {
       const response = await fetchUnreadCount();
       if (!isMountedRef.current) return;
+      const responseBody = response as any;
 
       // Map API uppercase keys to app capitalized keys
       const apiToAppType: Record<string, NotificationType> = {
@@ -168,20 +187,23 @@ export function useNotifications(options: UseNotificationsOptions = {}): UseNoti
         System: 0,
       };
 
-      for (const [key, value] of Object.entries(response.unreadByTypes)) {
+      const rawUnreadByTypes = responseBody.unreadByTypes ?? responseBody.byType ?? {};
+      for (const [key, value] of Object.entries(rawUnreadByTypes)) {
         const appType = apiToAppType[key];
         if (appType) {
-          unreadByTypes[appType] = value;
+          unreadByTypes[appType] = Number(value) || 0;
         }
       }
 
+      const totalUnread = Number(responseBody.unreadAll ?? responseBody.total ?? 0) || 0;
+
       // Convert to app format
       const newCounts: Record<NotificationType | 'All', number> = {
-        All: response.unreadAll,
+        All: totalUnread,
         ...unreadByTypes,
       };
       setCounts(newCounts);
-      setUnreadCount(response.unreadAll);
+      setUnreadCount(totalUnread);
     } catch (err) {
       console.error('[useNotifications] counts error:', err);
     }

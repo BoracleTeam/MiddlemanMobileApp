@@ -292,16 +292,6 @@ export default function AccountSettingsScreen() {
           onChangeText={setDraftEmail}
         />
 
-        <Text style={[styles.label, { color: ui.textSecondary }]}>Phone number</Text>
-        <TextInput
-          style={[styles.input, { backgroundColor: ui.inputBackground, borderColor: ui.inputBorder, color: ui.textPrimary }]}
-          placeholder="Optional"
-          placeholderTextColor={ui.textMuted}
-          keyboardType="phone-pad"
-          value={draftPhone}
-          onChangeText={setDraftPhone}
-        />
-
         <Text style={[styles.label, { color: ui.textSecondary }]}>Avatar</Text>
         <View style={styles.avatarSection}>
           {draftAvatarUri ? (

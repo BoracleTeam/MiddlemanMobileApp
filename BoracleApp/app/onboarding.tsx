@@ -641,7 +641,7 @@ function HeroVisual({
         <>
           <FloatingMetric
             label="Devices"
-            value="5+"
+            value="Any"
             delay={0}
             color={slide.accentColor}
             responsiveStyles={responsiveStyles}
@@ -652,7 +652,7 @@ function HeroVisual({
           />
           <FloatingMetric
             label="Synced"
-            value="100%"
+            value="Always"
             delay={200}
             color={slide.accentColor}
             responsiveStyles={responsiveStyles}
@@ -704,7 +704,7 @@ function HeroVisual({
           />
           <FloatingMetric
             label="Privacy"
-            value="100%"
+            value="On"
             delay={200}
             color={slide.accentColor}
             responsiveStyles={responsiveStyles}

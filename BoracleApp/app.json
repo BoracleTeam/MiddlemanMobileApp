@@ -17,9 +17,17 @@
         "NSHealthUpdateUsageDescription": "Cho phép app ghi cập nhật dữ liệu sức khỏe.",
         "NSHealthShareUsageDescription": "Cho phép app đọc dữ liệu sức khỏe từ Apple Health (Apple Watch).",
         "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": ["fetch", "bluetooth-central"]
+        "UIBackgroundModes": ["fetch", "processing", "bluetooth-central"],
+        "BGTaskSchedulerPermittedIdentifiers": [
+          "com.boracle.healthkit.sync.processing",
+          "com.boracle.healthkit.sync.refresh"
+        ]
       },
-      "bundleIdentifier": "com.sangquangnqs.BoracleApp"
+      "bundleIdentifier": "com.sangquangnqs.BoracleApp",
+      "entitlements": {
+        "com.apple.developer.healthkit": true,
+        "com.apple.developer.healthkit.background-delivery": true
+      }
     },
     "android": {
       "minSdkVersion": 26,
@@ -108,7 +116,8 @@
       ],
       "expo-secure-store",
       "@react-native-community/datetimepicker",
-      "./plugins/withDisablePushEntitlement"
+      "./plugins/withDisablePushEntitlement",
+      "./plugins/withHealthKitBackgroundDelivery.js"
     ],
     "experiments": {
       "typedRoutes": true,

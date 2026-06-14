@@ -77,11 +77,13 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
   const envelopeDigest = await sha256Hex(`${userId}:${batchSignature}`);
   const envelopeId = uuidFromHexHash(envelopeDigest);
 
+  const osVersion = resolveOsVersion();
+
   const envelope: UnifiedIngestEnvelopeV1 = {
     schemaVersion: 1,
     envelopeId,
     idempotencyKey,
-    source: 'BLE' as const,
+    source: 'HEALTH_KIT' as const,
     sourceVersion: `healthkit-adapter-${appVersion}`,
     userId,
     device: {
@@ -91,7 +93,7 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
       deviceName,
       manufacturer: resolveManufacturer(),
       model: resolveModel(),
-      osVersion: resolveOsVersion(),
+      osVersion,
       appInstalledDeviceId: deviceId,
     },
     syncContext: {
@@ -101,6 +103,7 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
       timezone,
       locale,
       syncedAt: nowIso,
+      osVersion,
       appBuildNumber,
       networkType: normalizeNetworkType(options.networkType),
       retryCount: Math.max(0, options.retryCount ?? 0),
@@ -112,8 +115,11 @@ export async function mapHealthKitBatchToUnifiedIngestPayloadV1(
       sourceRawType: 'HEALTHKIT_SQLITE_BATCH',
       sourceRawVersion: '1',
       payload: {
-        batchSize: batch.length,
-        dbIds: batch.map((item) => item.db_id).filter((value): value is number => typeof value === 'number'),
+        packets: batch.map((item, i) => ({
+          rawRef: observations[i]?.rawRef ?? uuidFromHexHash(''),
+          encoding: 'base64' as const,
+          value: btoa(JSON.stringify(item)),
+        })),
       },
       ingestWarnings: batch.length > 100 ? ['batch_aggregated_for_sync'] : [],
     },
@@ -154,6 +160,15 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
     })
   );
 
+  const rawRefDigest = await sha256Hex(
+    JSON.stringify({
+      deviceId: item.device_id,
+      metricType: item.metric_type,
+      timestamp: item.timestamp,
+      dbId: item.db_id ?? null,
+    })
+  );
+
   return {
     dbId: item.db_id,
     observation: {
@@ -168,7 +183,7 @@ async function mapObservation(item: BoraclePayload & { db_id?: number }): Promis
       measurementMethod: 'SYSTEM_API',
       dataQuality: 'HIGH',
       secondaryValues,
-      rawRef: typeof item.db_id === 'number' ? `raw-${item.db_id}` : undefined,
+      rawRef: uuidFromHexHash(rawRefDigest),
       vendorMetricKey: stringValue(secondaryValues.vendor_metric_key) ?? item.metric_type,
       sensorType: stringValue(secondaryValues.sensor_type) ?? item.metric_type,
       serviceUuid: stringValue(secondaryValues.service_uuid),
