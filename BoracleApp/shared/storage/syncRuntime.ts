@@ -3,7 +3,7 @@
  * Sync runtime: SharedPayloadStore + SyncManager
  */
 
-import { sqlitePayloadStore, type PayloadRecord } from './SqlitePayloadStore';
+import { sqlitePayloadStore } from './SqlitePayloadStore';
 
 export class SyncManagerImpl {
   constructor(

@@ -111,7 +111,8 @@
       "expo-secure-store",
       "@react-native-community/datetimepicker",
       "./plugins/withDisablePushEntitlement",
-      "expo-font"
+      "expo-font",
+      "expo-localization"
     ],
     "experiments": {
       "typedRoutes": true,

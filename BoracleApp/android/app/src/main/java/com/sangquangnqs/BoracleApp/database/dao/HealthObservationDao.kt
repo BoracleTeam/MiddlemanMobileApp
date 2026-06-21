@@ -36,6 +36,21 @@ data class DeviceSourceInfo(
 )
 
 /**
+ * POJO cho history detail record, bao gồm device name từ bảng devices
+ */
+data class HistoryDetailRecord(
+    val observationId: String,
+    val deviceId: String,
+    val deviceName: String?,
+    val deviceType: String?,
+    val value: String,
+    val unit: String?,
+    val capturedAt: Long,
+    val sourcePriority: Int,
+    val resolutionStatus: String
+)
+
+/**
  * Data Access Object cho HealthObservation operations
  * Bảng dữ liệu sạch - Trái tim của App
  * Lưu trữ 30 ngày gần nhất
@@ -98,10 +113,10 @@ interface HealthObservationDao {
     fun getObservationsInRange(metricKey: String, startTime: Long, endTime: Long): List<HealthObservationEntity>
 
     @Query("""
-        SELECT * FROM health_observations 
-        WHERE device_id = :deviceId 
-        AND metric_key = :metricKey 
-        AND captured_at BETWEEN :startTime AND :endTime 
+        SELECT * FROM health_observations
+        WHERE device_id = :deviceId
+        AND LOWER(metric_key) = LOWER(:metricKey)
+        AND captured_at BETWEEN :startTime AND :endTime
         ORDER BY captured_at ASC
     """)
     suspend fun getForChart(
@@ -112,9 +127,9 @@ interface HealthObservationDao {
     ): List<HealthObservationEntity>
 
     @Query("""
-        SELECT * FROM health_observations 
-        WHERE metric_key = :metricKey 
-        AND captured_at BETWEEN :startTime AND :endTime 
+        SELECT * FROM health_observations
+        WHERE LOWER(metric_key) = LOWER(:metricKey)
+        AND captured_at BETWEEN :startTime AND :endTime
         ORDER BY captured_at ASC
     """)
     suspend fun getForChartAllDevices(
@@ -172,10 +187,10 @@ interface HealthObservationDao {
     suspend fun getLatest(deviceId: String, metricKey: String): HealthObservationEntity?
 
     @Query("""
-        SELECT * FROM health_observations 
-        WHERE metric_key = :metricKey 
+        SELECT * FROM health_observations
+        WHERE LOWER(metric_key) = LOWER(:metricKey)
         AND captured_at >= :sinceTime
-        ORDER BY captured_at DESC 
+        ORDER BY captured_at DESC
         LIMIT 1
     """)
     suspend fun getLatestForMetricSince(metricKey: String, sinceTime: Long): HealthObservationEntity?
@@ -233,7 +248,7 @@ interface HealthObservationDao {
 
     @Query("""
         SELECT * FROM health_observations
-        WHERE metric_key = :metricKey
+        WHERE LOWER(metric_key) = LOWER(:metricKey)
         AND captured_at BETWEEN :startTime AND :endTime
         AND is_canonical = 1
         ORDER BY captured_at ASC
@@ -246,7 +261,7 @@ interface HealthObservationDao {
 
     @Query("""
         SELECT * FROM health_observations
-        WHERE metric_key = :metricKey
+        WHERE LOWER(metric_key) = LOWER(:metricKey)
         AND captured_at BETWEEN :startTime AND :endTime
         ORDER BY captured_at ASC
     """)
@@ -612,18 +627,29 @@ interface HealthObservationDao {
      * Ví dụ: bấm vào "Giờ 10:00" -> lấy tất cả records trong khoảng 10:00 - 11:00
      */
     @Query("""
-        SELECT * FROM health_observations
-        WHERE metric_key = :metricKey
-          AND captured_at >= :blockStartTime
-          AND captured_at < :blockEndTime
-          AND is_canonical = 1
-        ORDER BY captured_at ASC
+        SELECT
+            o.observation_id AS observationId,
+            o.device_id AS deviceId,
+            d.name AS deviceName,
+            d.device_type AS deviceType,
+            o.value,
+            o.unit,
+            o.captured_at AS capturedAt,
+            o.source_priority AS sourcePriority,
+            o.resolution_status AS resolutionStatus
+        FROM health_observations o
+        LEFT JOIN devices d ON o.device_id = d.device_id AND d.is_deleted = 0
+        WHERE o.metric_key = :metricKey
+          AND o.captured_at >= :blockStartTime
+          AND o.captured_at < :blockEndTime
+          AND o.is_canonical = 1
+        ORDER BY o.captured_at ASC
     """)
     suspend fun getHistoryDetail(
         metricKey: String,
         blockStartTime: Long,
         blockEndTime: Long
-    ): List<HealthObservationEntity>
+    ): List<HistoryDetailRecord>
 
     // ═════════════════════════════════════════════════════════════════════════════
     // FEATURE 3b: MANUAL ENTRY CRUD

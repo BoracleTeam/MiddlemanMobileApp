@@ -43,5 +43,17 @@ data class DeviceEntity(
     val totalReadings: Int = 0,
 
     @ColumnInfo(name = "created_at")
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+
+    /**
+     * Data priority cho conflict resolution — xem BrandTierConfig.
+     * 0 = auto-detect từ BrandTierConfig (chưa set)
+     * 1 = Medical grade BLE   (Omron clinical, Contec...)
+     * 2 = Specialized BLE     (Polar, Garmin, Wahoo...)
+     * 3 = Generic/unknown BLE (direct, hãng không rõ)
+     * 4 = Health Connect / HealthKit
+     * 5 = Manual entry
+     */
+    @ColumnInfo(name = "data_priority")
+    val dataPriority: Int = 0
 )

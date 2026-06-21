@@ -15,7 +15,7 @@
  */
 
 import { create } from 'zustand';
-import { AppState, AppStateStatus } from 'react-native';
+import { AppState, AppStateStatus, Platform } from 'react-native';
 import {
   getHealthConnectState,
   getHealthConnectSetupStatus,
@@ -64,9 +64,12 @@ interface HealthConnectStoreActions {
 
 type HealthConnectStore = HealthConnectStoreState & HealthConnectStoreActions;
 
+const MIN_FOREGROUND_READ_INTERVAL_MS = 30 * 60 * 1000; // 30 phút
+
 export const useHealthConnectStore = create<HealthConnectStore>((set, get) => {
   let appStateSubscription: ReturnType<typeof AppState.addEventListener> | null = null;
   let nativeUnsubscribe: (() => void) | null = null;
+  let lastForegroundRead = 0;
 
   return {
     // Initial state
@@ -125,6 +128,23 @@ export const useHealthConnectStore = create<HealthConnectStore>((set, get) => {
           if (state === 'active') {
             console.log('[HealthConnectStore] App resumed, syncing with native...');
             get().syncWithNative();
+
+            // Đọc dữ liệu mới từ HC mỗi khi app vào foreground (tối đa 1 lần/30 phút)
+            const now = Date.now();
+            const { hasPermissions, isAvailable } = get();
+            if (
+              Platform.OS === 'android' &&
+              isAvailable &&
+              hasPermissions &&
+              now - lastForegroundRead > MIN_FOREGROUND_READ_INTERVAL_MS
+            ) {
+              lastForegroundRead = now;
+              import('@/domains/healthconnect/native/HCSyncBridge').then(({ HCSyncBridge }) => {
+                HCSyncBridge.readAndStore(false).catch((e: Error) =>
+                  console.warn('[HealthConnectStore] Foreground HC read failed:', e)
+                );
+              });
+            }
           }
         });
 

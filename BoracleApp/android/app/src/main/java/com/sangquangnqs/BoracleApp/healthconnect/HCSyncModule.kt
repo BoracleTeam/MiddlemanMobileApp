@@ -1,6 +1,10 @@
 package com.sangquangnqs.BoracleApp.healthconnect
 
+import android.app.Activity
+import android.content.Intent
 import android.util.Log
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.ReactPackage
@@ -10,23 +14,30 @@ import kotlinx.coroutines.*
 
 /**
  * HCSyncModule - React Native Bridge cho Health Connect Reader
- * 
- * Delegate all operations to HCSyncService native implementation.
+ *
+ * requestPermissions dùng createRequestPermissionResultContract() để hiện dialog
+ * cấp quyền ngay trong app (không thoát ra ngoài), hoạt động trên Android 13+.
  */
-class HCSyncModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+class HCSyncModule(reactContext: ReactApplicationContext)
+    : ReactContextBaseJavaModule(reactContext), ActivityEventListener {
 
     companion object {
         private const val NAME = "HCSyncModule"
         private const val TAG = "HCSyncModule"
+        private const val REQUEST_CODE_PERMISSIONS = 1001
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val syncService = HCSyncService.getInstance(reactContext)
     private val notificationHelper = HCSyncNotificationHelper
 
+    /** Giữ promise đang chờ kết quả từ onActivityResult */
+    private var permissionPromise: Promise? = null
+
     override fun getName(): String = NAME
 
     init {
+        reactContext.addActivityEventListener(this)
         notificationHelper.createNotificationChannels(reactContext)
     }
 
@@ -62,19 +73,73 @@ class HCSyncModule(reactContext: ReactApplicationContext) : ReactContextBaseJava
     }
 
     /**
-     * Request permissions - mở Health Connect app để user grant
+     * Request permissions qua ActivityResultContract — hiện dialog HC ngay trong app.
+     * Android 13: mở HC app rồi tự return về. Android 14+: overlay dialog.
+     * Kết quả trả về qua onActivityResult → resolve promise với boolean granted.
      */
     @ReactMethod
     fun requestPermissions(promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "No current activity")
+            return
+        }
+        val ctx = reactApplicationContext
+        try {
+            when (HealthConnectClient.getSdkStatus(ctx)) {
+                HealthConnectClient.SDK_AVAILABLE -> {
+                    // HC đã cài và sẵn sàng → vào thẳng permission screen
+                    val contract = PermissionController.createRequestPermissionResultContract()
+                    val intent = contract.createIntent(ctx, HCSyncService.PERMISSIONS)
+                    permissionPromise = promise
+                    activity.startActivityForResult(intent, REQUEST_CODE_PERMISSIONS)
+                }
+                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> {
+                    // HC chưa cài hoặc cần update → mở Play Store
+                    val playIntent = Intent(Intent.ACTION_VIEW).apply {
+                        data = android.net.Uri.parse(
+                            "https://play.google.com/store/apps/details?id=com.google.android.apps.healthdata"
+                        )
+                        setPackage("com.android.vending")
+                    }
+                    activity.startActivity(playIntent)
+                    promise.resolve(false)
+                }
+                else -> {
+                    promise.reject("HC_UNAVAILABLE", "Health Connect is not supported on this device")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error launching permission request", e)
+            permissionPromise = null
+            promise.reject("PERMISSION_ERROR", e.message)
+        }
+    }
+
+    // region ActivityEventListener
+
+    override fun onActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        if (requestCode != REQUEST_CODE_PERMISSIONS) return
         scope.launch {
             try {
-                val result = syncService.requestPermissions()
-                promise.resolve(result)
+                val granted = syncService.hasPermissions()
+                permissionPromise?.resolve(granted)
             } catch (e: Exception) {
-                promise.reject("PERMISSION_ERROR", e.message)
+                permissionPromise?.reject("PERMISSION_CHECK_ERROR", e.message)
+            } finally {
+                permissionPromise = null
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {}
+
+    // endregion
 
     /**
      * Mở Health Connect settings
@@ -166,10 +231,6 @@ class HCSyncModule(reactContext: ReactApplicationContext) : ReactContextBaseJava
                             Log.e(TAG, "Failed to emit DB_UPDATED after HC sync", e)
                         }
 
-                        // Show notification
-                        if (count > 0) {
-                            notificationHelper.showSyncCompleteNotification(reactApplicationContext, count, 0)
-                        }
 
                         // Resolve promise NOW after sync completes
                         if (!promiseResolved) {
@@ -402,6 +463,8 @@ class HCSyncModule(reactContext: ReactApplicationContext) : ReactContextBaseJava
 
     override fun onCatalystInstanceDestroy() {
         super.onCatalystInstanceDestroy()
+        reactApplicationContext.removeActivityEventListener(this)
+        permissionPromise = null
         scope.cancel()
     }
 }

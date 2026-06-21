@@ -4,57 +4,80 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.*
 import android.bluetooth.*
-import android.bluetooth.le.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.os.*
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.Lifecycle
+import com.facebook.react.bridge.ReactApplicationContext
 import com.sangquangnqs.BoracleApp.ble.*
 import com.sangquangnqs.BoracleApp.database.BoracleDatabase
+import no.nordicsemi.android.support.v18.scanner.BluetoothLeScannerCompat
+import no.nordicsemi.android.support.v18.scanner.ScanCallback
+import no.nordicsemi.android.support.v18.scanner.ScanResult
+import no.nordicsemi.android.support.v18.scanner.ScanSettings
+import no.nordicsemi.android.support.v18.scanner.ScanFilter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * BleForegroundService - Native BLE Foreground Service
- *
- * Kiến trúc Native-First: Native nắm quyền điều hành dữ liệu.
- * SQLite là "Single Source of Truth". React Native chỉ lo giao diện.
- *
- * Native Batching: Để giảm tải cho React Native Bridge, dữ liệu BLE được
- * buffer ở tầng native và gửi theo batch thay vì từng event riêng lẻ.
- */
-class BleForegroundService : Service() {
+@SuppressLint("MissingPermission")
+class BleForegroundService : Service(), LifecycleOwner {
 
     companion object {
         @Volatile
         private var instance: BleForegroundService? = null
         fun getInstance(): BleForegroundService? = instance
+
+        private const val TAG = "BoracleFgService"
+        private const val DISCONNECT_NOTIF_DELAY_MS = 30_000L
     }
+
+    private val lifecycleRegistry = LifecycleRegistry(this)
+
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
 
     // ═════════════════════════════════════════════════════════════════════════════
     // Properties
     // ═════════════════════════════════════════════════════════════════════════════
 
     private var bluetoothAdapter: BluetoothAdapter? = null
-    private var bleScanner: BluetoothLeScanner? = null
+    private var reactContext: ReactApplicationContext? = null
+
+    private val binder = LocalBinder()
+
+    inner class LocalBinder : Binder() {
+        fun getService(): BleForegroundService = this@BleForegroundService
+        fun injectContext(context: ReactApplicationContext) {
+            reactContext = context
+            Log.d(TAG, "ReactContext injected via IBinder")
+        }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
 
     private val deviceStates = ConcurrentHashMap<String, BleDeviceState>()
-    private val gattConnections = ConcurrentHashMap<String, BluetoothGatt>()
+
+    // Nordic BLE Managers - Map address -> BoracleBleManager
+    private val nordicManagers = ConcurrentHashMap<String, BoracleBleManager>()
+
+    // Pending out-of-range notifications — fired after DISCONNECT_NOTIF_DELAY_MS if device hasn't reconnected
+    private val pendingDisconnectNotifs = ConcurrentHashMap<String, Runnable>()
+
+    // Devices that had their out-of-range notification already fired — used to trigger reconnect notification
+    private val outOfRangeNotifiedDevices = ConcurrentHashMap.newKeySet<String>()
 
     private val isScanning = AtomicBoolean(false)
-    private var currentScanCallback: ScanCallback? = null
+    private var currentNordicScanCallback: ScanCallback? = null
 
     @Volatile
     private var serviceRunning = false
 
     private var lastStateBroadcastTime = 0L
-
-    // MTU Fragment Handler - xử lý fragmented BLE packets
-    private lateinit var mtuFragmentHandler: MtuFragmentHandler
 
     // ═════════════════════════════════════════════════════════════════════════════
     // Lifecycle
@@ -63,31 +86,46 @@ class BleForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         try {
-            Log.d(BleConstants.TAG, "BleForegroundService onCreate")
+            Log.d(TAG, "BleForegroundService onCreate")
             instance = this
 
+            lifecycleRegistry.currentState = Lifecycle.State.STARTED
+
             createNotificationChannel()
+            AlertNotificationHelper.createAlertChannel(this)
+            BleDataRouter.applicationContext = applicationContext
+            BleDataRouter.deviceNameLookup = { mac -> deviceStates[mac]?.name }
             initBluetooth()
-            
+
+            // Đảm bảo metric_config table có default rows (isAlertEnabled=false ban đầu)
+            // để user chỉ cần bật toggle trong UI là hoạt động ngay
+            kotlinx.coroutines.runBlocking {
+                try {
+                    com.sangquangnqs.BoracleApp.database.repository.MetricConfigRepository
+                        .getInstance(applicationContext)
+                        .initializeIfNeeded()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to initialize metric configs: ${e.message}")
+                }
+            }
+
             // Initialize Room Database
             val database = BoracleDatabase.getInstance(applicationContext)
-            Log.d(BleConstants.TAG, "Room database path: ${database.openHelper.writableDatabase.path}")
+            Log.d(TAG, "Room database path: ${database.openHelper.writableDatabase.path}")
 
-            // Initialize MTU fragment handler
-            mtuFragmentHandler = MtuFragmentHandler(packageName)
-
-            // Load registered devices from Room using DeviceDao directly
+            // Load chỉ BLE device từ Room (loại bỏ virtual device như healthconnect:android)
             kotlinx.coroutines.runBlocking {
                 val deviceDao = com.sangquangnqs.BoracleApp.database.BoracleDatabase.getDeviceDao(applicationContext)
-                val registeredDevices = deviceDao.getAllEnabled()
-                if (registeredDevices.isNotEmpty()) {
-                    Log.d(BleConstants.TAG, "Auto-restoring ${registeredDevices.size} devices from Room")
-                    registeredDevices.forEach { device ->
+                val bleDevices = deviceDao.getAllEnabled().filter { isBleDevice(it.deviceId, it.mode) }
+                if (bleDevices.isNotEmpty()) {
+                    Log.d(TAG, "Auto-restoring ${bleDevices.size} BLE devices from Room")
+                    bleDevices.forEach { device ->
                         if (!deviceStates.containsKey(device.deviceId)) {
                             val state = BleDeviceState().apply {
                                 this.id = device.deviceId
                                 this.name = device.name ?: ""
                                 this.isEnabled = device.isEnabled
+                                this.isRegistered = true
                             }
                             deviceStates[device.deviceId] = state
                         }
@@ -95,8 +133,8 @@ class BleForegroundService : Service() {
                 }
             }
 
-            // Start foreground service immediately (notification always shows)
-            Log.d(BleConstants.TAG, "Starting foreground service with ${deviceStates.size} devices")
+            // Start foreground service immediately (Android 8+ requirement)
+            Log.d(TAG, "Starting foreground service with ${deviceStates.size} devices")
             startForeground(BleConstants.NOTIFICATION_ID, createNotification())
             if (deviceStates.isNotEmpty()) {
                 startMonitoring()
@@ -104,24 +142,24 @@ class BleForegroundService : Service() {
             serviceRunning = true
             broadcastStateUpdate()
         } catch (e: Exception) {
-            Log.e(BleConstants.TAG, "FATAL: onCreate crashed", e)
+            Log.e(TAG, "FATAL: onCreate crashed", e)
         }
     }
 
     private fun initBluetooth() {
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         bluetoothAdapter = bluetoothManager?.adapter
-        bleScanner = bluetoothAdapter?.bluetoothLeScanner
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.d(BleConstants.TAG, "onStartCommand: ${intent?.action}")
+        Log.d(TAG, "onStartCommand: ${intent?.action}")
 
         when (intent?.action) {
             BleConstants.ACTION_START -> handleStart(intent)
             BleConstants.ACTION_STOP -> handleStop()
             BleConstants.ACTION_CONNECT -> handleConnect(intent)
             BleConstants.ACTION_DISCONNECT -> handleDisconnect(intent)
+            BleConstants.ACTION_DISCONNECT_ALL -> handleDisconnectAll()
             BleConstants.ACTION_SCAN -> handleScan(intent)
             BleConstants.ACTION_STOP_SCAN -> handleStopScan()
             BleConstants.ACTION_ENABLE_DEVICE -> handleEnableDevice(intent)
@@ -136,39 +174,47 @@ class BleForegroundService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = Binder()
+    override fun onBind(intent: Intent?): IBinder? = binder
 
-    inner class Binder : android.os.Binder() {
+    inner class LegacyBinder : android.os.Binder() {
         fun getService(): BleForegroundService = this@BleForegroundService
     }
 
     override fun onDestroy() {
-        Log.d(BleConstants.TAG, "BleForegroundService onDestroy")
+        Log.d(TAG, "BleForegroundService onDestroy")
+
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+
+        // Cancel all pending out-of-range notifications
+        pendingDisconnectNotifs.values.forEach { handler.removeCallbacks(it) }
+        pendingDisconnectNotifs.clear()
+        outOfRangeNotifiedDevices.clear()
 
         // Flush BleDataRouter buffers before stopping
         BleDataRouter.shutdown()
 
-        // Clear MTU fragment handler
-        if (::mtuFragmentHandler.isInitialized) {
-            mtuFragmentHandler.clearAll()
-        }
-
         stopMonitoring()
 
-        gattConnections.values.forEach { gatt ->
-            try {
-                gatt.disconnect()
-                gatt.close()
-            } catch (e: Exception) {
-                Log.e(BleConstants.TAG, "Error closing GATT", e)
-            }
-        }
-        gattConnections.clear()
+        // Close all Nordic BLE managers
+        closeAllNordicManagers()
 
         serviceRunning = false
         instance = null
 
         super.onDestroy()
+    }
+
+    private fun closeAllNordicManagers() {
+        nordicManagers.forEach { (address, manager) ->
+            try {
+                Log.d(TAG, "Closing Nordic manager for: $address")
+                manager.disconnectDevice()
+                manager.close()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error closing Nordic manager for $address", e)
+            }
+        }
+        nordicManagers.clear()
     }
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -182,12 +228,30 @@ class BleForegroundService : Service() {
         return deviceStates.values.toList()
     }
 
+    fun onBluetoothTurnedOn() {
+        Log.d(TAG, "onBluetoothTurnedOn: resetting enabled devices and rescanning")
+        deviceStates.values.forEach { state ->
+            if (state.isEnabled && (state.status == ConnectionStatus.ERROR || state.status == ConnectionStatus.DISCONNECTED)) {
+                state.status = ConnectionStatus.DISCONNECTED
+                state.retryCount = 0
+                state.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
+                nordicManagers[state.id]?.let { manager ->
+                    try { manager.close() } catch (e: Exception) { /* stale manager, ignore */ }
+                }
+                nordicManagers.remove(state.id)
+            }
+        }
+        if (deviceStates.values.any { it.isEnabled }) {
+            startMonitoring()
+        }
+    }
+
     // ═════════════════════════════════════════════════════════════════════════════
     // Intent Handlers
     // ═════════════════════════════════════════════════════════════════════════════
 
     private fun handleStart(intent: Intent) {
-        Log.d(BleConstants.TAG, "handleStart called")
+        Log.d(TAG, "handleStart called")
         val ids = intent.getStringArrayListExtra(BleConstants.EXTRA_DEVICE_IDS) ?: arrayListOf()
         val names = intent.getStringArrayListExtra(BleConstants.EXTRA_DEVICE_NAMES) ?: arrayListOf()
 
@@ -195,30 +259,43 @@ class BleForegroundService : Service() {
 
         ids.forEachIndexed { index, id ->
             val deviceName = names.getOrElse(index) { "" }
-            val state = BleDeviceState().apply {
-                this.id = id
-                this.name = deviceName
+
+            if (!deviceStates.containsKey(id)) {
+                // New device — create fresh state
+                val state = BleDeviceState().apply {
+                    this.id = id
+                    this.name = deviceName
+                    this.isRegistered = true
+                }
+                deviceStates[id] = state
+            } else {
+                // Device already exists — preserve connection state, mark as registered, update name
+                deviceStates[id]?.let {
+                    it.isRegistered = true
+                    if (deviceName.isNotEmpty()) it.name = deviceName
+                }
             }
-            deviceStates[id] = state
+
             // Register device in Room using DeviceDao
             kotlinx.coroutines.runBlocking {
                 val deviceDao = com.sangquangnqs.BoracleApp.database.BoracleDatabase.getDeviceDao(applicationContext)
                 val existingDevice = deviceDao.getByDeviceId(id)
                 if (existingDevice == null) {
-                    // Don't save empty name - JS will update it later
                     val dbName = if (deviceName.isNotEmpty()) deviceName else "Unknown Device"
                     val newDevice = com.sangquangnqs.BoracleApp.database.entity.DeviceEntity(
                         deviceId = id,
                         deviceType = "BLE_UNKNOWN",
+                        manufacturer = dbName,
                         name = dbName,
-                        mode = "BLE"
+                        mode = "BLE",
+                        dataPriority = com.sangquangnqs.BoracleApp.ble.BrandTierConfig.resolve(mode = "BLE", manufacturer = deviceName)
                     )
                     deviceDao.insert(newDevice)
                 }
             }
         }
 
-        Log.d(BleConstants.TAG, "handleStart: starting foreground with ${deviceStates.size} devices")
+        Log.d(TAG, "handleStart: starting foreground with ${deviceStates.size} devices")
         startForeground(BleConstants.NOTIFICATION_ID, createNotification())
         if (deviceStates.isNotEmpty()) {
             startMonitoring()
@@ -228,19 +305,9 @@ class BleForegroundService : Service() {
     }
 
     private fun handleStop() {
-        Log.d(BleConstants.TAG, "Stopping service")
+        Log.d(TAG, "Stopping service")
 
         stopMonitoring()
-
-        gattConnections.values.forEach { gatt ->
-            try {
-                gatt.disconnect()
-                gatt.close()
-            } catch (e: Exception) {
-                Log.e(BleConstants.TAG, "Error closing GATT", e)
-            }
-        }
-        gattConnections.clear()
 
         deviceStates.values.forEach { it.status = ConnectionStatus.DISCONNECTED }
         serviceRunning = false
@@ -253,7 +320,18 @@ class BleForegroundService : Service() {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
         val name = intent.getStringExtra(BleConstants.EXTRA_DEVICE_NAME) ?: ""
 
-        Log.d(BleConstants.TAG, "handleConnect: $mac")
+        Log.d(TAG, "handleConnect: $mac")
+
+        // Sync is_enabled = 1 to SQLite so that service restart after app swipe
+        // correctly restores this device as auto-reconnect enabled.
+        kotlinx.coroutines.runBlocking {
+            try {
+                val deviceDao = BoracleDatabase.getDeviceDao(applicationContext)
+                deviceDao.enable(mac)
+            } catch (e: Exception) {
+                Log.w(TAG, "handleConnect: failed to enable device in DB: ${e.message}")
+            }
+        }
 
         if (!deviceStates.containsKey(mac)) {
             val state = BleDeviceState().apply {
@@ -264,7 +342,6 @@ class BleForegroundService : Service() {
             deviceStates[mac] = state
         } else {
             deviceStates[mac]?.let {
-                // Only update name if provided (don't overwrite existing name with empty string)
                 if (name.isNotEmpty()) {
                     it.name = name
                 }
@@ -272,43 +349,175 @@ class BleForegroundService : Service() {
             }
         }
 
-        startConnection(mac)
+        deviceStates[mac]?.let { state ->
+            // Prevent duplicate connection attempt if already connected
+            if (state.isConnected) {
+                Log.d(TAG, "handleConnect: $mac already connected, skipping")
+                return
+            }
+            state.status = ConnectionStatus.PENDING
+            state.isConnected = false
+            state.lastSeen = System.currentTimeMillis()
+        }
+        broadcastStateUpdate()
+
+        // Use Nordic connection - auto-discovers characteristics
+        startNordicConnection(mac, name.ifEmpty { null })
+    }
+
+    /**
+     * Start connection using Nordic BleManager.
+     * Auto-discovers and handles all characteristics on the device.
+     */
+    @SuppressLint("MissingPermission")
+    private fun startNordicConnection(mac: String, deviceName: String? = null) {
+        try {
+            Log.d(TAG, "=== startNordicConnection ===")
+            Log.d(TAG, "  mac: $mac")
+            Log.d(TAG, "  deviceName: $deviceName")
+            Log.d(TAG, "  bluetoothAdapter: ${bluetoothAdapter?.address ?: "null"}")
+
+            // Close existing manager if any
+            nordicManagers[mac]?.close()
+
+            // Create new Nordic manager - no config needed, auto-discovers
+            // Context is injected via IBinder before any connect calls
+            val reactCtx = reactContext ?: run {
+                Log.w(TAG, "ReactContext not injected yet via IBinder, using module fallback")
+                BleModule.getInjectedContext() ?: run {
+                    Log.e(TAG, "Cannot get ReactContext - Nordic connection aborted")
+                    return
+                }
+            }
+
+            val manager = BoracleBleManager(
+                this,
+                reactCtx,
+                mac,
+                deviceName,
+                connectionStateListener = { address, state ->
+                    applyNordicConnectionState(address, state)
+                }
+            )
+            nordicManagers[mac] = manager
+
+            // Get BluetoothDevice and connect
+            val bluetoothDevice = bluetoothAdapter?.getRemoteDevice(mac)
+            if (bluetoothDevice != null) {
+                Log.d(TAG, "  bluetoothDevice: ${bluetoothDevice.address} (${bluetoothDevice.name ?: "unnamed"})")
+                Log.d(TAG, "  bluetoothDevice.type: ${bluetoothDevice.type}")
+                manager.connectToDevice(bluetoothDevice)
+                Log.d(TAG, "=== startNordicConnection: connectToDevice called ===")
+            } else {
+                Log.e(TAG, "  Cannot get BluetoothDevice for $mac — device may not exist or BluetoothAdapter is null")
+            }
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Error starting Nordic connection for $mac", e)
+        }
     }
 
     private fun handleDisconnect(intent: Intent) {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
-        Log.d(BleConstants.TAG, "handleDisconnect: $mac")
-        disconnectDevice(mac)
+        Log.d(TAG, "handleDisconnect: $mac")
+
+        val device = deviceStates[mac] ?: return
+
+        // Cancel any pending out-of-range notification for this device
+        pendingDisconnectNotifs.remove(mac)?.let { handler.removeCallbacks(it) }
+        outOfRangeNotifiedDevices.remove(mac)
+
+        // CRITICAL: Disable device IMMEDIATELY to prevent auto-reconnect
+        // This must be done BEFORE closing the Nordic manager so that if
+        // onDeviceDisconnected fires asynchronously, the auto-reconnect guard
+        // sees isEnabled=false and does not reconnect.
+        device.isEnabled = false
+        device.status = ConnectionStatus.DISCONNECTING
+        broadcastStateUpdate()
+
+        // Stop any ongoing scan to prevent immediate reconnect
+        stopScan()
+
+        // Disconnect Nordic manager (if exists)
+        nordicManagers[mac]?.let { manager ->
+            try {
+                manager.disconnectDevice()  // Sets userInitiatedDisconnect=true
+                manager.close()
+                Log.d(TAG, "Nordic manager disconnected for $mac")
+            } catch (e: Exception) {
+                Log.e(TAG, "Error disconnecting Nordic manager", e)
+            }
+        }
+        nordicManagers.remove(mac)
+
+        device.isConnected = false
+        device.status = ConnectionStatus.DISCONNECTED
+        device.retryCount = 0
+        device.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
+        broadcastStateUpdate()
+    }
+
+    private fun handleDisconnectAll() {
+        Log.d(TAG, "handleDisconnectAll - disconnecting all ${nordicManagers.size} Nordic + legacy devices")
+
+        // Disconnect all Nordic managers
+        val nordicAddresses = nordicManagers.keys.toList()
+        nordicAddresses.forEach { address ->
+            nordicManagers[address]?.let { manager ->
+                Log.d(TAG, "Disconnecting Nordic manager: $address")
+                manager.disconnectDevice()
+                manager.close()
+            }
+        }
+        nordicManagers.clear()
+
+        // Update device states
+        deviceStates.values.forEach { it.status = ConnectionStatus.DISCONNECTED }
+        broadcastStateUpdate()
     }
 
     private fun handleScan(intent: Intent) {
-        Log.d(BleConstants.TAG, "handleScan called")
+        Log.d(TAG, "handleScan called")
         performScan(null)
     }
 
     private fun handleStopScan() {
         stopScan()
+        evaluateServiceState()
     }
 
     private fun handleEnableDevice(intent: Intent) {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
-        Log.d(BleConstants.TAG, "handleEnableDevice: $mac")
+        Log.d(TAG, "handleEnableDevice: $mac")
+
+        // Persist enabled state to SQLite so service restart sees is_enabled = 1.
+        kotlinx.coroutines.runBlocking {
+            try {
+                val deviceDao = BoracleDatabase.getDeviceDao(applicationContext)
+                deviceDao.enable(mac)
+            } catch (e: Exception) {
+                Log.w(TAG, "handleEnableDevice: failed to enable device in DB: ${e.message}")
+            }
+        }
 
         deviceStates[mac]?.let { state ->
+            Log.d(TAG, "  before: isEnabled=${state.isEnabled}, status=${state.status}, isConnected=${state.isConnected}")
             state.isEnabled = true
             state.retryCount = 0
             state.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
+            Log.d(TAG, "  after: isEnabled=${state.isEnabled}")
             broadcastStateUpdate()
 
             if (!state.isConnected && state.status != ConnectionStatus.RECONNECTING) {
+                Log.d(TAG, "  triggering performScan for $mac")
                 performScan(listOf(mac))
             }
-        }
+        } ?: Log.w(TAG, "  device $mac not found in deviceStates")
     }
 
     private fun handleDisableDevice(intent: Intent) {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
-        Log.d(BleConstants.TAG, "handleDisableDevice: $mac")
+        Log.d(TAG, "handleDisableDevice: $mac")
 
         // Disable in Room using DeviceDao
         kotlinx.coroutines.runBlocking {
@@ -318,43 +527,66 @@ class BleForegroundService : Service() {
 
         deviceStates[mac]?.let { state ->
             state.isEnabled = false
+            state.status = ConnectionStatus.DISCONNECTING
+            broadcastStateUpdate()
             disconnectDevice(mac)
         }
 
-        // Auto-stop service if no enabled devices remain
-        val hasEnabledDevices = deviceStates.values.any { it.isEnabled }
-        if (!hasEnabledDevices) {
-            Log.d(BleConstants.TAG, "No enabled devices, stopping service")
-            stopSelf()
-        }
+        evaluateServiceState()
     }
 
     private fun handleAddDevice(intent: Intent) {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
         // DON'T use MAC as fallback name - let JS update it later with proper device name
         val name = intent.getStringExtra(BleConstants.EXTRA_DEVICE_NAME) ?: ""
-        Log.d(BleConstants.TAG, "handleAddDevice: $mac, name='$name'")
+        Log.d(TAG, "handleAddDevice: $mac, name='$name'")
 
-        if (!deviceStates.containsKey(mac)) {
-            val state = BleDeviceState().apply {
+        val state = deviceStates.getOrPut(mac) {
+            BleDeviceState().apply {
                 this.id = mac
-                this.name = name
-                this.isEnabled = true
-                this.isConnected = false
             }
-            deviceStates[mac] = state
         }
+        state.isRegistered = true
+        state.isEnabled = true
+        if (name.isNotEmpty()) state.name = name
+        broadcastStateUpdate()
     }
 
     private fun handleRemoveDevice(intent: Intent) {
         val mac = intent.getStringExtra(BleConstants.EXTRA_MAC) ?: return
-        Log.d(BleConstants.TAG, "handleRemoveDevice: $mac")
+        Log.d(TAG, "handleRemoveDevice: $mac")
 
-        deviceStates.remove(mac)
         disconnectDevice(mac)
 
-        if (deviceStates.isEmpty()) {
-            Log.d(BleConstants.TAG, "No devices remaining, stopping service")
+        // Broadcast REMOVED status so JS can clean up state authoritatively
+        deviceStates[mac]?.let { state ->
+            state.status = ConnectionStatus.REMOVED
+            state.isRegistered = false
+            broadcastStateUpdate()
+        }
+
+        deviceStates.remove(mac)
+        evaluateServiceState()
+    }
+
+    // BLE device: có MAC address (XX:XX:XX:XX:XX:XX) hoặc mode == "BLE"
+    private fun isBleDevice(deviceId: String, mode: String?): Boolean {
+        if (mode == "BLE") return true
+        val macRegex = Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+        return macRegex.matches(deviceId)
+    }
+
+    // Quyết định service có nên tiếp tục chạy không.
+    // Gọi sau bất kỳ thao tác nào thay đổi danh sách/trạng thái thiết bị.
+    // deviceStates chỉ chứa BLE device nên không cần filter thêm.
+    private fun evaluateServiceState() {
+        val shouldRun = deviceStates.values.any { it.isEnabled }
+        if (!shouldRun && serviceRunning) {
+            Log.d(TAG, "No active BLE devices, stopping service")
+            stopMonitoring()
+            serviceRunning = false
+            broadcastStateUpdate()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
@@ -388,19 +620,19 @@ class BleForegroundService : Service() {
     }
 
     private fun handleStartScan(intent: Intent) {
-        Log.d(BleConstants.TAG, "=== handleStartScan CALLED ===")
+        Log.d(TAG, "=== handleStartScan CALLED ===")
 
         startForeground(BleConstants.NOTIFICATION_ID, createNotification())
-        Log.d(BleConstants.TAG, "Foreground service started")
+        Log.d(TAG, "Foreground service started")
 
         serviceRunning = true
 
-        Log.d(BleConstants.TAG, "Calling startMonitoring...")
+        Log.d(TAG, "Calling startMonitoring...")
         startMonitoring()
-        Log.d(BleConstants.TAG, "startMonitoring completed")
+        Log.d(TAG, "startMonitoring completed")
 
         broadcastStateUpdate()
-        Log.d(BleConstants.TAG, "=== handleStartScan COMPLETED ===")
+        Log.d(TAG, "=== handleStartScan COMPLETED ===")
     }
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -408,19 +640,19 @@ class BleForegroundService : Service() {
     // ═════════════════════════════════════════════════════════════════════════════
 
     private fun startMonitoring() {
-        Log.d(BleConstants.TAG, "=== startMonitoring called ===")
-        Log.d(BleConstants.TAG, "Current deviceStates size: ${deviceStates.size}")
+        Log.d(TAG, "=== startMonitoring called ===")
+        Log.d(TAG, "Current deviceStates size: ${deviceStates.size}")
         deviceStates.forEach { (mac, state) ->
-            Log.d(BleConstants.TAG, "  Device: $mac, isEnabled=${state.isEnabled}, isConnected=${state.isConnected}, status=${state.status}")
+            Log.d(TAG, "  Device: $mac, isEnabled=${state.isEnabled}, isConnected=${state.isConnected}, status=${state.status}")
         }
         // Initial scan to find and connect devices
         // After that, Android autoConnect=true will handle reconnection automatically
         performScan(null)
-        Log.d(BleConstants.TAG, "=== startMonitoring completed ===")
+        Log.d(TAG, "=== startMonitoring completed ===")
     }
 
     private fun stopMonitoring() {
-        Log.d(BleConstants.TAG, "Stopping BLE monitoring")
+        Log.d(TAG, "Stopping BLE monitoring")
         stopScan()
     }
     
@@ -429,11 +661,11 @@ class BleForegroundService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun performScan(targetDevices: List<String>?) {
-        Log.d(BleConstants.TAG, "=== performScan called ===")
-        Log.d(BleConstants.TAG, "  targetDevices: $targetDevices")
+        Log.d(TAG, "=== performScan called ===")
+        Log.d(TAG, "  targetDevices: $targetDevices")
 
         if (isScanning.getAndSet(true)) {
-            Log.d(BleConstants.TAG, "Already scanning, skipping")
+            Log.d(TAG, "Already scanning, skipping")
             return
         }
 
@@ -441,7 +673,7 @@ class BleForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
                 != PackageManager.PERMISSION_GRANTED) {
-                Log.e(BleConstants.TAG, "BLUETOOTH_SCAN permission not granted!")
+                Log.e(TAG, "BLUETOOTH_SCAN permission not granted!")
                 isScanning.set(false)
                 return
             }
@@ -453,70 +685,108 @@ class BleForegroundService : Service() {
             targetDevices.filter { deviceStates[it]?.isEnabled == true }
         }
 
-        Log.d(BleConstants.TAG, "performScan - Will scan for ${enabledDevices.size} devices")
-
-        val settings = BleScanSettings.createLowLatencySettings()
-
-        val filters = when {
-            enabledDevices.isNotEmpty() -> {
-                // Normal mode: scan for known devices only (by MAC address)
-                BleScanSettings.createFiltersForDevices(enabledDevices)
-            }
-            else -> {
-                // Discovery mode (no target devices): filter by health service UUIDs
-                BleScanSettings.createDiscoveryFilters()
-            }
-        }
+        Log.d(TAG, "performScan - Will scan for ${enabledDevices.size} devices")
 
         try {
-            currentScanCallback = createScanCallback()
-            if (filters.isNotEmpty()) {
-                bleScanner?.startScan(filters, settings, currentScanCallback)
-                val modeLabel = if (enabledDevices.isNotEmpty()) "specific devices" else "health devices (discovery)"
-                Log.d(BleConstants.TAG, "Scanning for $modeLabel: ${filters.size} filters")
-            } else {
-                bleScanner?.startScan(null, settings, currentScanCallback)
-                Log.d(BleConstants.TAG, "Scanning for ALL BLE devices (no filters)")
-            }
+            // Use Nordic BluetoothLeScannerCompat (NOT Android's bluetoothAdapter.bluetoothLeScanner)
+            val scanner = BluetoothLeScannerCompat.getScanner()
 
+            // Build Nordic ScanSettings - immediate results, low latency
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setReportDelay(0) // Report results immediately
+                .build()
+
+            // [TEMP DISABLED] No UUID filters - scan all BLE devices
+            // Previously filtered by health service UUIDs via BleUuidRegistry
+            // This prevented devices that don't advertise their service UUID in advertisement data
+            val filters = emptyList<ScanFilter>()
+
+            // Create Nordic callback
+            currentNordicScanCallback = createNordicScanCallback()
+
+            // Start scan with Nordic scanner
+            scanner.startScan(filters, settings, currentNordicScanCallback!!)
+
+            // Auto-stop after timeout
             handler.postDelayed({
-                Log.d(BleConstants.TAG, "Auto-stopping scan after timeout")
+                Log.d(TAG, "Auto-stopping scan after timeout")
                 stopScan()
             }, 10_000)
 
+            Log.d(TAG, "Nordic scan started successfully - NO UUID filters (scanning all BLE devices)")
+
         } catch (e: Exception) {
-            Log.e(BleConstants.TAG, "Scan failed", e)
+            Log.e(TAG, "Scan failed", e)
             isScanning.set(false)
         }
 
-        Log.d(BleConstants.TAG, "=== performScan completed ===")
+        Log.d(TAG, "=== performScan completed ===")
+    }
+
+    /**
+     * Build Nordic ScanFilters using all supported UUIDs from BleUuidRegistry.
+     * Adding a new supported UUID: add it to BleUuidRegistry.ALL_ENTRIES.
+     */
+    private fun buildNordicScanFilters(): List<ScanFilter> {
+        val serviceUuids = BleUuidRegistry.allServiceUuids()
+        val filters = serviceUuids.map { uuid ->
+            ScanFilter.Builder().setServiceUuid(android.os.ParcelUuid(uuid)).build()
+        }
+        Log.d(TAG, "Scan filters: ${filters.size} service UUIDs:\n${BleUuidRegistry.summary()}")
+        return filters
     }
 
     @SuppressLint("MissingPermission")
     private fun stopScan() {
-        currentScanCallback?.let { callback ->
-            try {
-                bleScanner?.stopScan(callback)
-            } catch (e: Exception) {
-                Log.e(BleConstants.TAG, "Error stopping scan", e)
+        if (!isScanning.get()) return
+
+        Log.d(TAG, "Stopping Nordic scan")
+
+        try {
+            currentNordicScanCallback?.let { callback ->
+                // Use Nordic BluetoothLeScannerCompat
+                val scanner = BluetoothLeScannerCompat.getScanner()
+                scanner.stopScan(callback)
             }
-            currentScanCallback = null
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping scan", e)
         }
+
+        currentNordicScanCallback = null
         isScanning.set(false)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun createScanCallback(): ScanCallback {
+    /**
+     * Create Nordic ScanCallback for handling scan results
+     * Uses no.nordicsemi.android.support.v18.scanner.ScanCallback (NOT Android's)
+     */
+    private fun createNordicScanCallback(): ScanCallback {
         return object : ScanCallback() {
             private val foundTargetDevices = mutableSetOf<String>()
 
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val address = result.device.address
-                val name = result.device.name ?: result.scanRecord?.deviceName ?: ""
+            override fun onBatchScanResults(results: List<ScanResult>) {
+                Log.d(TAG, "Nordic onBatchScanResults: ${results.size} results")
+                results.forEach { result ->
+                    onScanResult(0, result)
+                }
+            }
 
-                Log.d(BleConstants.TAG, "Found device: $address (${name.ifEmpty { "Unknown" }})")
+            override fun onScanFailed(errorCode: Int) {
+                Log.e(TAG, "Nordic scan failed with error code: $errorCode")
+                isScanning.set(false)
+            }
 
-                // Extract service UUIDs from scan record
+            override fun onScanResult(errorCode: Int, result: ScanResult) {
+                // Nordic ScanResult has better parsing for device name
+                val device = result.device
+                val address = device.address
+                // Nordic's ScanRecord extracts device name better than Android native
+                val deviceName = result.scanRecord?.deviceName ?: device.name ?: ""
+
+                Log.d(TAG, "Nordic found device: $address (${deviceName.ifEmpty { "Unknown" }}) RSSI: ${result.rssi}")
+
+                // Extract service UUIDs from Nordic ScanRecord
                 val serviceUuids = mutableListOf<String>()
                 result.scanRecord?.serviceUuids?.forEach { uuid ->
                     serviceUuids.add(uuid.toString())
@@ -527,96 +797,26 @@ class BleForegroundService : Service() {
                     }
                 }
 
-                // Emit scan result event
+                // Emit scan result event - same structure as before for JS compatibility
                 val scanIntent = Intent(BleConstants.BROADCAST_SCAN_RESULT).apply {
                     putExtra("address", address)
-                    putExtra("name", name)
+                    putExtra("name", deviceName)
                     putExtra("rssi", result.rssi)
-                    putStringArrayListExtra("serviceUuids", ArrayList(serviceUuids))
+                    putStringArrayListExtra("serviceUUIDs", ArrayList(serviceUuids))
                     setPackage(packageName)
                 }
                 sendBroadcast(scanIntent)
 
-                // Only try to connect if this is a device we want
+                // Only try to connect if this is a device we want (auto-connect mode)
                 val deviceState = deviceStates[address]
                 if (deviceState != null && deviceState.isEnabled && !deviceState.isConnected) {
                     if (!foundTargetDevices.contains(address)) {
                         foundTargetDevices.add(address)
-                        Log.d(BleConstants.TAG, "Target device found, initiating connection: $address")
-                        startConnection(address)
+                        Log.d(TAG, "Target device found, initiating connection: $address")
+                        startNordicConnection(address, deviceState.name.ifEmpty { null })
                     }
                 }
             }
-
-            override fun onBatchScanResults(results: List<ScanResult>) {
-                results.forEach { onScanResult(0, it) }
-            }
-
-            override fun onScanFailed(errorCode: Int) {
-                Log.e(BleConstants.TAG, "Scan failed: $errorCode")
-                isScanning.set(false)
-            }
-        }
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════════
-    // BLE Connection & State Machine
-    // ═════════════════════════════════════════════════════════════════════════════
-
-    @SuppressLint("MissingPermission")
-    private fun startConnection(mac: String) {
-        val device = deviceStates[mac] ?: run {
-            Log.e(BleConstants.TAG, "Device not found in state map: $mac")
-            return
-        }
-
-        Log.d(BleConstants.TAG, "=== START CONNECTION ===")
-        Log.d(BleConstants.TAG, "MAC: $mac, Current status: ${device.status}")
-        Log.d(BleConstants.TAG, "Is enabled: ${device.isEnabled}, Is already connected: ${device.isConnected}")
-        Log.d(BleConstants.TAG, "========================")
-
-        handler.removeCallbacksAndMessages("reconnect_$mac")
-
-        device.status = ConnectionStatus.PENDING
-        device.isInGracePeriod = false
-        broadcastStateUpdate()
-
-        val bluetoothDevice = try {
-            bluetoothAdapter?.getRemoteDevice(mac)
-        } catch (e: Exception) {
-            Log.e(BleConstants.TAG, "Failed to get remote device", e)
-            device.status = ConnectionStatus.ERROR
-            device.lastErrorTime = System.currentTimeMillis()
-            return
-        }
-
-        if (bluetoothDevice == null) {
-            Log.e(BleConstants.TAG, "BluetoothDevice is null for: $mac")
-            device.status = ConnectionStatus.ERROR
-            device.lastErrorTime = System.currentTimeMillis()
-            return
-        }
-
-        try {
-            // Use autoConnect = true for automatic reconnection
-            // Android will automatically reconnect when device comes back in range
-            // No need for manual retry logic with exponential backoff
-            val gatt = bluetoothDevice.connectGatt(
-                this,
-                true,  // autoConnect = true
-                createGattCallback(mac),
-                BluetoothDevice.TRANSPORT_LE
-            )
-
-            gattConnections[mac] = gatt
-            Log.d(BleConstants.TAG, "connectGatt() called for $mac with autoConnect=true")
-
-        } catch (e: Exception) {
-            Log.e(BleConstants.TAG, "connectGatt() threw exception", e)
-            device.status = ConnectionStatus.ERROR
-            device.lastErrorTime = System.currentTimeMillis()
-            // Android autoConnect will handle reconnection automatically
-            Log.d(BleConstants.TAG, "Connection failed, Android autoConnect will retry")
         }
     }
 
@@ -624,431 +824,116 @@ class BleForegroundService : Service() {
     private fun disconnectDevice(mac: String) {
         val device = deviceStates[mac] ?: return
 
-        Log.d(BleConstants.TAG, "Disconnecting: $mac")
+        Log.d(TAG, "disconnectDevice: $mac")
 
-        // CRITICAL: Mark as DISCONNECTING to prevent auto-reconnect
+        // Cancel any pending out-of-range notification for this device
+        pendingDisconnectNotifs.remove(mac)?.let { handler.removeCallbacks(it) }
+        outOfRangeNotifiedDevices.remove(mac)
+
+        // CRITICAL: Disable device IMMEDIATELY to prevent auto-reconnect
+        device.isEnabled = false
         device.status = ConnectionStatus.DISCONNECTING
         broadcastStateUpdate()
 
         // Stop any ongoing scan to prevent immediate reconnect
         stopScan()
 
-        gattConnections[mac]?.let { gatt ->
+        // Disconnect Nordic manager (if exists)
+        nordicManagers[mac]?.let { manager ->
             try {
-                gatt.disconnect()
+                manager.disconnectDevice()  // sets userInitiatedDisconnect=true + enqueues disconnect
+                manager.close()
+                Log.d(TAG, "Nordic manager disconnected for $mac")
             } catch (e: Exception) {
-                Log.e(BleConstants.TAG, "Error calling gatt.disconnect()", e)
+                Log.e(TAG, "Error disconnecting Nordic manager", e)
             }
         }
-
-        // Close GATT in a separate delayed block to ensure disconnect completes first
-        handler.postDelayed({
-            gattConnections[mac]?.let { gatt ->
-                try {
-                    gatt.close()
-                } catch (e: Exception) {
-                    Log.e(BleConstants.TAG, "Error calling gatt.close()", e)
-                }
-            }
-            gattConnections.remove(mac)
-        }, 100) // Small delay to ensure gatt.disconnect() completes before close
+        nordicManagers.remove(mac)
 
         device.isConnected = false
-        // Keep DISCONNECTING status until GATT close completes
-        handler.postDelayed({
-            device.status = ConnectionStatus.DISCONNECTED
-            device.retryCount = 0
-            device.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
-            broadcastStateUpdate()
-        }, 200) // Delay to ensure both disconnect and close complete
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun createGattCallback(mac: String): BluetoothGattCallback {
-        return object : BluetoothGattCallback() {
-
-            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                val device = deviceStates[mac]
-
-                when (newState) {
-                    BluetoothProfile.STATE_CONNECTED -> {
-                        Log.d(BleConstants.TAG, "GATT Connected: $mac")
-
-                        device?.status = ConnectionStatus.STABILIZING
-                        device?.isConnected = true
-                        device?.connectedAt = System.currentTimeMillis()
-                        device?.lastSeen = System.currentTimeMillis()
-
-                        broadcastStateUpdate()
-                        gatt.discoverServices()
-                    }
-
-                    BluetoothProfile.STATE_DISCONNECTED -> {
-                        Log.w(BleConstants.TAG, "GATT Disconnected: $mac, status=$status")
-                        handleDisconnection(mac, status)
-                    }
-                }
-            }
-
-            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                val device = deviceStates[mac]
-
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    Log.d(BleConstants.TAG, "Services discovered for: $mac, count: ${gatt.services.size}")
-
-                    device?.status = ConnectionStatus.STABILIZING
-                    subscribeToHealthServices(gatt)
-
-                    handler.postDelayed({
-                        stabilizeDevice(mac)
-                    }, BleConstants.STABILIZATION_TIME_MS)
-
-                } else {
-                    Log.e(BleConstants.TAG, "Service discovery failed for: $mac, status: $status")
-
-                    device?.status = ConnectionStatus.ERROR
-                    device?.lastErrorTime = System.currentTimeMillis()
-
-                    // Android autoConnect will handle reconnection automatically
-                    Log.d(BleConstants.TAG, "Service discovery failed, Android autoConnect will retry")
-                }
-            }
-
-            @Suppress("DEPRECATION")
-            override fun onCharacteristicChanged(
-                gatt: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic
-            ) {
-                handleCharacteristicUpdate(mac, characteristic.uuid, characteristic.value)
-            }
-
-            @Suppress("DEPRECATION")
-            override fun onCharacteristicRead(
-                gatt: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic,
-                status: Int
-            ) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    handleCharacteristicUpdate(mac, characteristic.uuid, characteristic.value)
-                }
-            }
-
-            override fun onDescriptorWrite(
-                gatt: BluetoothGatt,
-                descriptor: BluetoothGattDescriptor,
-                status: Int
-            ) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    Log.d(BleConstants.TAG, "Descriptor write success for notification enable")
-                } else {
-                    Log.w(BleConstants.TAG, "Descriptor write failed, status: $status")
-                }
-            }
-        }
-    }
-
-    private fun stabilizeDevice(mac: String) {
-        val device = deviceStates[mac] ?: return
-
-        if (device.status == ConnectionStatus.STABILIZING && device.isConnected) {
-            // Dynamic: check if ANY metric has data
-            val hasData = device.lastMetrics.values.any { it > 0 }
-
-            if (hasData) {
-                Log.d(BleConstants.TAG, "Device stabilized with data: $mac, metrics=${device.lastMetrics}")
-                device.status = ConnectionStatus.STABLE
-                device.stabilizedAt = System.currentTimeMillis()
-                device.retryCount = 0
-                device.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
-            } else {
-                // Try refreshing services and characteristics using Registry
-                gattConnections[mac]?.let { gatt ->
-                    @SuppressLint("MissingPermission")
-                    gatt.services.forEach { service ->
-                        service.characteristics.forEach { char ->
-                            val parser = BleCharacteristicRegistry.getParser(char.uuid)
-                            if (parser != null) {
-                                // Use registry-based subscription
-                                subscribeCharacteristic(gatt, char, parser.subscriptionType)
-                            } else if (char.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
-                                // Fallback for unregistered characteristics
-                                gatt.setCharacteristicNotification(char, true)
-                                writeCccdDescriptor(gatt, char, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                            }
-                            if (char.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
-                                gatt.readCharacteristic(char)
-                            }
-                        }
-                    }
-                }
-
-                device.status = ConnectionStatus.STABILIZING
-                handler.postDelayed({
-                    stabilizeDeviceExtended(mac)
-                }, BleConstants.STABILIZATION_TIME_MS)
-                return
-            }
-
-            // Register device in Room using DeviceDao
-            kotlinx.coroutines.runBlocking {
-                val deviceDao = com.sangquangnqs.BoracleApp.database.BoracleDatabase.getDeviceDao(applicationContext)
-                val existingDevice = deviceDao.getByDeviceId(mac)
-                if (existingDevice == null) {
-                    val newDevice = com.sangquangnqs.BoracleApp.database.entity.DeviceEntity(
-                        deviceId = mac,
-                        deviceType = "BLE_UNKNOWN",
-                        name = device.name,
-                        mode = "BLE"
-                    )
-                    deviceDao.insert(newDevice)
-                }
-            }
-            broadcastStateUpdate()
-        }
-    }
-
-    private fun stabilizeDeviceExtended(mac: String) {
-        val device = deviceStates[mac] ?: return
-
-        if (device.status == ConnectionStatus.STABILIZING && device.isConnected) {
-            // Dynamic: check if ANY metric has data
-            val hasData = device.lastMetrics.values.any { it > 0 }
-
-            if (hasData) {
-                Log.d(BleConstants.TAG, "Device stabilized after extended wait: $mac")
-                device.status = ConnectionStatus.STABLE
-            } else {
-                Log.w(BleConstants.TAG, "Device connected but no data after extended wait: $mac")
-                device.status = ConnectionStatus.STABLE
-            }
-
-            device.stabilizedAt = System.currentTimeMillis()
-            device.retryCount = 0
-            device.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
-
-            // Register device in Room using DeviceDao
-            kotlinx.coroutines.runBlocking {
-                val deviceDao = com.sangquangnqs.BoracleApp.database.BoracleDatabase.getDeviceDao(applicationContext)
-                val existingDevice = deviceDao.getByDeviceId(mac)
-                if (existingDevice == null) {
-                    // Don't save empty name - use "Unknown Device" placeholder
-                    // JS will update this later via registerDevice
-                    val deviceName = if (device.name.isNotEmpty()) device.name else "Unknown Device"
-                    val newDevice = com.sangquangnqs.BoracleApp.database.entity.DeviceEntity(
-                        deviceId = mac,
-                        deviceType = "BLE_UNKNOWN",
-                        name = deviceName,
-                        mode = "BLE"
-                    )
-                    deviceDao.insert(newDevice)
-                }
-            }
-            broadcastStateUpdate()
-        }
-    }
-
-    private fun handleDisconnection(mac: String, status: Int) {
-        val device = deviceStates[mac] ?: return
-
-        // If device was manually disconnected, don't trigger auto-reconnect
-        if (device.status == ConnectionStatus.DISCONNECTING) {
-            Log.d(BleConstants.TAG, "Device $mac was manually disconnected, skipping auto-reconnect")
-            device.status = ConnectionStatus.DISCONNECTED
-            device.isConnected = false
-            gattConnections.remove(mac)
-            broadcastStateUpdate()
-            return
-        }
-
-        gattConnections.remove(mac)
-        device.isConnected = false
-        device.lastDisconnectTime = System.currentTimeMillis()
-
-        // NOTE: Android autoConnect=true handles reconnection automatically
-        // No manual scheduleReconnect needed
-        // Just update status to show device is trying to reconnect
-        if (device.isEnabled) {
-            Log.d(BleConstants.TAG, "Device $mac disconnected, Android autoConnect will handle reconnection")
-            device.status = ConnectionStatus.RECONNECTING
-        } else {
-            Log.d(BleConstants.TAG, "Device $mac is disabled, staying disconnected")
-            device.status = ConnectionStatus.DISCONNECTED
-        }
-        
+        device.status = ConnectionStatus.DISCONNECTED
+        device.retryCount = 0
+        device.currentBackoffMs = BleConstants.MIN_RECONNECT_DELAY_MS
         broadcastStateUpdate()
     }
-    
-    // NOTE: scheduleReconnect removed - Android autoConnect=true handles reconnection automatically
-    // Manual reconnection caused double connection issues
 
-    // ═════════════════════════════════════════════════════════════════════════════
-    // Health Data Subscription
-    // ═════════════════════════════════════════════════════════════════════════════
-
-    @SuppressLint("MissingPermission")
-    private fun subscribeToHealthServices(gatt: BluetoothGatt) {
-        Log.d(BleConstants.TAG, "Available services on device:")
-        gatt.services.forEach { service ->
-            Log.d(BleConstants.TAG, "  Service: ${service.uuid}")
-            service.characteristics.forEach { char ->
-                Log.d(BleConstants.TAG, "    Characteristic: ${char.uuid}, props: ${char.properties}")
-            }
-        }
-
-        var subscribed = false
-        gatt.services.forEach { service ->
-            // Special handling for Heart Rate Service - needs Control Point write
-            if (service.uuid == BleConstants.HEART_RATE_SERVICE) {
-                // Write Heart Rate Control Point first
-                service.getCharacteristic(BleConstants.HEART_RATE_CONTROL_POINT)?.let { char ->
-                    if (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
-                        char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
-                        Log.d(BleConstants.TAG, "Writing Heart Rate Control Point")
-                        val value = byteArrayOf(0x01)
-                        gatt.writeCharacteristic(char, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-                    }
-                }
-            }
-
-            // Process all characteristics using Registry
-            service.characteristics.forEach { char ->
-                val parser = BleCharacteristicRegistry.getParser(char.uuid)
-                if (parser != null) {
-                    Log.d(BleConstants.TAG, "Found registered characteristic: ${char.uuid} (${parser.primaryMetricType})")
-                    subscribeCharacteristic(gatt, char, parser.subscriptionType)
-                    subscribed = true
-                }
-            }
-        }
-
-        if (!subscribed) {
-            Log.w(BleConstants.TAG, "No standard health services found. Device may use proprietary protocol.")
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun subscribeCharacteristic(
-        gatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        subscriptionType: SubscriptionType
-    ) {
-        when (subscriptionType) {
-            SubscriptionType.NOTIFY -> {
-                gatt.setCharacteristicNotification(characteristic, true)
-                writeCccdDescriptor(gatt, characteristic, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                Log.d(BleConstants.TAG, "Enabled NOTIFY for ${characteristic.uuid}")
-            }
-            SubscriptionType.INDICATE -> {
-                gatt.setCharacteristicNotification(characteristic, true)
-                // CRITICAL: Use ENABLE_INDICATION_VALUE for characteristics requiring acknowledgment
-                writeCccdDescriptor(gatt, characteristic, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
-                Log.d(BleConstants.TAG, "Enabled INDICATE for ${characteristic.uuid}")
-            }
-            SubscriptionType.READ -> {
-                gatt.readCharacteristic(characteristic)
-                Log.d(BleConstants.TAG, "Requested READ for ${characteristic.uuid}")
-            }
-            SubscriptionType.READ_NOTIFY -> {
-                // Read initial value immediately
-                gatt.readCharacteristic(characteristic)
-                // Then enable notifications for future updates
-                gatt.setCharacteristicNotification(characteristic, true)
-                writeCccdDescriptor(gatt, characteristic, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                Log.d(BleConstants.TAG, "Enabled READ_NOTIFY for ${characteristic.uuid}")
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun writeCccdDescriptor(
-        gatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        enableValue: ByteArray
-    ) {
-        val descriptor = characteristic.getDescriptor(BleConstants.CLIENT_CHARACTERISTIC_CONFIG)
-        if (descriptor != null) {
-            descriptor.value = enableValue
-            gatt.writeDescriptor(descriptor)
-        } else {
-            Log.e(BleConstants.TAG, "CCCD Descriptor not found for: ${characteristic.uuid}")
-        }
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════════
-    // Data Processing
-    // ═════════════════════════════════════════════════════════════════════════════
-
-    private fun handleCharacteristicUpdate(mac: String, uuid: UUID, value: ByteArray) {
-        val device = deviceStates[mac] ?: return
-
-        device.lastSeen = System.currentTimeMillis()
+    private fun applyNordicConnectionState(mac: String, state: BoracleBleManager.ConnectionState) {
+        val deviceState = deviceStates[mac] ?: return
         val now = System.currentTimeMillis()
 
-        // Parse using dynamic registry
-        val metrics = BleCharacteristicRegistry.parse(uuid, value)
-
-        if (metrics.isNotEmpty()) {
-            for (metric in metrics) {
-                Log.v(BleConstants.TAG, "Parsed ${metric.type}: ${metric.value}${metric.unit} from $mac")
-
-                // Dynamic: update metric in map (works for ANY metric type)
-                device.updateMetric(metric.type, metric.value)
-
-                // Send to BleDataRouter (Y-Split: Live UI + DB persistence)
-                BleDataRouter.processObservation(
-                    deviceId = mac,
-                    metricKey = metric.type,
-                    value = metric.value.toDouble(),
-                    unit = metric.unit,
-                    timestamp = now
-                )
+        when (state) {
+            BoracleBleManager.ConnectionState.CONNECTING -> {
+                deviceState.status = if (nordicManagers[mac]?.wasEverReady == true)
+                    ConnectionStatus.RECONNECTING else ConnectionStatus.PENDING
+                deviceState.isConnected = false
+                deviceState.lastSeen = now
             }
+            BoracleBleManager.ConnectionState.CONNECTED -> {
+                // Cancel any pending out-of-range notification (device came back within 30s)
+                pendingDisconnectNotifs.remove(mac)?.let { handler.removeCallbacks(it) }
 
-            if (now - device.lastBroadcastTime >= BleConstants.STATE_BROADCAST_THROTTLE_MS) {
-                device.lastBroadcastTime = now
-                broadcastStateUpdate()
+                // If out-of-range notification was already fired, notify user it's back
+                if (outOfRangeNotifiedDevices.remove(mac)) {
+                    AlertNotificationHelper.resetCooldown("$mac/out_of_range")
+                    AlertNotificationHelper.resetCooldown("$mac/reconnected")
+                    val displayName = deviceState.name.ifEmpty { "…${mac.takeLast(5)}" }
+                    AlertNotificationHelper.fire(
+                        context     = applicationContext,
+                        cooldownKey = "$mac/reconnected",
+                        notifId     = 2000 + kotlin.math.abs(mac.hashCode()) % 1000,
+                        title       = "Thiết bị đã kết nối lại",
+                        body        = "$displayName đã trong tầm trở lại"
+                    )
+                }
+
+                deviceState.status = ConnectionStatus.STABLE
+                deviceState.isConnected = true
+                deviceState.retryCount = 0
+                deviceState.connectedAt = if (deviceState.connectedAt > 0) deviceState.connectedAt else now
+                deviceState.lastSeen = now
             }
-        } else {
-            Log.v(BleConstants.TAG, "Unknown characteristic: $uuid from $mac (${value.size} bytes): ${value.joinToString { "%02X".format(it) }}")
-            discoverUnknownCharacteristic(mac, uuid)
-        }
-    }
+            BoracleBleManager.ConnectionState.DISCONNECTING -> {
+                deviceState.status = ConnectionStatus.DISCONNECTING
+                deviceState.isConnected = false
+                deviceState.lastSeen = now
+            }
+            BoracleBleManager.ConnectionState.DISCONNECTED -> {
+                deviceState.status = ConnectionStatus.DISCONNECTED
+                deviceState.isConnected = false
+                deviceState.lastDisconnectTime = now
+                deviceState.lastSeen = now
 
-    @SuppressLint("MissingPermission")
-    private fun discoverUnknownCharacteristic(mac: String, unknownUuid: UUID) {
-        val gatt = gattConnections[mac] ?: return
-
-        gatt.services.forEach { service ->
-            service.characteristics.forEach { char ->
-                if (char.uuid == unknownUuid) {
-                    Log.d(BleConstants.TAG, "Discovered unknown characteristic: ${char.uuid}")
-                    Log.d(BleConstants.TAG, "  Properties: ${char.properties}")
-                    suggestParser(char)
+                // Schedule out-of-range notification if device was previously connected and still enabled
+                if (deviceState.isEnabled && nordicManagers[mac]?.wasEverReady == true
+                    && !pendingDisconnectNotifs.containsKey(mac)) {
+                    val displayName = deviceState.name.ifEmpty { "…${mac.takeLast(5)}" }
+                    val notifRunnable = Runnable {
+                        pendingDisconnectNotifs.remove(mac)
+                        // Re-check isEnabled in case user disconnected manually while waiting
+                        if (deviceStates[mac]?.isEnabled == true) {
+                            outOfRangeNotifiedDevices.add(mac)
+                            AlertNotificationHelper.fire(
+                                context     = applicationContext,
+                                cooldownKey = "$mac/out_of_range",
+                                notifId     = 2000 + kotlin.math.abs(mac.hashCode()) % 1000,
+                                title       = "Thiết bị ngoài tầm",
+                                body        = "$displayName đã mất kết nối"
+                            )
+                        }
+                    }
+                    pendingDisconnectNotifs[mac] = notifRunnable
+                    handler.postDelayed(notifRunnable, DISCONNECT_NOTIF_DELAY_MS)
+                    Log.d(TAG, "Scheduled out-of-range notification for $mac in ${DISCONNECT_NOTIF_DELAY_MS}ms")
                 }
             }
         }
+
+        broadcastStateUpdate()
     }
 
-    @SuppressLint("MissingPermission")
-    private fun suggestParser(char: BluetoothGattCharacteristic) {
-        val serviceUuid = char.service?.uuid?.toString() ?: "unknown"
-        val charUuid = char.uuid.toString()
-
-        val suggestions = mutableListOf<String>()
-
-        when {
-            serviceUuid.contains("180d") -> suggestions.add("Try HEART_RATE_MEASUREMENT parser")
-            serviceUuid.contains("180f") -> suggestions.add("Try BATTERY_LEVEL parser")
-            serviceUuid.contains("1822") -> suggestions.add("Try SPO2_MEASUREMENT parser")
-        }
-
-        when {
-            charUuid.contains("2a37") -> suggestions.add("Probably HEART_RATE_MEASUREMENT")
-            charUuid.contains("2a19") -> suggestions.add("Probably BATTERY_LEVEL")
-            charUuid.contains("2a5f") -> suggestions.add("Probably SPO2_MEASUREMENT")
-        }
-
-        suggestions.forEach { Log.i(BleConstants.TAG, "  Suggestion: $it") }
+    private fun updateNotification() {
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        notificationManager.notify(BleConstants.NOTIFICATION_ID, createNotification())
     }
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -1059,7 +944,7 @@ class BleForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 BleConstants.CHANNEL_ID,
-                "BLE Health Monitoring",
+                "Boracle BLE Monitoring",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Maintains connection to health monitoring devices"
@@ -1082,19 +967,16 @@ class BleForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stableCount = deviceStates.values.count { it.status == ConnectionStatus.STABLE }
-        val connectingCount = deviceStates.values.count {
-            it.status == ConnectionStatus.PENDING ||
-            it.status == ConnectionStatus.STABILIZING ||
-            it.status == ConnectionStatus.RECONNECTING
+        // Count connected devices from Nordic managers
+        val totalConnected = nordicManagers.count { (_, manager) ->
+            manager.connectionState.value == BoracleBleManager.ConnectionState.CONNECTED
         }
+
         val enabledCount = deviceStates.values.count { it.isEnabled }
 
         val contentText = when {
-            stableCount > 0 -> "Monitoring $stableCount device${if (stableCount > 1) "s" else ""}"
-            connectingCount > 0 -> "Connecting to $connectingCount device${if (connectingCount > 1) "s" else ""}..."
-            isScanning.get() && (enabledCount > 0 || stableCount > 0 || connectingCount > 0) -> "Scanning for BLE devices..."
-            enabledCount > 0 -> "Scanning for $enabledCount device${if (enabledCount > 1) "s" else ""}..."
+            totalConnected > 0 -> "$totalConnected device${if (totalConnected > 1) "s" else ""} connected"
+            enabledCount > 0 -> "Monitoring $enabledCount device${if (enabledCount > 1) "s" else ""}..."
             else -> "BLE Service Running"
         }
 
@@ -1126,6 +1008,7 @@ class BleForegroundService : Service() {
                 putString("name", state.name)
                 putString("status", state.status.name.lowercase())
                 putBoolean("isEnabled", state.isEnabled)
+                putBoolean("isRegistered", state.isRegistered)
                 putBoolean("isConnected", state.isConnected)
 
                 // Send dynamic metrics as JSON string for flexibility
@@ -1151,10 +1034,5 @@ class BleForegroundService : Service() {
         }
         sendBroadcast(intent)
         updateNotification()
-    }
-
-    private fun updateNotification() {
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager.notify(BleConstants.NOTIFICATION_ID, createNotification())
     }
 }

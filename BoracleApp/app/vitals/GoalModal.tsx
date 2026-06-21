@@ -17,7 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { updateDailyGoal } from './native/MetricConfigService';
+import { updateDailyGoal } from '@/shared/vitals/native/MetricConfigService';
 
 interface GoalModalProps {
   visible: boolean;
@@ -28,6 +28,7 @@ interface GoalModalProps {
   accentColor: string;
   unit: string;
   currentGoal?: number;
+  presets?: number[];
   lang?: 'vi' | 'en';
 }
 
@@ -40,6 +41,7 @@ export const GoalModal: React.FC<GoalModalProps> = ({
   accentColor,
   unit,
   currentGoal,
+  presets,
   lang = 'vi',
 }) => {
   const isDark = useColorScheme() === 'dark';
@@ -54,39 +56,32 @@ export const GoalModal: React.FC<GoalModalProps> = ({
 
   const handleSave = async () => {
     const goalNum = parseFloat(goalValue);
-    console.log('[Goal] Save:', { metricKey, goalValue, goalNum });
 
-    // Save to native database
     try {
       await updateDailyGoal(metricKey, isNaN(goalNum) ? null : goalNum);
-      console.log('[Goal] Saved to native DB:', metricKey, goalNum);
     } catch (error) {
       console.error('[Goal] Failed to save to native DB:', error);
     }
 
     Keyboard.dismiss();
     onClose();
-
-    // Notify parent to refresh config
-    if (onSave) {
-      onSave();
-    }
+    onSave?.();
   };
 
   const colors = {
-    overlay: 'rgba(0,0,0,0.6)',
-    modalBg: isDark ? '#0f1b2d' : '#f8fafc',
-    title: isDark ? '#e8edf3' : '#0f172a',
-    subtitle: accentColor,
-    description: isDark ? '#94a3b8' : '#64748b',
-    inputBg: isDark ? '#162032' : '#f1f5f9',
-    inputText: isDark ? '#e8edf3' : '#0f172a',
-    placeholder: isDark ? '#5a7a99' : '#94a3b8',
-    closeIcon: isDark ? '#5a7a99' : '#94a3b8',
-    handle: isDark ? '#334155' : '#e2e8f0',
-    presetBtnBg: isDark ? '#162032' : '#f1f5f9',
-    cancelBtnBorder: isDark ? '#1e3a5f' : '#e2e8f0',
-    cancelText: isDark ? '#94a3b8' : '#64748b',
+    overlay:        'rgba(0,0,0,0.6)',
+    modalBg:        isDark ? '#0f1b2d' : '#f8fafc',
+    title:          isDark ? '#e8edf3' : '#0f172a',
+    subtitle:       accentColor,
+    description:    isDark ? '#94a3b8' : '#64748b',
+    inputBg:        isDark ? '#162032' : '#f1f5f9',
+    inputText:      isDark ? '#e8edf3' : '#0f172a',
+    placeholder:    isDark ? '#5a7a99' : '#94a3b8',
+    closeIcon:      isDark ? '#5a7a99' : '#94a3b8',
+    handle:         isDark ? '#334155' : '#e2e8f0',
+    presetBtnBg:    isDark ? '#162032' : '#f1f5f9',
+    cancelBorder:   isDark ? '#1e3a5f' : '#e2e8f0',
+    cancelText:     isDark ? '#94a3b8' : '#64748b',
   };
 
   return (
@@ -102,7 +97,12 @@ export const GoalModal: React.FC<GoalModalProps> = ({
         style={[styles.container, { backgroundColor: colors.overlay }]}
       >
         <Pressable style={styles.backdrop} onPress={onClose} />
-        <View style={[styles.modal, { backgroundColor: colors.modalBg, paddingBottom: Math.max(insets.bottom, 24) }]}>
+        <View
+          style={[
+            styles.modal,
+            { backgroundColor: colors.modalBg, paddingBottom: Math.max(insets.bottom, 24) },
+          ]}
+        >
           <View style={[styles.handle, { backgroundColor: colors.handle }]} />
 
           <View style={styles.header}>
@@ -141,20 +141,28 @@ export const GoalModal: React.FC<GoalModalProps> = ({
             <Text style={[styles.unitText, { color: accentColor }]}>{unit}</Text>
           </View>
 
-          <View style={styles.presets}>
-            {[3000, 5000, 8000, 10000].map((preset) => (
-              <Pressable
-                key={preset}
-                style={[styles.presetBtn, { borderColor: accentColor, backgroundColor: colors.presetBtnBg }]}
-                onPress={() => setGoalValue(String(preset))}
-              >
-                <Text style={[styles.presetText, { color: accentColor }]}>{preset}</Text>
-              </Pressable>
-            ))}
-          </View>
+          {presets && presets.length > 0 && (
+            <View style={styles.presets}>
+              {presets.map((preset) => (
+                <Pressable
+                  key={preset}
+                  style={[
+                    styles.presetBtn,
+                    { borderColor: accentColor, backgroundColor: colors.presetBtnBg },
+                  ]}
+                  onPress={() => setGoalValue(String(preset))}
+                >
+                  <Text style={[styles.presetText, { color: accentColor }]}>{preset}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
 
           <View style={styles.actions}>
-            <Pressable style={[styles.cancelBtn, { borderColor: colors.cancelBtnBorder }]} onPress={onClose}>
+            <Pressable
+              style={[styles.cancelBtn, { borderColor: colors.cancelBorder }]}
+              onPress={onClose}
+            >
               <Text style={[styles.cancelBtnText, { color: colors.cancelText }]}>
                 {lang === 'vi' ? 'Hủy' : 'Cancel'}
               </Text>

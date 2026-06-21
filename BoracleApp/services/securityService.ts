@@ -328,7 +328,6 @@ export async function resetPinAttempts(): Promise<void> {
 
 const BLE_ENABLED_KEY = 'boracle.pref.ble.enabled';
 const BIOMETRIC_LOGIN_ENABLED_KEY = 'boracle.biometric.login.enabled';
-const BIOMETRIC_LOGIN_CREDENTIALS_KEY = 'boracle.biometric.login.credentials';
 
 export async function setBleAppEnabled(enabled: boolean): Promise<void> {
   // expo-secure-store is more appropriate here since BLE preference is a
@@ -345,11 +344,8 @@ export async function isBleAppEnabled(): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // Biometric Quick Login (Sign-In Screen)
 // ---------------------------------------------------------------------------
-
-export type BiometricLoginCredentials = {
-  email: string;
-  password: string;
-};
+// Biometric login uses the stored refresh token as the authentication credential.
+// No email/password is stored — biometric is the gate to call /auth/refresh.
 
 export async function isBiometricLoginEnabled(): Promise<boolean> {
   const val = await SecureStore.getItemAsync(BIOMETRIC_LOGIN_ENABLED_KEY);
@@ -358,33 +354,8 @@ export async function isBiometricLoginEnabled(): Promise<boolean> {
 
 export async function setBiometricLoginEnabled(enabled: boolean): Promise<void> {
   await SecureStore.setItemAsync(BIOMETRIC_LOGIN_ENABLED_KEY, String(enabled));
-  if (!enabled) {
-    await SecureStore.deleteItemAsync(BIOMETRIC_LOGIN_CREDENTIALS_KEY);
-  }
-}
-
-export async function saveBiometricLoginCredentials(
-  email: string,
-  password: string
-): Promise<void> {
-  const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail || !password) return;
-  const payload: BiometricLoginCredentials = { email: normalizedEmail, password };
-  await SecureStore.setItemAsync(BIOMETRIC_LOGIN_CREDENTIALS_KEY, JSON.stringify(payload));
-}
-
-export async function getBiometricLoginCredentials(): Promise<BiometricLoginCredentials | null> {
-  const raw = await SecureStore.getItemAsync(BIOMETRIC_LOGIN_CREDENTIALS_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<BiometricLoginCredentials>;
-    if (!parsed.email || !parsed.password) return null;
-    return { email: parsed.email, password: parsed.password };
-  } catch {
-    return null;
-  }
 }
 
 export async function clearBiometricLoginCredentials(): Promise<void> {
-  await SecureStore.deleteItemAsync(BIOMETRIC_LOGIN_CREDENTIALS_KEY);
+  // No-op kept for backward compatibility — credentials are no longer stored separately.
 }

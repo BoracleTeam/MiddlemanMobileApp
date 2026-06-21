@@ -1,10 +1,20 @@
 import { Buffer } from 'buffer';
 import { BORACLE_PAYLOAD_CONTRACTS, type BoraclePayloadValidationIssue } from '@/shared/contracts/BoraclePayloadContracts';
 
+/**
+ * Default polling interval in milliseconds for 'read' mode characteristics.
+ * Used when pollingIntervalMs is not explicitly specified.
+ */
+const DEFAULT_POLLING_INTERVAL_MS = 5000;
+
 // Bluetooth SIG 16-bit UUID -> full UUID.
 const toFullUuid = (uuid16: string) =>
   uuid16.length === 4 ? `0000${uuid16}-0000-1000-8000-00805f9b34fb` : uuid16.toLowerCase();
 
+/**
+ * Bluetooth SIG UUID constants organized by service groups.
+ * Each UUID is normalized to lowercase 128-bit format.
+ */
 export const UUID = {
   // Group 1: System, Security, and Device Management.
   DEVICE_INFORMATION: toFullUuid('180A'),
@@ -185,6 +195,10 @@ export const UUID = {
   POLAR_PMD_DATA: toFullUuid('fb005c82-02e7-f387-1cad-8acd2d8df0c8'),
 } as const;
 
+/**
+ * Supported metric types for Boracle health data payloads.
+ * These map to specific GATT services and characteristic combinations.
+ */
 export type BoracleMetricType =
   | 'DEVICE_INFO'
   | 'BATTERY'
@@ -216,6 +230,10 @@ export type BoracleMetricType =
   | 'HTTP_PROXY_LEGACY'
   | 'POLAR_PMD_RAW';
 
+/**
+ * Represents a validated health metric payload from a BLE device.
+ * This is the canonical data structure used throughout the Boracle system.
+ */
 export type BoraclePayload = {
   device_id: string;
   device_name?: string | null;
@@ -247,6 +265,10 @@ export type BoraclePayload = {
   raw_base64?: string;
 };
 
+/**
+ * Context object passed to decoder functions containing device and GATT metadata.
+ * Provides all necessary information for decoding raw BLE values into meaningful metrics.
+ */
 export type DecoderContext = {
   deviceId: string;
   deviceName: string | null;
@@ -256,15 +278,108 @@ export type DecoderContext = {
   vendorMetricKey?: string;
 };
 
+/**
+ * BLE GATT characteristic operation modes.
+ *
+ * - 'notify': Server pushes data without acknowledgment. Used for high-frequency streams
+ *   like continuous heart rate monitoring where occasional data loss is acceptable.
+ *
+ * - 'indicate': Server pushes data WITH acknowledgment (confirmation from client).
+ *   Used for critical measurements requiring guaranteed delivery confirmation,
+ *   such as spot-check vitals (blood pressure, weight, temperature, SpO2).
+ *
+ * - 'read': Client explicitly requests data on-demand. Used for stable values
+ *   that don't change frequently (device info, battery level, feature discovery).
+ */
+export type CharacteristicMode = 'notify' | 'read' | 'indicate';
+
+/**
+ * Defines a single GATT characteristic with its UUID, operation mode, and decoder.
+ * This is the fundamental building block of the Boracle GATT registry.
+ */
 export type CharacteristicRule = {
+  /** The normalized UUID of the GATT characteristic */
   characteristicUUID: string;
-  mode: 'notify' | 'read';
+  /** BLE operation mode: 'notify' (unconfirmed push), 'indicate' (confirmed push), or 'read' (on-demand) */
+  mode: CharacteristicMode;
+  /**
+   * Decoder function to convert raw base64 BLE value to BoraclePayload.
+   * Returns null if the value cannot be decoded.
+   */
   decode: (base64Value: string, ctx: DecoderContext) => BoraclePayload | null;
+  /**
+   * Optional polling interval in milliseconds for 'read' mode characteristics.
+   * Defines how often the client should poll for new values.
+   * Defaults to 5000ms (5 seconds) if not specified.
+   * Ignored for 'notify' and 'indicate' modes.
+   */
+  pollingIntervalMs?: number;
 };
 
+/**
+ * Defines a GATT service containing one or more characteristics.
+ * Services are the top-level organizational unit in the GATT hierarchy.
+ */
 export type ServiceRule = { serviceUUID: string; characteristics: CharacteristicRule[] };
 
+/**
+ * Normalizes a UUID string to lowercase format.
+ * Handles both 16-bit (4 hex chars) and 128-bit UUIDs.
+ */
 export const normalizeUuid = (uuid: string) => uuid.toLowerCase();
+
+/**
+ * Checks if a CharacteristicRule uses 'indicate' mode.
+ * Indicate mode requires the native layer to enable indications and handle confirmations.
+ *
+ * @param rule - The characteristic rule to check
+ * @returns true if the rule uses indicate mode, false otherwise
+ *
+ * @example
+ * ```typescript
+ * const rule = { characteristicUUID: '...', mode: 'indicate', decode: fn };
+ * if (isIndicateMode(rule)) {
+ *   // Enable indications on native GATT characteristic
+ * }
+ * ```
+ */
+export function isIndicateMode(rule: CharacteristicRule): boolean {
+  return rule.mode === 'indicate';
+}
+
+/**
+ * Checks if a CharacteristicRule uses 'notify' mode.
+ *
+ * @param rule - The characteristic rule to check
+ * @returns true if the rule uses notify mode, false otherwise
+ */
+export function isNotifyMode(rule: CharacteristicRule): boolean {
+  return rule.mode === 'notify';
+}
+
+/**
+ * Checks if a CharacteristicRule uses 'read' mode.
+ *
+ * @param rule - The characteristic rule to check
+ * @returns true if the rule uses read mode, false otherwise
+ */
+export function isReadMode(rule: CharacteristicRule): boolean {
+  return rule.mode === 'read';
+}
+
+/**
+ * Gets the effective polling interval for a characteristic rule.
+ * Returns the specified interval or the default value for read mode.
+ *
+ * @param rule - The characteristic rule
+ * @returns The polling interval in milliseconds
+ */
+export function getPollingInterval(rule: CharacteristicRule): number {
+  if (rule.mode === 'read') {
+    return rule.pollingIntervalMs ?? DEFAULT_POLLING_INTERVAL_MS;
+  }
+  return 0; // Notify/Indicate modes don't use polling intervals
+}
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -300,6 +415,18 @@ const sanitizeSecondaryValues = (secondaryValues: Record<string, unknown>) => {
   return isPlainObject(pruned) ? pruned : {};
 };
 
+/**
+ * Creates a BoraclePayload from decoded metric data.
+ * Automatically enriches the payload with GATT metadata and raw base64 value.
+ *
+ * @param ctx - Decoder context containing device and characteristic information
+ * @param metricType - The type of health metric
+ * @param unit - The unit of measurement
+ * @param value - The decoded numeric or string value
+ * @param secondaryValues - Additional metric-specific metadata
+ * @param rawBase64 - The original base64-encoded BLE value
+ * @returns A complete BoraclePayload ready for storage and transmission
+ */
 export function makePayload(
   ctx: DecoderContext,
   metricType: BoracleMetricType,
@@ -334,16 +461,47 @@ export function makePayload(
   };
 }
 
+/**
+ * Decodes a single unsigned 8-bit integer from base64-encoded BLE value.
+ *
+ * @param base64Value - The base64-encoded BLE characteristic value
+ * @returns The decoded uint8 value, or null if the value is empty
+ */
 export const decodeUint8 = (base64Value: string) => {
   const bytes = Buffer.from(base64Value, 'base64');
   return bytes.length > 0 ? bytes[0] : null;
 };
 
+/**
+ * Decodes a UTF-8 string from base64-encoded BLE value.
+ * Removes null terminators and trims whitespace.
+ *
+ * @param base64Value - The base64-encoded BLE characteristic value
+ * @returns The decoded UTF-8 string
+ */
 export const decodeUtf8 = (base64Value: string) =>
   Buffer.from(base64Value, 'base64').toString('utf8').replace(/\0/g, '').trim();
 
+/**
+ * Decodes a base64 value to hexadecimal string representation.
+ * Useful for logging and debugging raw BLE data.
+ *
+ * @param base64Value - The base64-encoded BLE characteristic value
+ * @returns The hexadecimal string representation
+ */
 export const decodeRawHex = (base64Value: string) => Buffer.from(base64Value, 'base64').toString('hex');
 
+/**
+ * Creates a stub payload for characteristics that haven't been fully implemented.
+ * Stores the raw hex value along with a descriptive note for later processing.
+ *
+ * @param ctx - Decoder context
+ * @param metricType - The metric type
+ * @param note - Description of what needs to be implemented
+ * @param base64Value - The raw base64 value
+ * @param extra - Additional metadata to include
+ * @returns A BoraclePayload with raw data, or null if value is empty
+ */
 export const makeRawStubPayload = (
   ctx: DecoderContext,
   metricType: BoracleMetricType,
@@ -384,6 +542,13 @@ const sanitizeSecondaryValuesForMetric = (
   return { secondaryValues: sanitized, droppedKeys };
 };
 
+/**
+ * Validates and normalizes a BoraclePayload according to the contract rules.
+ * Ensures the payload has all required fields and valid data types.
+ *
+ * @param payload - The payload to validate
+ * @returns Validation result with normalized payload and any issues found
+ */
 export function validateAndNormalizeBoraclePayload(payload: BoraclePayload): {
   ok: boolean;
   normalizedPayload: BoraclePayload | null;
@@ -413,7 +578,9 @@ export function validateAndNormalizeBoraclePayload(payload: BoraclePayload): {
     issues.push({ level: 'error', field: 'device_id', message: 'device_id is required.' });
   }
 
-  const normalizedDeviceName = typeof payload.device_name === 'string' && payload.device_name.trim().length > 0 ? payload.device_name.trim() : 'Unknown';
+  const normalizedDeviceName = typeof payload.device_name === 'string' && payload.device_name.trim().length > 0
+    ? payload.device_name.trim()
+    : 'Unknown';
 
   if (!Number.isFinite(payload.timestamp)) {
     issues.push({ level: 'error', field: 'timestamp', message: 'timestamp must be a finite number.' });

@@ -125,14 +125,14 @@ object HCSyncNotificationHelper {
             notificationManager.cancel(NOTIFICATION_ID_SYNC_PROGRESS)
 
             val contentText = when {
-                failedCount > 0 -> "Đã đồng bộ $syncedCount bản ghi, $failedCount thất bại"
-                syncedCount > 0 -> "Đã đồng bộ $syncedCount bản ghi thành công"
-                else -> "Không có dữ liệu mới để đồng bộ"
+                failedCount > 0 -> "Đã tải $syncedCount bản ghi lên server, $failedCount thất bại"
+                syncedCount > 0 -> "Đã tải $syncedCount bản ghi lên server thành công"
+                else -> "Không có dữ liệu mới để tải lên server"
             }
 
             val builder = NotificationCompat.Builder(context, CHANNEL_ID_SYNC)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("Boracle Sync hoàn tất")
+                .setContentTitle("Tải dữ liệu lên server hoàn tất")
                 .setContentText(contentText)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
@@ -166,7 +166,7 @@ object HCSyncNotificationHelper {
 
             val builder = NotificationCompat.Builder(context, CHANNEL_ID_ERROR)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                .setContentTitle("Boracle Sync lỗi")
+                .setContentTitle("Lỗi tải dữ liệu lên server")
                 .setContentText(truncatedError)
                 .setStyle(NotificationCompat.BigTextStyle()
                     .bigText(truncatedError))

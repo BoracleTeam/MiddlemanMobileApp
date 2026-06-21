@@ -4,6 +4,7 @@ import {
   Alert,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { ServerUrlSetting } from "@/components/settings/ServerUrlSetting";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -19,19 +21,20 @@ import Constants from "expo-constants";
 import * as Application from "expo-application";
 import * as WebBrowser from "expo-web-browser";
 // import * as Google from "expo-auth-session/providers/google";
-import { signIn, signInWithGoogle, GooglePlatform } from "../services/authService";
+import { signIn, signInWithGoogle, GooglePlatform, refreshAccessToken } from "../services/authService";
 import {
   clearRememberedEmail,
+  getAuthCredentials,
+  getRefreshToken,
   getRememberedEmail,
   saveAuthCredentials,
   saveRememberedEmail,
+  updateAuthTokens,
 } from "../services/tokenManager";
 import {
   authenticateWithBiometric,
   getBiometricHardwareSupport,
-  getBiometricLoginCredentials,
   isBiometricLoginEnabled,
-  saveBiometricLoginCredentials,
 } from "../services/securityService";
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { useAuth } from "../contexts/AuthContext";
@@ -46,9 +49,11 @@ import {
 } from "../shared/storage/UserProfileStore";
 import { getOnboardingCompleted } from "../shared/preferences/AppPreferencesStore";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
+import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
 import { registerFCMTokenAfterLogin } from "../domains/notifications/notificationService";
 
 export default function SignInScreen() {
+  const { t } = useAppPreferences();
   const { setUser } = useAuth();
   const params = useLocalSearchParams<{ email?: string }>();
   const appExtra = (Constants.expoConfig?.extra ?? {}) as {
@@ -80,6 +85,7 @@ export default function SignInScreen() {
         ? Boolean(androidGoogleClientId)
         : Boolean(webGoogleClientId);
 
+  const [showServerModal, setShowServerModal] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
@@ -165,11 +171,11 @@ export default function SignInScreen() {
 
       setBiometricEnabledForLogin(canUseBiometric);
 
-      // Only auto-fill email from credentials if no email param provided
+      // Only auto-fill email from stored auth credentials if no email param provided
       if (!email) {
-        const savedCredentials = await getBiometricLoginCredentials();
-        if (savedCredentials?.email) {
-          setEmail(savedCredentials.email);
+        const storedCreds = await getAuthCredentials();
+        if (storedCreds?.email) {
+          setEmail(storedCreds.email);
         }
       }
     }
@@ -194,13 +200,13 @@ export default function SignInScreen() {
     const newErrors: typeof errors = {};
 
     if (!email.trim()) {
-      newErrors.email = "Email is required";
+      newErrors.email = t('auth.error.emailRequired');
     } else if (!validateEmail(email.trim())) {
-      newErrors.email = "Please enter a valid email address";
+      newErrors.email = t('auth.error.emailInvalid');
     }
 
     if (!password) {
-      newErrors.password = "Password is required";
+      newErrors.password = t('auth.error.passwordRequired');
     }
 
     setErrors(newErrors);
@@ -257,16 +263,12 @@ export default function SignInScreen() {
 
       console.log('[SignIn] Profile saved:', JSON.stringify(updatedProfile, null, 2));
 
-      const biometricEnabled = await isBiometricLoginEnabled();
-      if (biometricEnabled) {
-        await saveBiometricLoginCredentials(email.trim(), password);
-      }
-
+      const userId = String(response.user.id);
       setUser({
         token: response.token,
         refreshToken: response.refreshToken || "",
         type: response.type,
-        userId: String(response.user.id),
+        userId,
         email: response.user.email,
       });
 
@@ -288,21 +290,16 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to register FCM token:', fcmError);
       }
 
-      const onboardingDone = await getOnboardingCompleted();
+      const onboardingDone = await getOnboardingCompleted(userId);
       const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
 
-      Alert.alert("Success", "Logged in successfully!", [
-        {
-          text: "OK",
-          onPress: () => router.replace(redirectTo),
-        },
-      ]);
+      router.replace(redirectTo);
     } catch (error) {
-      const rawMessage = error instanceof Error ? error.message : 'Sign in failed. Please try again.';
+      const rawMessage = error instanceof Error ? error.message : t('auth.error.loginFailed');
       const isBadCredentials = rawMessage.trim().toLowerCase() === 'bad credentials';
-      const message = isBadCredentials ? 'Incorrect password. Please try again.' : rawMessage;
+      const message = isBadCredentials ? t('auth.error.loginFailed') : rawMessage;
       setErrors((prev) => ({ ...prev, [isBadCredentials ? 'password' : 'email']: message }));
-      Alert.alert('Sign In Failed', message);
+      Alert.alert(t('auth.signin.title'), message);
     } finally {
       setIsSubmitting(false);
     }
@@ -332,111 +329,67 @@ export default function SignInScreen() {
       const enabled = await isBiometricLoginEnabled();
       if (!enabled) {
         Alert.alert(
-          "Biometric Login Off",
-          "Please enable biometric login from Profile > Security first.",
+          t('auth.signin.title'),
+          t('auth.error.loginFailed'),
         );
         return;
       }
 
-      const credentials = await getBiometricLoginCredentials();
-      if (!credentials || !credentials.email || !credentials.password) {
+      const storedRefreshToken = await getRefreshToken();
+      if (!storedRefreshToken) {
         Alert.alert(
-          "No Saved Credentials",
-          "Sign in once with email/password after enabling biometric to use quick login.",
+          t('auth.signin.title'),
+          t('auth.error.loginFailed'),
         );
         return;
       }
 
       const biometricResult = await authenticateWithBiometric(
-        "Quick Sign In",
-        "Use Face ID / fingerprint to sign in quickly.",
+        t('auth.signin.button'),
+        t('auth.signin.subtitle'),
       );
       if (!biometricResult.success) {
         if (biometricResult.status !== "cancelled") {
-          Alert.alert("Biometric Sign-In Failed", biometricResult.message);
+          Alert.alert(t('auth.signin.title'), biometricResult.message);
         }
         return;
       }
 
-      const response = await signIn({
-        email: credentials.email,
-        password: credentials.password,
-      });
+      // Use refresh token to get new access token — works for all auth methods
+      const refreshResponse = await refreshAccessToken({ refreshToken: storedRefreshToken });
+      const newRefreshToken = refreshResponse.refreshToken || storedRefreshToken;
+      await updateAuthTokens(refreshResponse.token, newRefreshToken);
 
-      await saveAuthCredentials({
-        token: response.token,
-        refreshToken: response.refreshToken || "",
-        type: response.type,
-        userId: String(response.user.id),
-        email: response.user.email,
-      });
-
-      const existingRegistered = await getRegisteredUserProfile();
-      const existingCurrent = await getCurrentUserProfile();
-      const baseProfile: AppUserProfile = existingRegistered ?? existingCurrent ?? {
-        fullName: response.user.fullName || deriveNameFromEmail(response.user.email),
-        email: response.user.email,
-        phoneNumber: response.user.phoneNumber || undefined,
-        role: 'Middleman Mobile Operator',
-        updatedAt: Date.now(),
-      };
-      const updatedProfile: AppUserProfile = {
-        ...baseProfile,
-        fullName: response.user.fullName || baseProfile.fullName || deriveNameFromEmail(response.user.email),
-        email: response.user.email,
-        phoneNumber: response.user.phoneNumber || baseProfile.phoneNumber,
-        birthDate: response.user.birthDate || baseProfile.birthDate,
-        gender: (response.user.gender as 'male' | 'female' | 'other') || baseProfile.gender,
-        height: response.user.height || baseProfile.height,
-        weight: response.user.weight || baseProfile.weight,
-        goal: response.user.goal || baseProfile.goal,
-        avatarUri: response.user.avatarUrl || baseProfile.avatarUri,
-        updatedAt: Date.now(),
-      };
-      await setRegisteredUserProfile(updatedProfile);
-      await setCurrentUserProfile(updatedProfile);
-
-      console.log('[SignIn] Biometric login profile saved:', JSON.stringify(updatedProfile, null, 2));
-
+      // Restore session from stored credentials + existing profile
+      const storedCreds = await getAuthCredentials();
+      const userId = storedCreds?.userId ?? '';
       setUser({
-        token: response.token,
-        refreshToken: response.refreshToken || "",
-        type: response.type,
-        userId: String(response.user.id),
-        email: response.user.email,
+        token: refreshResponse.token,
+        refreshToken: newRefreshToken,
+        type: refreshResponse.type,
+        userId,
+        email: storedCreds?.email ?? '',
       });
 
-      // Start background sync after successful login - Native WorkManager
       try {
-        console.log('[SignIn] Starting background sync after biometric login...');
         await scheduleBackgroundSync();
-        console.log('[SignIn] Background sync started successfully');
       } catch (syncError) {
         console.warn('[SignIn] Failed to start background sync:', syncError);
       }
 
-      // Register FCM token with backend after successful biometric login
       try {
-        console.log('[SignIn] Registering FCM token with backend...');
         await registerFCMTokenAfterLogin();
-        console.log('[SignIn] FCM token registered successfully');
       } catch (fcmError) {
         console.warn('[SignIn] Failed to register FCM token:', fcmError);
       }
 
-      const onboardingDone = await getOnboardingCompleted();
+      const onboardingDone = await getOnboardingCompleted(userId);
       const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
-
-      Alert.alert("Success", "Signed in with biometrics!", [
-        {
-          text: "OK",
-          onPress: () => router.replace(redirectTo),
-        },
-      ]);
+      router.replace(redirectTo);
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : "Biometric sign in failed.";
-      Alert.alert("Biometric Sign-In Failed", message);
+        error instanceof Error ? error.message : t('auth.error.loginFailed');
+      Alert.alert(t('auth.signin.title'), message);
     } finally {
       setIsBiometricSubmitting(false);
     }
@@ -486,7 +439,7 @@ export default function SignInScreen() {
       console.log('[Google Auth] idToken:', idToken ? 'present' : 'MISSING');
       if (!idToken) {
         setIsGoogleSubmitting(false);
-        Alert.alert('Google Sign-In Failed', 'Missing idToken from Google.');
+        Alert.alert(t('auth.error.googleFailed'), t('auth.error.loginFailed'));
         return;
       }
 
@@ -545,11 +498,12 @@ export default function SignInScreen() {
 
       console.log('[SignIn] Google login profile saved:', JSON.stringify(updatedProfileGoogle, null, 2));
 
+      const userId = String(response.user.id);
       setUser({
         token: response.token,
         refreshToken: response.refreshToken || '',
         type: response.type,
-        userId: String(response.user.id),
+        userId,
         email: response.user.email,
       });
 
@@ -571,15 +525,10 @@ export default function SignInScreen() {
         console.warn('[SignIn] Failed to register FCM token:', fcmError);
       }
 
-      const onboardingDone = await getOnboardingCompleted();
+      const onboardingDone = await getOnboardingCompleted(userId);
       const redirectTo = onboardingDone ? "/(tabs)" : "/setup";
 
-      Alert.alert('Success', 'Logged in with Google successfully!', [
-        {
-          text: 'OK',
-          onPress: () => router.replace(redirectTo),
-        },
-      ]);
+      router.replace(redirectTo);
     } catch (error: unknown) {
       console.log('[Google Auth] signIn error:', error);
       const knownError = error as { code?: string };
@@ -589,8 +538,8 @@ export default function SignInScreen() {
         return;
       }
       const message =
-        error instanceof Error ? error.message : 'Google Sign-In failed. Please try again.';
-      Alert.alert('Google Sign-In Failed', message);
+        error instanceof Error ? error.message : t('auth.error.googleFailed');
+      Alert.alert(t('auth.error.googleFailed'), message);
     } finally {
       setIsGoogleSubmitting(false);
     }
@@ -599,8 +548,8 @@ export default function SignInScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.keyboardAvoid}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
+      behavior="padding"
+      keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 24}
     >
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -609,7 +558,7 @@ export default function SignInScreen() {
       >
         <View style={styles.container}>
           <View style={styles.header}>
-            <Text style={styles.headerTitle}>SIGN IN</Text>
+            <Text style={styles.headerTitle}>{t('auth.signin.title')}</Text>
           </View>
 
           <View style={styles.logoContainer}>
@@ -620,15 +569,13 @@ export default function SignInScreen() {
                 contentFit="contain"
               />
             </View>
-            <Text style={styles.welcomeText}>WELCOME</Text>
+            <Text style={styles.welcomeText}>{t('auth.signin.welcome')}</Text>
           </View>
 
-          <Text style={styles.subtitle}>
-            Nice to see you again. Sign in to start exploring.
-          </Text>
+          <Text style={styles.subtitle}>{t('auth.signin.subtitle')}</Text>
 
           <View style={styles.form}>
-            <Text style={styles.label}>Username or email</Text>
+            <Text style={styles.label}>{t('auth.signin.emailLabel')}</Text>
             <View
               style={[styles.inputContainer, errors.email && styles.inputError]}
             >
@@ -640,7 +587,7 @@ export default function SignInScreen() {
               />
               <TextInput
                 style={styles.input}
-                placeholder="Enter your email"
+                placeholder={t('auth.signin.emailPlaceholder')}
                 placeholderTextColor="#999"
                 value={email}
                 onChangeText={(text) => {
@@ -656,7 +603,7 @@ export default function SignInScreen() {
             </View>
             {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
-            <Text style={styles.label}>Password</Text>
+            <Text style={styles.label}>{t('auth.signin.passwordLabel')}</Text>
             <View
               style={[styles.inputContainer, errors.password && styles.inputError]}
             >
@@ -669,7 +616,7 @@ export default function SignInScreen() {
               <TextInput
                 ref={passwordInputRef}
                 style={styles.input}
-                placeholder="Enter your password"
+                placeholder={t('auth.signin.passwordPlaceholder')}
                 placeholderTextColor="#999"
                 value={password}
                 onChangeText={(text) => {
@@ -702,7 +649,7 @@ export default function SignInScreen() {
               style={styles.forgotPassword}
               onPress={() => router.push("/forgot-password")}
             >
-              <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+              <Text style={styles.forgotPasswordText}>{t('auth.signin.forgotPassword')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -715,7 +662,7 @@ export default function SignInScreen() {
                 size={20}
                 color={rememberMe ? "#00008B" : "#999"}
               />
-              <Text style={styles.rememberMeText}>Remember me</Text>
+              <Text style={styles.rememberMeText}>{t('auth.signin.rememberMe')}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -730,13 +677,13 @@ export default function SignInScreen() {
               {isSubmitting ? (
                 <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <Text style={styles.signInButtonText}>SIGN IN</Text>
+                <Text style={styles.signInButtonText}>{t('auth.signin.button')}</Text>
               )}
             </TouchableOpacity>
 
             <View style={styles.dividerContainer}>
               <View style={styles.dividerLine} />
-              <Text style={styles.dividerText}>OR</Text>
+              <Text style={styles.dividerText}>{t('auth.or')}</Text>
               <View style={styles.dividerLine} />
             </View>
 
@@ -784,14 +731,39 @@ export default function SignInScreen() {
             </View>
 
             <View style={styles.signUpContainer}>
-              <Text style={styles.signUpText}>Don{"'"}t have an account? </Text>
+              <Text style={styles.signUpText}>{t('auth.signin.noAccount')} </Text>
               <TouchableOpacity onPress={() => router.push("/signup")}>
-                <Text style={styles.signUpLink}>Sign Up</Text>
+                <Text style={styles.signUpLink}>{t('auth.signin.signUp')}</Text>
               </TouchableOpacity>
             </View>
+
+            <TouchableOpacity
+              style={styles.serverConfigBtn}
+              onPress={() => setShowServerModal(true)}
+            >
+              <Ionicons name="settings-outline" size={13} color="#bbb" />
+              <Text style={styles.serverConfigText}>{t('auth.serverConfig')}</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </ScrollView>
+
+      <Modal
+        visible={showServerModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowServerModal(false)}
+      >
+        <View style={styles.modalContainer}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>{t('auth.serverConfigTitle')}</Text>
+            <TouchableOpacity onPress={() => setShowServerModal(false)}>
+              <Ionicons name="close" size={24} color="#333" />
+            </TouchableOpacity>
+          </View>
+          <ServerUrlSetting onSaved={() => setShowServerModal(false)} />
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -800,6 +772,37 @@ const styles = StyleSheet.create({
   keyboardAvoid: {
     flex: 1,
     backgroundColor: "#FFFFFF",
+  },
+  serverConfigBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  serverConfigText: {
+    fontSize: 12,
+    color: '#bbb',
+  },
+  modalContainer: {
+    flex: 1,
+    backgroundColor: '#fff',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '600',
+    color: '#111',
   },
   scrollContent: {
     flexGrow: 1,

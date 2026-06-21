@@ -29,35 +29,6 @@ export class SqlitePayloadStore {
     this.currentUserId = userId;
   }
 
-  // Insert observations (used by both BLE and Health Connect)
-  async insertBlePayloads(payloads: any[]): Promise<number> {
-    return this.insertHealthObservations(payloads);
-  }
-
-  async insertHealthObservations(observations: any[]): Promise<number> {
-    const DataModule = getDataModule();
-    if (Platform.OS !== 'android' || !DataModule) {
-      return 0;
-    }
-    try {
-      const formatted = observations.map(obs => ({
-        deviceId: obs.deviceId || obs.device_id || 'healthconnect:android',
-        metricKey: obs.metricType || obs.metric_type || obs.metricKey || obs.metric_type || '',
-        value: typeof obs.value === 'number' ? obs.value :
-               (obs.payload?.value != null ? obs.payload.value :
-               (obs.payload_json && typeof obs.payload_json === 'string' ? JSON.parse(obs.payload_json).value : 0)),
-        unit: obs.unit || '',
-        timestamp: obs.timestamp || obs.captured_at || Date.now(),
-      }));
-      console.log('[SqlitePayloadStore] insertHealthObservations: count=' + formatted.length + ', first=' + JSON.stringify(formatted[0]));
-      const result = await DataModule.upsertHealthObservations(JSON.stringify(formatted));
-      return typeof result === 'number' ? result : 0;
-    } catch (e) {
-      console.warn('[SqlitePayloadStore] insertHealthObservations failed:', e);
-      return 0;
-    }
-  }
-
   async getUnsyncedPayloads(limit: number = 100): Promise<HealthObservationRecord[]> {
     return this.getUnsyncedHealthObservations(limit);
   }
@@ -154,7 +125,7 @@ export class SqlitePayloadStore {
       return (result || [])
         .filter(obs => {
           const ts = obs.capturedAt ?? obs.timestamp;
-          return obs.metricKey === metricType && ts >= since;
+          return obs.metricKey?.toUpperCase() === metricType && ts >= since;
         })
         .sort((a, b) => {
           const aTs = a.capturedAt ?? a.timestamp;
@@ -288,6 +259,29 @@ export class SqlitePayloadStore {
     console.warn('[SqlitePayloadStore] softDeletePayload: not implemented - use Kotlin Native');
   }
 
+  // ─── Reconcile sync helpers (app-sync-refactor.md §4.1–4.3) ───────────────
+
+  async getLastCanonicalSyncAt(): Promise<string | null> {
+    const DataModule = getDataModule();
+    if (Platform.OS !== 'android' || !DataModule) return null;
+    try {
+      return await DataModule.getLastCanonicalSyncAt();
+    } catch (e) {
+      console.warn('[SqlitePayloadStore] getLastCanonicalSyncAt failed:', e);
+      return null;
+    }
+  }
+
+  async setLastCanonicalSyncAt(syncedAt: string): Promise<void> {
+    const DataModule = getDataModule();
+    if (Platform.OS !== 'android' || !DataModule) return;
+    try {
+      await DataModule.setLastCanonicalSyncAt(syncedAt);
+    } catch (e) {
+      console.warn('[SqlitePayloadStore] setLastCanonicalSyncAt failed:', e);
+    }
+  }
+
   // Debug resolution status
   async debugResolutionStatus(daysBack: number = 7): Promise<any> {
     const DataModule = getDataModule();
@@ -330,10 +324,11 @@ export class SqlitePayloadStore {
       
       observations.forEach(obs => {
         if (obs && obs.metricKey) {
-          result.set(obs.metricKey, {
+          const uiKey = obs.metricKey.toUpperCase();
+          result.set(uiKey, {
             device_id: obs.deviceId,
             device_name: null,
-            metric_type: obs.metricKey,
+            metric_type: uiKey,
             payload: { value: parseFloat(obs.value) },
             unit: obs.unit,
             timestamp: obs.timestamp,
@@ -347,11 +342,6 @@ export class SqlitePayloadStore {
     }
     
     return result;
-  }
-
-  // Batch insert (alias for insertBlePayloads)
-  async batchInsert(payloads: any[], _options?: any): Promise<number> {
-    return this.insertBlePayloads(payloads);
   }
 
   // Get aggregated chart data for a metric (for Vitals chart screen)

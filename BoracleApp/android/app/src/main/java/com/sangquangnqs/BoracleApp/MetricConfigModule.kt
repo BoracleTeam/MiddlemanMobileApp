@@ -227,6 +227,9 @@ class MetricConfigModule(private val reactContext: ReactApplicationContext) :
             try {
                 repository.updateAlertConfig(metricKey, isEnabled, alertMin, alertMax)
 
+                // Invalidate native alert cache ngay lập tức — không chờ 60s TTL
+                BleDataRouter.invalidateAlertCache()
+
                 // Emit update event
                 val params = Arguments.createMap().apply {
                     putString("metricKey", metricKey)
@@ -237,7 +240,7 @@ class MetricConfigModule(private val reactContext: ReactApplicationContext) :
                 sendEvent(EVENT_CONFIG_UPDATED, params)
 
                 promise.resolve(true)
-                Log.d(TAG, "updateAlertConfig: $metricKey, enabled=$isEnabled, min=$alertMin, max=$alertMax")
+                Log.d(TAG, "updateAlertConfig: $metricKey, isEnabled=$isEnabled, min=$alertMin, max=$alertMax")
             } catch (e: Exception) {
                 Log.e(TAG, "updateAlertConfig failed for $metricKey", e)
                 promise.reject("UPDATE_ALERT_ERROR", e.message, e)

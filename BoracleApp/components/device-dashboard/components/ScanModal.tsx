@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -17,46 +17,6 @@ export interface DiscoveredDevice {
   name: string;
   rssi?: number;
   serviceUUIDs?: string[];
-}
-
-// Non-BLE IDs to filter out from discovery results
-const NON_BLE_DEVICE_IDS = [
-  'healthconnect:android',
-  'HEALTH_CONNECT',
-  'HEALTH_KIT',
-  'MANUAL_ENTRY',
-  'manual',
-  'healthconnect',
-  'healthkit',
-];
-
-// Health Device Service UUIDs (standard BLE Health Device Profile)
-const HEALTH_SERVICE_UUIDS = [
-  '180d',    // Heart Rate
-  '1822',    // SpO2
-  '1810',    // Blood Pressure
-  '1809',    // Temperature
-  '181a',    // Environmental Sensing
-  '181d',    // Weight Scale
-  '1808',    // Glucose
-];
-
-function isNonBleDevice(device: DiscoveredDevice): boolean {
-  const id = device.id.toLowerCase();
-  const name = device.name?.toLowerCase() || '';
-  return NON_BLE_DEVICE_IDS.some(
-    pattern => id.includes(pattern.toLowerCase()) || name.includes(pattern.toLowerCase())
-  );
-}
-
-// Check if device has health-related services
-function hasHealthServices(device: DiscoveredDevice): boolean {
-  const uuids = device.serviceUUIDs || [];
-  if (uuids.length === 0) return true; // Show devices without UUID data
-  return uuids.some(uuid => {
-    const lower = uuid.toLowerCase();
-    return HEALTH_SERVICE_UUIDS.some(huuid => lower.includes(huuid));
-  });
 }
 
 export interface ScanModalProps {
@@ -86,6 +46,42 @@ export interface ScanModalProps {
 
 const SCAN_DURATION_SECONDS = 5;
 
+// Known GATT health service UUID prefixes (lowercase, partial match)
+const HEALTH_SERVICE_UUIDS = ['180d', '1810', '1809', '181b', '181d', '181a', '1808'];
+
+const HEALTH_NAME_PATTERNS = [
+  /heart/i, /\bhr\b/i, /pulse/i, /oximeter/i, /spo2/i,
+  /blood.?pressure/i, /\bbp\b/i, /glucose/i, /weight/i, /\bscale\b/i,
+  /thermometer/i, /temperature/i, /respiration/i,
+  /health/i, /medical/i, /fitness/i,
+  /polar/i, /withings/i, /omron/i, /garmin/i,
+  /fitbit/i, /xiaomi/i, /huawei/i, /amazfit/i,
+  /\bband\b/i, /\bwatch\b/i, /mi band/i,
+  /vivosmart/i, /fenix/i, /forerunner/i, /venu/i,
+  /haylou/i, /rhythm/i, /beat/i,
+];
+
+function isHealthDevice(device: DiscoveredDevice): boolean {
+  const name = device.name || '';
+  if (!name || name.toLowerCase() === 'unknown') return false;
+  const uuids = (device.serviceUUIDs || []).map(u => u.toLowerCase());
+  if (uuids.some(uuid => HEALTH_SERVICE_UUIDS.some(h => uuid.includes(h)))) return true;
+  return HEALTH_NAME_PATTERNS.some(p => p.test(name));
+}
+
+function getDeviceIcon(device: DiscoveredDevice): keyof typeof MaterialIcons.glyphMap {
+  const name = (device.name || '').toLowerCase();
+  const uuids = (device.serviceUUIDs || []).map(u => u.toLowerCase());
+  if (/heart|pulse|rhythm|beat|polar/.test(name) || uuids.some(u => u.includes('180d'))) return 'favorite';
+  if (/blood.?pressure|omron/.test(name) || uuids.some(u => u.includes('1810'))) return 'bloodtype';
+  if (/spo2|oximeter|oxygen/.test(name)) return 'air';
+  if (/weight|scale|withings/.test(name) || uuids.some(u => u.includes('181d'))) return 'monitor-weight';
+  if (/glucose|sugar/.test(name) || uuids.some(u => u.includes('1808'))) return 'water-drop';
+  if (/thermo|temperature/.test(name) || uuids.some(u => u.includes('1809'))) return 'thermostat';
+  return 'watch';
+}
+
+
 export function ScanModal({
   visible,
   onClose,
@@ -99,7 +95,6 @@ export function ScanModal({
   theme,
   language = 'en',
 }: ScanModalProps) {
-  const [showAllDevices, setShowAllDevices] = useState(false);
   const [localScanning, setLocalScanning] = useState(false);
   const [countdown, setCountdown] = useState(5);
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -108,15 +103,10 @@ export function ScanModal({
 
   const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
-  const displayedDevices = showAllDevices
-    ? discoveredDevices
-    : discoveredDevices.filter(d => {
-        // Filter out non-BLE devices (Health Connect, Health Kit, Manual)
-        if (isNonBleDevice(d)) return false;
-        // Filter to only health-related devices
-        if (!hasHealthServices(d)) return false;
-        return true;
-      });
+  const displayedDevices = useMemo(
+    () => discoveredDevices.filter(isHealthDevice),
+    [discoveredDevices],
+  );
 
   // Start scanning
   const startScanning = () => {
@@ -287,32 +277,6 @@ export function ScanModal({
             </View>
           </View>
 
-          {/* Toggle Show All */}
-          <Pressable
-            style={[
-              styles.toggleBtn,
-              {
-                backgroundColor: showAllDevices ? theme.accent : 'transparent',
-                borderColor: theme.divider,
-              },
-            ]}
-            onPress={() => setShowAllDevices(!showAllDevices)}
-          >
-            <MaterialIcons
-              name={showAllDevices ? 'visibility' : 'visibility-off'}
-              size={16}
-              color={showAllDevices ? '#fff' : theme.textSecondary}
-            />
-            <Text
-              style={[
-                styles.toggleBtnText,
-                { color: showAllDevices ? '#fff' : theme.textSecondary },
-              ]}
-            >
-              {tr('Hiện tất cả', 'Show All')}
-            </Text>
-          </Pressable>
-
           {/* Device List */}
           {displayedDevices.length === 0 ? (
             <View style={styles.emptyContainer}>
@@ -333,7 +297,7 @@ export function ScanModal({
                   onPress={() => onDevicePress(item.id, item)}
                 >
                   <View style={[styles.deviceIcon, { backgroundColor: `${theme.accent}20` }]}>
-                    <MaterialIcons name="watch" size={20} color={theme.accent} />
+                    <MaterialIcons name={getDeviceIcon(item)} size={20} color={theme.accent} />
                   </View>
                   <View style={styles.deviceInfo}>
                     <View style={styles.deviceNameContainer}>
@@ -431,21 +395,6 @@ const styles = StyleSheet.create({
   countdownText: {
     fontSize: 18,
     fontWeight: '800',
-  },
-  toggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 20,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  toggleBtnText: {
-    fontSize: 13,
-    fontWeight: '500',
   },
   emptyContainer: {
     flex: 1,

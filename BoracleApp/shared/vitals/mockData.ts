@@ -6,7 +6,7 @@
 import type { ChartDataPoint, SeriesPoint } from '@/services/chartService';
 import type { MetricKey, MetricRange } from './types';
 import type { BoraclePayload } from '@/domains/ble/adapters/GattRegistry';
-import type { PerSourceBucketPoint } from './[metricKey].tsx';
+import type { PerSourceBucketPoint } from './types';
 
 // 1-day view: 24 hourly buckets from 00:00 local (UTC+7) = 17:00 UTC previous day
 // Today is 2026-05-18 local time

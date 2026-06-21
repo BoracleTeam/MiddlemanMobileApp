@@ -5,11 +5,16 @@ import android.os.Build
 import android.util.Log
 import androidx.work.*
 import com.sangquangnqs.BoracleApp.database.BoracleDatabase
+import com.sangquangnqs.BoracleApp.database.dao.DeviceDao
 import com.sangquangnqs.BoracleApp.database.dao.HealthObservationDao
+import com.sangquangnqs.BoracleApp.database.dao.RawPacketDao
 import com.sangquangnqs.BoracleApp.database.dao.SyncEnvelopeDao
+import com.sangquangnqs.BoracleApp.database.entity.DeviceEntity
 import com.sangquangnqs.BoracleApp.database.entity.HealthObservationEntity
+import com.sangquangnqs.BoracleApp.database.entity.RawPacketEntity
 import com.sangquangnqs.BoracleApp.database.entity.SyncEnvelopeEntity
 import com.sangquangnqs.BoracleApp.healthconnect.HCSyncNotificationHelper
+import com.sangquangnqs.BoracleApp.healthconnect.HCSyncService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -50,8 +55,8 @@ class BackgroundSyncWorker(
         private const val TAG = "BgSyncWorker"
         private const val WORK_NAME = "UnifiedBackgroundSync"
 
-        // Server endpoint
-        private const val SERVER_URL = "http://10.236.167.55:8080/api/processing/ingest/v1"
+        // Fallback server endpoint (overridden by SharedPreferences at runtime)
+        private const val DEFAULT_SERVER_URL = "http://192.168.1.175:8080/api/processing/ingest/v1"
 
         // Batch size
         private const val MAX_RECORDS_PER_SYNC = 500
@@ -76,7 +81,15 @@ class BackgroundSyncWorker(
     private val observationDao: HealthObservationDao by lazy {
         BoracleDatabase.getHealthObservationDao(applicationContext)
     }
-    
+
+    private val rawPacketDao: RawPacketDao by lazy {
+        BoracleDatabase.getRawPacketDao(applicationContext)
+    }
+
+    private val deviceDao: DeviceDao by lazy {
+        BoracleDatabase.getDeviceDao(applicationContext)
+    }
+
     private val envelopeDao: SyncEnvelopeDao by lazy {
         BoracleDatabase.getSyncEnvelopeDao(applicationContext)
     }
@@ -94,6 +107,11 @@ class BackgroundSyncWorker(
         isRunning = true
 
         try {
+            // Android 14+: đọc HC trực tiếp từ background trước khi upload
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                readHealthConnectInBackground()
+            }
+
             // Perform sync
             val result = performSync(userId)
 
@@ -121,6 +139,26 @@ class BackgroundSyncWorker(
                 Log.e(TAG, "Max retries reached, failing")
                 Result.failure()
             }
+        }
+    }
+
+    private suspend fun readHealthConnectInBackground() {
+        try {
+            val hcService = HCSyncService.getInstance(applicationContext)
+            if (!hcService.isHealthConnectAvailable()) {
+                Log.d(TAG, "Android 14+: HC not available, skipping background read")
+                return
+            }
+            if (!hcService.hasBackgroundReadPermission()) {
+                Log.d(TAG, "Android 14+: READ_HEALTH_DATA_IN_BACKGROUND not granted, skipping")
+                return
+            }
+            Log.d(TAG, "Android 14+: Reading Health Connect in background")
+            hcService.readFromHealthConnect(forceRefresh = false)
+            Log.d(TAG, "Android 14+: Background HC read completed")
+        } catch (e: Exception) {
+            // Non-fatal: tiếp tục upload dữ liệu đã có trong SQLite
+            Log.w(TAG, "Android 14+: Background HC read failed (non-fatal): ${e.message}")
         }
     }
 
@@ -192,11 +230,21 @@ class BackgroundSyncWorker(
         if (observations.isEmpty()) return@withContext result
         
         try {
+            // Fetch raw packets for BLE observations before building payload
+            val rawRefs = observations.mapNotNull { it.rawRef }
+            val rawPacketMap: Map<String, RawPacketEntity> = if (rawRefs.isNotEmpty()) {
+                rawPacketDao.getByIds(rawRefs).associateBy { it.rawPacketId }
+            } else emptyMap()
+
+            // Fetch device info for accurate manufacturer/model in payload
+            val deviceId = observations.firstOrNull()?.deviceId
+            val deviceEntity: DeviceEntity? = if (deviceId != null) deviceDao.getByDeviceId(deviceId) else null
+
             // Build payload theo payload.json format
-            val payload = buildPayload(observations, userId, source)
+            val payload = buildPayload(observations, userId, source, rawPacketMap, deviceEntity)
 
             Log.d(TAG, "=== UPLOAD PAYLOAD ===")
-            Log.d(TAG, "Source: $source, Records: ${observations.size}")
+            Log.d(TAG, "Source: $source, Records: ${observations.size}, RawPackets: ${rawPacketMap.size}")
 
             // Log payload (truncate if too long)
             val truncatedPayload = if (payload.length > 2000) {
@@ -209,14 +257,19 @@ class BackgroundSyncWorker(
 
             // Upload to server
             val success = uploadToServer(payload)
-            
+
             if (success) {
-                // Mark as synced
+                // Mark observations as synced
                 observationDao.markSynced(observations.map { it.observationId })
-                
+
+                // Mark raw packets as synced so cleanup job can delete them
+                if (rawRefs.isNotEmpty()) {
+                    rawPacketDao.markSynced(rawRefs)
+                }
+
                 // Save envelope
                 saveEnvelope(observations, userId)
-                
+
                 result.syncedCount = observations.size
                 Log.d(TAG, "Synced ${observations.size} $source records")
             } else {
@@ -236,7 +289,9 @@ class BackgroundSyncWorker(
     private fun buildPayload(
         observations: List<HealthObservationEntity>,
         userId: String,
-        source: String
+        source: String,
+        rawPacketMap: Map<String, RawPacketEntity> = emptyMap(),
+        deviceEntity: DeviceEntity? = null
     ): String {
         val envelopeId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
@@ -281,21 +336,21 @@ class BackgroundSyncWorker(
                 "HEALTH_CONNECT" -> "HEALTH_CONNECT"
                 "HEALTH_KIT" -> "HEALTH_KIT"
                 "MANUAL" -> "MANUAL"
-                "BLE" -> "BLE_HEART_RATE_MONITOR"
+                "BLE" -> deviceEntity?.deviceType ?: "BLE_UNKNOWN"
                 else -> "UNKNOWN"
             })
             put("manufacturer", when (source) {
                 "HEALTH_CONNECT" -> "Google"
                 "HEALTH_KIT" -> "Apple"
                 "MANUAL" -> "Manual"
-                "BLE" -> "Unknown"
+                "BLE" -> deviceEntity?.manufacturer ?: "Unknown"
                 else -> "Unknown"
             })
             put("model", when (source) {
                 "HEALTH_CONNECT" -> "Health Connect"
                 "HEALTH_KIT" -> "Apple Health"
                 "MANUAL" -> "Manual Entry"
-                "BLE" -> "BLE Device"
+                "BLE" -> deviceEntity?.name ?: "BLE Device"
                 else -> "Unknown"
             })
         })
@@ -313,7 +368,10 @@ class BackgroundSyncWorker(
                 put("value", obs.value.toDoubleOrNull() ?: 0.0)
                 put("unit", obs.unit ?: "UNKNOWN")
                 put("capturedAt", iso8601Format.format(Date(obs.capturedAt)))
-                obs.rawRef?.let { put("rawRef", it) }
+                obs.rawRef?.let { rawRef ->
+                    val rawPacket = rawPacketMap[rawRef]
+                    if (rawPacket != null) put("rawRef", "base64:${rawPacket.payload}")
+                }
                 put("source", obsSource)
                 put("valueSource", when (obsSource) {
                     "HEALTH_CONNECT" -> "system_api"
@@ -329,12 +387,8 @@ class BackgroundSyncWorker(
                     "BLE" -> "SENSOR"
                     else -> "UNKNOWN"
                 })
-                put("dataQuality", when (obsSource) {
-                    "HEALTH_CONNECT", "HEALTH_KIT" -> "HIGH"
-                    "MANUAL" -> "MEDIUM"
-                    "BLE" -> "HIGH"
-                    else -> "UNKNOWN"
-                })
+                put("confidenceScore", obs.confidenceScore)
+                obs.sourcePackage?.let { put("sourceApp", it) }
             }
             observationsArray.put(obsJson)
         }
@@ -372,7 +426,7 @@ class BackgroundSyncWorker(
         try {
             Log.d(TAG, "Uploading to server...")
 
-            val url = URL(SERVER_URL)
+            val url = URL(getServerUrl())
             connection = url.openConnection() as HttpURLConnection
 
             connection.requestMethod = "POST"
@@ -410,9 +464,6 @@ class BackgroundSyncWorker(
         }
     }
 
-    /**
-     * Đọc token từ SharedPreferences (được lưu bởi JS khi login)
-     */
     private fun getStoredToken(): String? {
         return try {
             val prefs = applicationContext.getSharedPreferences("boracle_sync_prefs", Context.MODE_PRIVATE)
@@ -420,6 +471,20 @@ class BackgroundSyncWorker(
         } catch (e: Exception) {
             Log.e(TAG, "Error reading stored token", e)
             null
+        }
+    }
+
+    /**
+     * Đọc server URL từ SharedPreferences (được set bởi JS khi user thay đổi trong settings).
+     * Fall back về DEFAULT_SERVER_URL nếu chưa được set.
+     */
+    private fun getServerUrl(): String {
+        return try {
+            val prefs = applicationContext.getSharedPreferences("boracle_sync_prefs", Context.MODE_PRIVATE)
+            prefs.getString("server_url", null) ?: DEFAULT_SERVER_URL
+        } catch (e: Exception) {
+            Log.e(TAG, "Error reading server URL", e)
+            DEFAULT_SERVER_URL
         }
     }
 

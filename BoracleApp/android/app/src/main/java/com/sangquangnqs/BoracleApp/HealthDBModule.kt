@@ -374,4 +374,14 @@ class HealthDBModule(private val reactContext: ReactApplicationContext) :
         sendEvent(EVENT_DB_UPDATED, params)
         Log.d(TAG, "DB_UPDATED event emitted (source=$source, obs=$obsCount)")
     }
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+        // Required for NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+        // Required for NativeEventEmitter
+    }
 }

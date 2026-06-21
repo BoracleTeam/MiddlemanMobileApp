@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 
 import { requestForgotPasswordOtp, resetPasswordWithOtp } from '../services/authService';
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 
 type Step = 'email' | 'reset';
 
@@ -22,6 +23,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_RE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
 
 export default function ForgotPasswordScreen() {
+  const { t } = useAppPreferences();
   const params = useLocalSearchParams<{ email?: string }>();
   const initialEmail = typeof params.email === 'string' ? params.email : '';
 
@@ -40,7 +42,7 @@ export default function ForgotPasswordScreen() {
   const handleRequestOtp = async () => {
     setError(null);
     if (!EMAIL_RE.test(normalizedEmail)) {
-      setError('Please enter a valid email address.');
+      setError(t('auth.forgotPassword.error.invalidEmail'));
       return;
     }
 
@@ -49,9 +51,9 @@ export default function ForgotPasswordScreen() {
       const response = await requestForgotPasswordOtp({ email: normalizedEmail });
       setOtpExpiryMinutes(response.otpExpiresInMinutes);
       setStep('reset');
-      Alert.alert('Check your email', response.message || 'OTP sent for password reset.');
+      Alert.alert(t('auth.forgotPassword.success.otpSentTitle'), response.message || t('auth.forgotPassword.success.otpSentMessage'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to request reset OTP.');
+      setError(err instanceof Error ? err.message : t('auth.forgotPassword.error.sendOtpFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -60,15 +62,15 @@ export default function ForgotPasswordScreen() {
   const handleResetPassword = async () => {
     setError(null);
     if (!/^[0-9]{6}$/.test(otpCode.trim())) {
-      setError('OTP must be 6 digits.');
+      setError(t('auth.forgotPassword.error.invalidOtp'));
       return;
     }
     if (!PASSWORD_RE.test(newPassword)) {
-      setError('Password must be 8+ chars, include upper, lower, number, and special char.');
+      setError(t('auth.forgotPassword.error.weakPassword'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError(t('auth.forgotPassword.error.passwordMismatch'));
       return;
     }
 
@@ -79,14 +81,14 @@ export default function ForgotPasswordScreen() {
         otpCode: otpCode.trim(),
         newPassword,
       });
-      Alert.alert('Password reset', response.message || 'Password reset successful.', [
+      Alert.alert(t('auth.forgotPassword.success.resetTitle'), response.message || t('auth.forgotPassword.success.resetMessage'), [
         {
-          text: 'Sign in',
+          text: t('auth.forgotPassword.success.signIn'),
           onPress: () => router.replace({ pathname: '/signin', params: { email: normalizedEmail } }),
         },
       ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+      setError(err instanceof Error ? err.message : t('auth.forgotPassword.error.resetFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -97,8 +99,8 @@ export default function ForgotPasswordScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.keyboardView}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 10}
+      behavior="padding"
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}
     >
       <ScrollView
         style={styles.container}
@@ -115,21 +117,23 @@ export default function ForgotPasswordScreen() {
           <View style={styles.iconWrap}>
             <Ionicons name="key-outline" size={34} color="#00008B" />
           </View>
-          <Text style={styles.title}>Forgot Password?</Text>
+          <Text style={styles.title}>{t('auth.forgotPassword.title')}</Text>
           <Text style={styles.subtitle}>
             {step === 'email'
-              ? 'Enter your account email and we will send a reset OTP.'
-              : `Enter the OTP${otpExpiryMinutes ? ` sent within ${otpExpiryMinutes} minutes` : ''} and choose a new password.`}
+              ? t('auth.forgotPassword.subtitleEmail')
+              : (otpExpiryMinutes
+                ? t('auth.forgotPassword.subtitleResetWithExpiry').replace('{n}', String(otpExpiryMinutes))
+                : t('auth.forgotPassword.subtitleReset'))}
           </Text>
         </View>
 
         <View style={styles.form}>
-          <Text style={styles.label}>Email</Text>
+          <Text style={styles.label}>{t('auth.forgotPassword.emailLabel')}</Text>
           <View style={styles.inputContainer}>
             <Ionicons name="mail-outline" size={20} color="#999" style={styles.inputIcon} />
             <TextInput
               style={styles.input}
-              placeholder="Enter your email"
+              placeholder={t('auth.forgotPassword.emailPlaceholder')}
               placeholderTextColor="#999"
               value={email}
               onChangeText={setEmail}
@@ -141,12 +145,12 @@ export default function ForgotPasswordScreen() {
 
           {step === 'reset' && (
             <>
-              <Text style={styles.label}>OTP Code</Text>
+              <Text style={styles.label}>{t('auth.forgotPassword.otpLabel')}</Text>
               <View style={styles.inputContainer}>
                 <Ionicons name="shield-checkmark-outline" size={20} color="#999" style={styles.inputIcon} />
                 <TextInput
                   style={styles.input}
-                  placeholder="6-digit OTP"
+                  placeholder={t('auth.forgotPassword.otpPlaceholder')}
                   placeholderTextColor="#999"
                   value={otpCode}
                   onChangeText={(text) => setOtpCode(text.replace(/\D/g, '').slice(0, 6))}
@@ -155,12 +159,12 @@ export default function ForgotPasswordScreen() {
                 />
               </View>
 
-              <Text style={styles.label}>New Password</Text>
+              <Text style={styles.label}>{t('auth.forgotPassword.newPasswordLabel')}</Text>
               <View style={styles.inputContainer}>
                 <Ionicons name="lock-closed-outline" size={20} color="#999" style={styles.inputIcon} />
                 <TextInput
                   style={styles.input}
-                  placeholder="Enter new password"
+                  placeholder={t('auth.forgotPassword.newPasswordPlaceholder')}
                   placeholderTextColor="#999"
                   value={newPassword}
                   onChangeText={setNewPassword}
@@ -172,12 +176,12 @@ export default function ForgotPasswordScreen() {
                 </TouchableOpacity>
               </View>
 
-              <Text style={styles.label}>Confirm Password</Text>
+              <Text style={styles.label}>{t('auth.forgotPassword.confirmPasswordLabel')}</Text>
               <View style={styles.inputContainer}>
                 <Ionicons name="lock-closed-outline" size={20} color="#999" style={styles.inputIcon} />
                 <TextInput
                   style={styles.input}
-                  placeholder="Confirm new password"
+                  placeholder={t('auth.forgotPassword.confirmPasswordPlaceholder')}
                   placeholderTextColor="#999"
                   value={confirmPassword}
                   onChangeText={setConfirmPassword}
@@ -199,13 +203,13 @@ export default function ForgotPasswordScreen() {
             {isSubmitting ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
-              <Text style={styles.primaryButtonText}>{step === 'email' ? 'SEND OTP' : 'RESET PASSWORD'}</Text>
+              <Text style={styles.primaryButtonText}>{step === 'email' ? t('auth.forgotPassword.sendOtpButton') : t('auth.forgotPassword.resetButton')}</Text>
             )}
           </TouchableOpacity>
 
           {step === 'reset' && (
             <TouchableOpacity style={styles.secondaryButton} onPress={handleRequestOtp} disabled={isSubmitting}>
-              <Text style={styles.secondaryButtonText}>Resend OTP</Text>
+              <Text style={styles.secondaryButtonText}>{t('auth.forgotPassword.resendOtp')}</Text>
             </TouchableOpacity>
           )}
 
@@ -213,7 +217,7 @@ export default function ForgotPasswordScreen() {
             style={styles.signInButton}
             onPress={() => router.replace({ pathname: '/signin', params: { email: normalizedEmail } })}
           >
-            <Text style={styles.signInText}>Back to Sign In</Text>
+            <Text style={styles.signInText}>{t('auth.forgotPassword.backToSignIn')}</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>

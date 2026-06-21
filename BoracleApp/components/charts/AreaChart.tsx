@@ -4,6 +4,7 @@
  */
 
 import { useFont, Path, Skia } from "@shopify/react-native-skia";
+import { ChartSkeleton } from './ChartSkeleton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CartesianChart, Line, Scatter } from 'victory-native';
@@ -139,6 +140,9 @@ export const AreaChart: React.FC<AreaChartProps> = ({
   // Chart bounds
   const [measuredChartWidth, setMeasuredChartWidth] = useState<number>(computedChartWidth);
   const [chartLeftOffset, setChartLeftOffset] = useState<number>(0);
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const [chartBoundsY, setChartBoundsY] = useState({ top: 10, bottom: chartHeight + 20 });
+  const [boundsLeft, setBoundsLeft] = useState(35);
 
   // Track touch start for tap vs scroll detection
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
@@ -201,8 +205,7 @@ export const AreaChart: React.FC<AreaChartProps> = ({
   // Get tooltip label for a slot index
   const getTooltipLabel = (slot: number): string => {
     if (tooltipLabels && tooltipLabels.length > 0) {
-      const labelIndex = Math.round((slot / (data.length - 1)) * (tooltipLabels.length - 1));
-      return tooltipLabels[Math.max(0, Math.min(labelIndex, tooltipLabels.length - 1))] || `Slot ${slot}`;
+      return tooltipLabels[Math.min(slot, tooltipLabels.length - 1)] || `Slot ${slot}`;
     }
     return `Slot ${slot}`;
   };
@@ -211,6 +214,23 @@ export const AreaChart: React.FC<AreaChartProps> = ({
   const chartData = useMemo(() => {
     return data.map(d => ({ x: d.hourSlot, value: d.value }));
   }, [data]);
+
+  // Y-axis tick values for the sticky overlay
+  const yTickValues = useMemo(() => {
+    const result: number[] = [];
+    for (let i = 0; i < yTickCount; i++) {
+      result.push(yDomainMin + (i / (yTickCount - 1)) * (yDomainMax - yDomainMin));
+    }
+    return result;
+  }, [yDomainMin, yDomainMax, yTickCount]);
+
+  const yPixelFor = (value: number) => {
+    const pct = (value - yDomainMin) / (yDomainMax - yDomainMin);
+    return chartBoundsY.bottom - pct * (chartBoundsY.bottom - chartBoundsY.top);
+  };
+
+  const formatYTick = (value: number): string =>
+    value % 1 === 0 ? String(Math.round(value)) : value.toFixed(1);
 
   // Handle touch start
   const handleTouchStart = (e: any) => {
@@ -228,7 +248,7 @@ export const AreaChart: React.FC<AreaChartProps> = ({
       const deltaX = Math.abs(e.nativeEvent.pageX - touchStartX);
       if (deltaX < 15) {
         const locationX = e.nativeEvent.locationX;
-        const dataX = locationX - chartLeftOffset;
+        const dataX = locationX + scrollOffset - chartLeftOffset;
         const actualSlotWidth = measuredChartWidth / totalSlots;
         const rawSlot = Math.floor(dataX / actualSlotWidth);
         const slot = Math.min(Math.max(rawSlot, 0), data.length - 1);
@@ -243,6 +263,7 @@ export const AreaChart: React.FC<AreaChartProps> = ({
       setTouchStartX(null);
     }
   };
+
 
   return (
     <View style={[styles.container, { backgroundColor }]}>
@@ -294,13 +315,13 @@ export const AreaChart: React.FC<AreaChartProps> = ({
       </View>
 
       {/* Chart with Horizontal Scroll */}
-      <View style={styles.chartWrapper}>
-        <ScrollView
+      <View style={[styles.chartWrapper, { position: 'relative' }]}>
+        {!font ? <ChartSkeleton height={chartHeight} isDark={isDark} /> : <ScrollView
           horizontal
           showsHorizontalScrollIndicator={true}
           bounces={true}
           scrollEventThrottle={16}
-          onScroll={(e) => {}}
+          onScroll={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           contentContainerStyle={{ paddingHorizontal: 0 }}
@@ -325,8 +346,10 @@ export const AreaChart: React.FC<AreaChartProps> = ({
                   return `${val}`;
                 },
               }}
-              yAxis={[{ font, tickCount: yTickCount, labelColor: '#94a3b8', lineWidth: 0 }]}
+              yAxis={[{ font, tickCount: yTickCount, labelColor: 'transparent', lineWidth: 0 }]}
               onChartBoundsChange={(bounds) => {
+                setChartBoundsY({ top: bounds.top, bottom: bounds.bottom });
+                setBoundsLeft(bounds.left);
                 setMeasuredChartWidth(bounds.right - bounds.left);
                 setChartLeftOffset(bounds.left);
               }}
@@ -419,7 +442,38 @@ export const AreaChart: React.FC<AreaChartProps> = ({
               }}
             </CartesianChart>
           </View>
-        </ScrollView>
+        </ScrollView>}
+
+        {/* Sticky Y-axis overlay — sits on top of ScrollView, doesn't scroll */}
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: boundsLeft + 2,
+            height: chartHeight + 50,
+          }}
+        >
+          <View style={{ ...StyleSheet.absoluteFillObject, backgroundColor }} />
+          {yTickValues.map((tick) => (
+            <Text
+              key={String(tick)}
+              style={{
+                position: 'absolute',
+                top: yPixelFor(tick) - 6,
+                left: 0,
+                right: 4,
+                textAlign: 'right',
+                fontSize: 10,
+                color: '#94a3b8',
+                fontWeight: '600',
+              }}
+            >
+              {formatYTick(tick)}
+            </Text>
+          ))}
+        </View>
       </View>
 
       {/* Pill Tooltip - 1 viên */}

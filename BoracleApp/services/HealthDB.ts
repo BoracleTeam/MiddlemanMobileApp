@@ -14,7 +14,7 @@
  * - Health Connect Sync
  */
 
-import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+import { NativeModules, DeviceEventEmitter, Platform } from 'react-native';
 
 // ============================================================================
 // Types
@@ -112,26 +112,8 @@ function getHealthDBModule(): HealthDBModuleInterface | undefined {
 // Event Emitter
 // ============================================================================
 
-let eventEmitter: NativeEventEmitter | null = null;
 const DB_UPDATED_EVENT = 'com.sangquangnqs.HealthDB.DB_UPDATED';
 const listeners = new Map<string, Set<(event: DBUpdatedEvent) => void>>();
-
-function getEventEmitter(): NativeEventEmitter | null {
-  if (eventEmitter) return eventEmitter;
-
-  if (Platform.OS !== 'android') return null;
-
-  const module = NativeModules.HealthDBModule;
-  if (!module || !(module as any).addListener) return null;
-
-  try {
-    eventEmitter = new NativeEventEmitter(module);
-    return eventEmitter;
-  } catch (e) {
-    console.log('[HealthDB] Event emitter not available - DB_UPDATED events will not be received');
-    return null;
-  }
-}
 
 // ============================================================================
 // API Functions
@@ -283,34 +265,29 @@ let subscriptionRef: { remove: () => void } | null = null;
  *   unsubscribe();
  */
 export function subscribeToDBUpdated(callback: DBUpdatedListener): () => void {
-  const tag = `db_updated_${Date.now()}`;
-
   if (!listeners.has(DB_UPDATED_EVENT)) {
     listeners.set(DB_UPDATED_EVENT, new Set());
   }
   listeners.get(DB_UPDATED_EVENT)!.add(callback);
 
-  // Setup native subscription only once
-  if (!subscriptionRef) {
-    const emitter = getEventEmitter();
-    if (emitter) {
-      console.info('[HealthDB] Setting up native DB_UPDATED listener');
-      subscriptionRef = emitter.addListener(DB_UPDATED_EVENT, (event: DBUpdatedEvent) => {
-        console.info('[HealthDB] DB_UPDATED event received from native:', event);
-        const callbacks = listeners.get(DB_UPDATED_EVENT);
-        if (callbacks) {
-          callbacks.forEach(cb => {
-            try {
-              cb(event);
-            } catch (e) {
-              console.error('[HealthDB] DB_UPDATED listener error:', e);
-            }
-          });
-        }
-      });
-    } else {
-      console.warn('[HealthDB] Failed to create event emitter - DB_UPDATED events will not be received');
-    }
+  // Setup native subscription only once using DeviceEventEmitter.
+  // HealthDBModule emits via RCTDeviceEventEmitter, so DeviceEventEmitter
+  // works without requiring addListener/@ReactMethod on the module.
+  if (!subscriptionRef && Platform.OS === 'android') {
+    console.info('[HealthDB] Setting up native DB_UPDATED listener');
+    subscriptionRef = DeviceEventEmitter.addListener(DB_UPDATED_EVENT, (event: DBUpdatedEvent) => {
+      console.info('[HealthDB] DB_UPDATED event received from native:', event);
+      const callbacks = listeners.get(DB_UPDATED_EVENT);
+      if (callbacks) {
+        callbacks.forEach(cb => {
+          try {
+            cb(event);
+          } catch (e) {
+            console.error('[HealthDB] DB_UPDATED listener error:', e);
+          }
+        });
+      }
+    });
   }
 
   // Return unsubscribe function

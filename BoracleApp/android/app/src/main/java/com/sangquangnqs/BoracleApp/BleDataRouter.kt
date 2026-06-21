@@ -1,11 +1,15 @@
 package com.sangquangnqs.BoracleApp
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.sangquangnqs.BoracleApp.ble.ParsedMetric
+import com.sangquangnqs.BoracleApp.database.BoracleDatabase
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.flow.internal.ChannelFlow
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * BleDataRouter - Singleton shared between BLE Foreground Service and BleModule
@@ -44,6 +48,147 @@ object BleDataRouter {
     )
 
     var config = BleConfig()
+
+    // ═════════════════════════════════════════════════════════════════════════════
+    // Alert Threshold Checking
+    // ═════════════════════════════════════════════════════════════════════════════
+
+    /** Được inject bởi BleForegroundService.onCreate() */
+    var applicationContext: Context? = null
+
+    /** Lookup tên thiết bị từ service để hiển thị trong notification */
+    var deviceNameLookup: ((deviceId: String) -> String?)? = null
+
+    private data class AlertConfig(val isEnabled: Boolean, val min: Double?, val max: Double?)
+    private val alertCache = ConcurrentHashMap<String, AlertConfig>()
+    @Volatile private var lastCacheRefreshTime = 0L
+    private const val ALERT_CACHE_TTL_MS = 60_000L
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Metric definitions — ONE place để thêm/sửa metric.
+    //
+    // METRIC_ALIASES  : parser output / raw key → normalized DB key
+    // ALERT_DEFS      : normalized key → (displayName, formatValue, cooldownMs)
+    //
+    // Thêm metric mới: thêm entry vào cả 2 map, không cần sửa chỗ nào khác.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private data class MetricAlertDef(
+        val displayName: String,
+        val formatValue: (Double) -> String,
+        val cooldownMs: Long = AlertNotificationHelper.DEFAULT_COOLDOWN_MS
+    )
+
+    private val METRIC_ALIASES: Map<String, String> = mapOf(
+        // Heart rate
+        "HEART_RATE"              to "heart_rate",
+        "HEARTRATE"               to "heart_rate",
+        "HR"                      to "heart_rate",
+        // SpO2
+        "SPO2"                    to "spo2",
+        "OXYGEN_SATURATION"       to "spo2",
+        "OXYGEN"                  to "spo2",
+        // Temperature
+        "TEMPERATURE"             to "body_temperature",
+        "BODY_TEMPERATURE"        to "body_temperature",
+        "SKIN_TEMPERATURE"        to "body_temperature",
+        // Blood pressure
+        "BLOOD_PRESSURE_SYSTOLIC" to "blood_pressure_systolic",
+        "SYSTOLIC"                to "blood_pressure_systolic",
+        "BLOOD_PRESSURE_DIASTOLIC" to "blood_pressure_diastolic",
+        "DIASTOLIC"               to "blood_pressure_diastolic",
+        // Respiration
+        "RESPIRATORY_RATE"        to "respiratory_rate",
+        "RESPIRATION_RATE"        to "respiratory_rate",
+        // Battery
+        "BATTERY"                 to "battery",
+        // Glucose
+        "BLOOD_GLUCOSE"           to "blood_glucose",
+        "GLUCOSE"                 to "blood_glucose"
+    )
+
+    private val ALERT_DEFS: Map<String, MetricAlertDef> = mapOf(
+        "heart_rate"               to MetricAlertDef("Nhịp tim",            { "${it.toInt()} bpm" }),
+        "spo2"                     to MetricAlertDef("SpO2",                 { "${it.toInt()}%" }),
+        "body_temperature"         to MetricAlertDef("Nhiệt độ",             { "${"%.1f".format(it)}°C" }),
+        "blood_pressure_systolic"  to MetricAlertDef("Huyết áp tâm thu",     { "${it.toInt()} mmHg" }),
+        "blood_pressure_diastolic" to MetricAlertDef("Huyết áp tâm trương",  { "${it.toInt()} mmHg" }),
+        "respiratory_rate"         to MetricAlertDef("Nhịp thở",             { "${it.toInt()} lần/phút" }),
+        "battery"                  to MetricAlertDef("Pin thiết bị",         { "${it.toInt()}%" },
+                                                     cooldownMs = 30 * 60 * 1000L),
+        "blood_glucose"            to MetricAlertDef("Đường huyết",          { "${"%.1f".format(it)} mmol/L" })
+    )
+
+    private fun normalizeMetricKey(key: String): String =
+        METRIC_ALIASES[key.uppercase()] ?: key.lowercase()
+
+    /** Buộc refresh cache ngay lập tức (gọi sau khi user thay đổi alert config). */
+    fun invalidateAlertCache() {
+        lastCacheRefreshTime = 0L
+        Log.d(TAG, "Alert cache invalidated — will refresh on next metric")
+    }
+
+    /** Load tất cả config có isAlertEnabled=true từ DB vào cache. */
+    private suspend fun refreshAlertCacheIfNeeded() {
+        val ctx = applicationContext ?: run {
+            Log.w(TAG, "checkAlert: applicationContext is null — BleDataRouter not initialized by service yet")
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastCacheRefreshTime < ALERT_CACHE_TTL_MS) return
+        lastCacheRefreshTime = now // optimistic — tránh nhiều coroutine cùng refresh
+        withContext(Dispatchers.IO) {
+            try {
+                val dao = BoracleDatabase.getMetricConfigDao(ctx)
+                val allConfigs = dao.getAll()
+                Log.d(TAG, "DB total rows=${allConfigs.size}: ${allConfigs.map { "${it.metricKey}:enabled=${it.isAlertEnabled}:min=${it.alertMin}:max=${it.alertMax}" }}")
+                val configs = dao.getAlertEnabledConfigs()
+                alertCache.clear()
+                // Normalize key khi lưu cache để lookup luôn khớp dù DB lưu upper/lowercase
+                configs.forEach { cfg ->
+                    val normalizedKey = normalizeMetricKey(cfg.metricKey)
+                    alertCache[normalizedKey] = AlertConfig(cfg.isAlertEnabled, cfg.alertMin, cfg.alertMax)
+                }
+                Log.d(TAG, "Alert cache refreshed: ${alertCache.size} active configs → ${alertCache.keys.toList()}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to refresh alert cache", e)
+            }
+        }
+    }
+
+    /** Kiểm tra ngưỡng và bắn notification nếu cần. Suspend — gọi trong coroutine context. */
+    private suspend fun checkAndFireAlert(deviceId: String, metricKey: String, value: Double) {
+        val ctx = applicationContext ?: return
+        refreshAlertCacheIfNeeded()
+        val key = normalizeMetricKey(metricKey)
+        val alertConfig = alertCache[key]
+        Log.d(TAG, "checkAlert: $metricKey($key)=$value | cacheSize=${alertCache.size} config=$alertConfig")
+        if (alertConfig == null || !alertConfig.isEnabled) return
+        val def = ALERT_DEFS[key] ?: run {
+            Log.w(TAG, "checkAlert: no MetricAlertDef for '$key' — add entry to ALERT_DEFS in BleDataRouter")
+            return
+        }
+        val threshold = when {
+            alertConfig.max != null && value > alertConfig.max -> alertConfig.max
+            alertConfig.min != null && value < alertConfig.min -> alertConfig.min
+            else -> { Log.d(TAG, "checkAlert: $key=$value in range - no alert"); return }
+        }
+        val isAboveMax = threshold == alertConfig.max
+        val deviceName = deviceNameLookup?.invoke(deviceId)?.ifEmpty { "…${deviceId.takeLast(5)}" }
+            ?: "…${deviceId.takeLast(5)}"
+        val direction = if (isAboveMax) "vượt ngưỡng tối đa ${def.formatValue(threshold)}"
+                        else "dưới ngưỡng tối thiểu ${def.formatValue(threshold)}"
+
+        Log.i(TAG, "ALERT: $key=$value ${if (isAboveMax) ">" else "<"} $threshold")
+        AlertNotificationHelper.fire(
+            context    = ctx,
+            cooldownKey = "$deviceId/$key",
+            notifId    = 3000 + abs((deviceId + key).hashCode()) % 1000,
+            title      = "Cảnh báo ${def.displayName}",
+            body       = "[${java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}] $deviceName: ${def.formatValue(value)} - $direction",
+            cooldownMs = def.cooldownMs
+        )
+    }
 
     // ═════════════════════════════════════════════════════════════════════════════
     // Live Data Flow (Branch 1 - UI)
@@ -116,7 +261,8 @@ object BleDataRouter {
         val rawRef: String?,
         val envelopeId: String? = null,
         val syncStatus: Int = 0,
-        val createdAt: Long = System.currentTimeMillis()
+        val createdAt: Long = System.currentTimeMillis(),
+        val qualityScore: Float? = null
     )
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -171,7 +317,7 @@ object BleDataRouter {
             
             if (filtered.isValid) {
                 // Y-SPLIT: Send to both branches
-                
+
                 // Branch 1: Live UI (throttled by SharedFlow)
                 _liveMetricsFlow.emit(
                     LiveMetric(
@@ -183,7 +329,10 @@ object BleDataRouter {
                         rawRef = rawRefMap.keys.elementAtOrNull(rawRefIndex)
                     )
                 )
-                
+
+                // Branch 3: Alert check (non-blocking, cooldown handled inside)
+                checkAndFireAlert(deviceId, metricKey, value)
+
                 // Branch 2: Storage Buffer
                 synchronized(bufferLock) {
                     observationBuffer.add(
@@ -195,7 +344,8 @@ object BleDataRouter {
                             unit = unit,
                             capturedAt = timestamp,
                             rawRef = rawRefMap.keys.elementAtOrNull(rawRefIndex),
-                            createdAt = System.currentTimeMillis()
+                            createdAt = System.currentTimeMillis(),
+                            qualityScore = null  // decodedMetrics path không có BLE flags
                         )
                     )
                     
@@ -221,7 +371,7 @@ object BleDataRouter {
     }
 
     /**
-     * Alternative entry: direct observation (already decoded, no raw packet)
+     * Alternative entry: direct observation (already decoded, with optional raw packet)
      */
     fun processObservation(
         deviceId: String,
@@ -229,19 +379,40 @@ object BleDataRouter {
         value: Double,
         unit: String?,
         timestamp: Long,
-        rawRef: String? = null
+        rawBytes: ByteArray? = null
     ) {
         CoroutineScope(Dispatchers.Default).launch {
             val filtered = applyNoiseFilter(deviceId, metricKey, value, unit, timestamp)
-            
+
             if (filtered.isValid) {
+                // Generate raw ref if raw bytes provided
+                val rawRef: String? = if (rawBytes != null) {
+                    val ref = UUID.randomUUID().toString()
+                    // Buffer raw packet
+                    val base64Payload = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                    val rawPacket = BufferedRawPacket(
+                        rawPacketId = ref,
+                        deviceId = deviceId,
+                        payload = base64Payload,
+                        encoding = "base64",
+                        capturedAt = timestamp
+                    )
+                    synchronized(bufferLock) {
+                        rawPacketBuffer.add(rawPacket)
+                    }
+                    ref
+                } else null
+
                 // Y-SPLIT
-                
+
                 // Branch 1: Live UI
                 _liveMetricsFlow.emit(
                     LiveMetric(deviceId, metricKey, value, unit, timestamp, rawRef)
                 )
-                
+
+                // Branch 3: Alert check
+                checkAndFireAlert(deviceId, metricKey, value)
+
                 // Branch 2: Storage Buffer
                 synchronized(bufferLock) {
                     observationBuffer.add(
@@ -255,11 +426,79 @@ object BleDataRouter {
                             createdAt = System.currentTimeMillis()
                         )
                     )
-                    
+
                     if (observationBuffer.size >= config.bufferSize) {
                         flushBuffersInternal()
                     }
                     startBufferTimer()
+                }
+            }
+        }
+    }
+
+    /**
+     * Entry point for multiple metrics from ONE raw packet
+     * - Creates 1 rawRef for the entire packet
+     * - Multiple observations share the same rawRef
+     */
+    fun processMetricsWithRaw(
+        deviceId: String,
+        rawBytes: ByteArray,
+        metrics: List<ParsedMetric>,
+        timestamp: Long
+    ) {
+        CoroutineScope(Dispatchers.Default).launch {
+            // Create 1 rawRef for this packet
+            val rawRef = UUID.randomUUID().toString()
+            val base64Payload = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+            val rawPacket = BufferedRawPacket(
+                rawPacketId = rawRef,
+                deviceId = deviceId,
+                payload = base64Payload,
+                encoding = "base64",
+                capturedAt = timestamp
+            )
+
+            synchronized(bufferLock) {
+                // Buffer raw packet ONCE
+                rawPacketBuffer.add(rawPacket)
+            }
+
+            // Process each metric - all share same rawRef
+            for (metric in metrics) {
+                val filtered = applyNoiseFilter(deviceId, metric.type, metric.value.toDouble(), metric.unit, timestamp)
+
+                if (filtered.isValid) {
+                    // Y-SPLIT
+
+                    // Branch 1: Live UI
+                    _liveMetricsFlow.emit(
+                        LiveMetric(deviceId, metric.type, metric.value.toDouble(), metric.unit, timestamp, rawRef)
+                    )
+
+                    // Branch 3: Alert check
+                    checkAndFireAlert(deviceId, metric.type, metric.value.toDouble())
+
+                    // Branch 2: Storage Buffer
+                    synchronized(bufferLock) {
+                        observationBuffer.add(
+                            BufferedObservation(
+                                deviceId = deviceId,
+                                metricKey = metric.type,
+                                value = metric.value.toString(),
+                                unit = metric.unit,
+                                capturedAt = timestamp,
+                                rawRef = rawRef,
+                                createdAt = System.currentTimeMillis(),
+                                qualityScore = metric.qualityScore
+                            )
+                        )
+
+                        if (observationBuffer.size >= config.bufferSize) {
+                            flushBuffersInternal()
+                        }
+                        startBufferTimer()
+                    }
                 }
             }
         }

@@ -56,7 +56,6 @@ fun scheduleBackgroundSync(minIntervalMinutes: Double, flexIntervalMinutes: Doub
         val userId = prefs.getString("sync_user_id", "anonymous") ?: "anonymous"
 
         val inputData = workDataOf(
-            "taskName" to "UnifiedBackgroundSyncTask",
             "syncType" to "periodic",
             "userId" to userId
         )
@@ -121,7 +120,6 @@ fun scheduleBackgroundSync(minIntervalMinutes: Double, flexIntervalMinutes: Doub
             val userId = prefs.getString("sync_user_id", "anonymous") ?: "anonymous"
 
             val inputData = workDataOf(
-                "taskName" to "UnifiedBackgroundSyncTask",
                 "syncType" to "immediate_test",
                 "userId" to userId
             )
@@ -256,6 +254,23 @@ fun scheduleBackgroundSync(minIntervalMinutes: Double, flexIntervalMinutes: Doub
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save sync credentials", e)
             promise.reject("CREDENTIALS_ERROR", e.message, e)
+        }
+    }
+
+    /**
+     * Lưu server URL vào SharedPreferences để BackgroundSyncWorker đọc được khi app bị kill.
+     * Được gọi từ JS mỗi khi user thay đổi server URL trong settings.
+     */
+    @ReactMethod
+    fun setSyncServerUrl(url: String, promise: Promise) {
+        try {
+            val prefs = reactApplicationContext.getSharedPreferences("boracle_sync_prefs", Context.MODE_PRIVATE)
+            prefs.edit().putString("server_url", url).apply()
+            Log.d(TAG, "Saved sync server URL: $url")
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save sync server URL", e)
+            promise.reject("SERVER_URL_ERROR", e.message, e)
         }
     }
 }

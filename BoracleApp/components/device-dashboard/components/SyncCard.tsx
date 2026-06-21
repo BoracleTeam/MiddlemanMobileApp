@@ -69,9 +69,10 @@ export function SyncCard({
               </Text>
             </View>
             {interval && (
-              <Text style={[styles.interval, { color: theme.textSecondary }]}>
-                <MaterialIcons name="schedule" size={12} color={theme.textSecondary} /> {interval}
-              </Text>
+              <View style={styles.intervalRow}>
+                <MaterialIcons name="schedule" size={12} color={theme.textSecondary} />
+                <Text style={[styles.interval, { color: theme.textSecondary }]}> {interval}</Text>
+              </View>
             )}
           </View>
           {enabled && onSyncNow && (
@@ -152,6 +153,10 @@ const styles = StyleSheet.create({
   chipText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  intervalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   interval: {
     fontSize: 12,

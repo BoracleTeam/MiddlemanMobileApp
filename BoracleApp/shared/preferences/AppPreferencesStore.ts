@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { NativeModules, Platform } from 'react-native';
 
 export type AppLanguage = 'vi' | 'en';
 export type AppThemeMode = 'system' | 'light' | 'dark';
@@ -23,9 +24,24 @@ const HC_ENABLED_KEY = 'boracle.pref.healthconnect.enabled';
 
 export type PermissionKey = keyof typeof PERM_KEYS;
 
+export function getDeviceLanguage(): AppLanguage {
+  try {
+    const locale: string =
+      Platform.OS === 'ios'
+        ? NativeModules.SettingsManager?.settings?.AppleLocale ??
+          NativeModules.SettingsManager?.settings?.AppleLanguages?.[0]
+        : NativeModules.I18nManager?.localeIdentifier;
+    return typeof locale === 'string' && locale.startsWith('en') ? 'en' : 'vi';
+  } catch {
+    return 'vi';
+  }
+}
+
 export async function getLanguagePreference(): Promise<AppLanguage> {
   const value = await AsyncStorage.getItem(LANGUAGE_KEY);
-  return value === 'en' ? 'en' : 'vi';
+  if (value === 'en' || value === 'vi') return value;
+  // No saved preference — use device locale on first launch
+  return getDeviceLanguage();
 }
 
 export async function setLanguagePreference(language: AppLanguage): Promise<void> {
@@ -63,20 +79,23 @@ export async function getAllPermissionPreferences(): Promise<Record<PermissionKe
 }
 
 // BLE app-level enable — controls whether this app performs BLE scanning
-const ONBOARDING_COMPLETED_KEY = 'boracle.pref.onboarding.completed';
 const INTRO_ONBOARDING_COMPLETED_KEY = 'boracle.pref.introOnboarding.completed';
 
-// Tracks whether the user has completed setup (first-time profile setup).
-// Used by RootNavigator to decide where to send a newly-logged-in user:
-//   - false / absent  → send to /setup
-//   - true           → send to /(tabs)
-export async function getOnboardingCompleted(): Promise<boolean> {
-  const value = await AsyncStorage.getItem(ONBOARDING_COMPLETED_KEY);
+const onboardingKey = (userId: string) => `boracle.pref.onboarding.completed.${userId}`;
+
+// Tracks whether a specific user has completed setup (first-time profile setup).
+// Keyed per-user so different accounts on the same device don't share state.
+export async function getOnboardingCompleted(userId: string): Promise<boolean> {
+  const value = await AsyncStorage.getItem(onboardingKey(userId));
   return value === 'true';
 }
 
-export async function setOnboardingCompleted(completed: boolean): Promise<void> {
-  await AsyncStorage.setItem(ONBOARDING_COMPLETED_KEY, String(completed));
+export async function setOnboardingCompleted(userId: string, completed: boolean): Promise<void> {
+  await AsyncStorage.setItem(onboardingKey(userId), String(completed));
+}
+
+export async function clearOnboardingCompleted(userId: string): Promise<void> {
+  await AsyncStorage.removeItem(onboardingKey(userId));
 }
 
 // Tracks whether the app intro carousel has been viewed on this device.

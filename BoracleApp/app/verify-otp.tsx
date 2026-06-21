@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { verifyOtp, resendOtp } from '../services/authService';
+import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { saveAuthCredentials } from '../services/tokenManager';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -18,6 +20,7 @@ const OTP_LENGTH = 6;
 const RESEND_TIMEOUT_SECONDS = 60;
 
 export default function VerifyOtpScreen() {
+  const { t } = useAppPreferences();
   const { setUser } = useAuth();
   const params = useLocalSearchParams<{
     email?: string | string[];
@@ -74,7 +77,7 @@ export default function VerifyOtpScreen() {
 
   const handleVerifyOtp = async (code: string = otpCode) => {
     if (code.length !== OTP_LENGTH) {
-      setError('Please enter a valid 6-digit OTP');
+      setError(t('auth.verifyOtp.error.invalidOtp'));
       return;
     }
 
@@ -133,9 +136,9 @@ export default function VerifyOtpScreen() {
       // detects isLoggedIn=true + onboardingDone=false and sends the user here.
       router.replace('/setup');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to verify OTP. Please try again.';
+      const message = err instanceof Error ? err.message : t('auth.verifyOtp.error.verifyFailed');
       setError(message);
-      Alert.alert('Verification Failed', message);
+      Alert.alert(t('auth.verifyOtp.alert.verifyFailedTitle'), message);
     } finally {
       setIsSubmitting(false);
     }
@@ -149,16 +152,16 @@ export default function VerifyOtpScreen() {
       setError('');
       const response = await resendOtp(email);
 
-      Alert.alert('Success', `${response.message}\nOTP expires in ${response.otpExpiresInMinutes} minutes.`);
+      Alert.alert(t('auth.verifyOtp.success.resendTitle'), `${response.message}\n${t('auth.verifyOtp.success.resendExpiry').replace('{n}', String(response.otpExpiresInMinutes))}`);
 
       // Reset countdown
       setCanResend(false);
       setResendCountdown(RESEND_TIMEOUT_SECONDS);
       setOtpCode('');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to resend OTP. Please try again.';
+      const message = err instanceof Error ? err.message : t('auth.verifyOtp.error.resendFailed');
       setError(message);
-      Alert.alert('Resend Failed', message);
+      Alert.alert(t('auth.verifyOtp.alert.resendFailedTitle'), message);
     } finally {
       setIsResending(false);
     }
@@ -174,17 +177,18 @@ export default function VerifyOtpScreen() {
   };
 
   return (
+    <SafeAreaView style={styles.safeArea}>
     <KeyboardAvoidingView
       style={styles.keyboardAvoid}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      behavior="padding"
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}
     >
       <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       <View style={styles.header}>
         <TouchableOpacity style={styles.backButton} onPress={() => router.back()} activeOpacity={0.7}>
           <Ionicons name="chevron-back" size={28} color="#00008B" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>VERIFY EMAIL</Text>
+        <Text style={styles.headerTitle}>{t('auth.verifyOtp.headerTitle')}</Text>
         <View style={styles.backButton} />
       </View>
 
@@ -194,17 +198,15 @@ export default function VerifyOtpScreen() {
             <Image source={require('@/assets/images/logo.png')} style={styles.logo} contentFit="cover" />
           </View>
         </View>
-        <Text style={styles.welcomeText}>CONFIRM YOUR EMAIL</Text>
+        <Text style={styles.welcomeText}>{t('auth.verifyOtp.welcome')}</Text>
       </View>
 
       <View style={styles.content}>
-        <Text style={styles.description}>
-          We've sent a 6-digit verification code to:
-        </Text>
+        <Text style={styles.description}>{t('auth.verifyOtp.description')}</Text>
         <Text style={styles.emailText}>{email}</Text>
 
         <View style={styles.otpSection}>
-          <Text style={styles.label}>Enter OTP Code</Text>
+          <Text style={styles.label}>{t('auth.verifyOtp.otpLabel')}</Text>
           <TextInput
             ref={otpInputRef}
             style={[styles.otpInput, error && styles.otpInputError]}
@@ -230,38 +232,42 @@ export default function VerifyOtpScreen() {
           {isSubmitting ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : (
-            <Text style={styles.buttonText}>VERIFY EMAIL</Text>
+            <Text style={styles.buttonText}>{t('auth.verifyOtp.button')}</Text>
           )}
         </TouchableOpacity>
 
         <View style={styles.resendSection}>
-          <Text style={styles.resendLabel}>Didn't receive the code?</Text>
+          <Text style={styles.resendLabel}>{t('auth.verifyOtp.didntReceive')}</Text>
           {canResend ? (
             <TouchableOpacity onPress={handleResendOtp} disabled={isResending} activeOpacity={0.7}>
               <Text style={styles.resendButtonText}>
-                {isResending ? 'Sending...' : 'Resend OTP'}
+                {isResending ? t('auth.verifyOtp.sending') : t('auth.verifyOtp.resendButton')}
               </Text>
             </TouchableOpacity>
           ) : (
             <Text style={styles.resendDisabledText}>
-              Resend OTP in {resendCountdown}s
+              {t('auth.verifyOtp.resendCountdown').replace('{n}', String(resendCountdown))}
             </Text>
           )}
         </View>
 
         <TouchableOpacity onPress={handleEditEmail} activeOpacity={0.7}>
-          <Text style={styles.editEmailText}>Wrong email? Go back to edit</Text>
+          <Text style={styles.editEmailText}>{t('auth.verifyOtp.editEmail')}</Text>
         </TouchableOpacity>
       </View>
       </ScrollView>
     </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  keyboardAvoid: {
+  safeArea: {
     flex: 1,
     backgroundColor: '#fff',
+  },
+  keyboardAvoid: {
+    flex: 1,
   },
   container: {
     flex: 1,

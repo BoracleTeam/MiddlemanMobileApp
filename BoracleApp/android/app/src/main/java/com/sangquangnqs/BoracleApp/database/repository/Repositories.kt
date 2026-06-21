@@ -27,6 +27,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.SortedSet
+import java.util.TreeSet
 import java.util.UUID
 
 /**
@@ -245,31 +247,35 @@ class HealthDataRepository private constructor(context: Context) {
 
         observationDao.insertAllSync(newEntities)
 
-        // Resolution pipeline sẽ reset và resolve tất cả records trong database
-        // (không còn phụ thuộc vào window)
-        val minCaptured = newEntities.minOf { it.capturedAt }
-        val maxCaptured = newEntities.maxOf { it.capturedAt }
-        runResolutionForWindow(minCaptured, maxCaptured + 1, newEntities.size)
+        // Tính chính xác các bucket bị ảnh hưởng, gom thành contiguous ranges.
+        // Tránh reset toàn bộ khoảng min→max khi data thưa (Health Connect, manual entry).
+        val timeBucket = ConflictResolutionDao.DEFAULT_TIME_BUCKET
+        val bucketIds: SortedSet<Long> = newEntities
+            .mapTo(TreeSet()) { it.capturedAt / timeBucket }
+        val affectedRanges = bucketIds.toContiguousRanges()
+
+        for ((bucketStart, bucketEnd) in affectedRanges) {
+            runResolutionForWindow(bucketStart * timeBucket, (bucketEnd + 1) * timeBucket)
+        }
 
         return newEntities.size
     }
 
-    private suspend fun runResolutionForWindow(windowStart: Long, windowEnd: Long, totalInserted: Int) {
+    private suspend fun runResolutionForWindow(windowStart: Long, windowEnd: Long) {
         try {
             Log.d(TAG, ">>> [Repositories] Starting resolution pipeline")
             Log.d(TAG, ">>> Window: start=$windowStart, end=$windowEnd")
-            Log.d(TAG, ">>> Window dates: start=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(java.util.Date(windowStart))}, end=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(java.util.Date(windowEnd))}")
 
             val result = conflictResolutionDao.executeResolutionPipeline(windowStart, windowEnd)
 
             Log.d(TAG, ">>> [Repositories] Resolution completed")
-            Log.d(TAG, ">>>   - Critical HR: ${result.criticalHR}")
-            Log.d(TAG, ">>>   - Critical SpO2: ${result.criticalSpO2}")
-            Log.d(TAG, ">>>   - Canonical (latest): ${result.canonical}")
-            Log.d(TAG, ">>>   - Superseded: ${result.superseded}")
-            Log.d(TAG, ">>>   - Total Canonical: ${result.totalCanonical}")
+            Log.d(TAG, ">>>   - Step1 critical+quality : ${result.criticalQuality}")
+            Log.d(TAG, ">>>   - Step2 eliminated priority  : ${result.sourcePriority}")
+            Log.d(TAG, ">>>   - Step3 eliminated confidence : ${result.bestQualityFallback}")
+            Log.d(TAG, ">>>   - Step5 latest wins       : ${result.latestFallback}")
+            Log.d(TAG, ">>>   - Superseded              : ${result.superseded}")
+            Log.d(TAG, ">>>   - Total canonical         : ${result.totalCanonical}")
 
-            // Log all canonical records after resolution
             logCanonicalRecords(windowStart, windowEnd)
 
         } catch (e: Exception) {
@@ -599,70 +605,70 @@ class MetricConfigRepository private constructor(context: Context) {
         fun getDefaultConfigs(): List<MetricConfigEntity> {
             val now = System.currentTimeMillis()
             return listOf(
-                // === VITALS ===
+                // === VITALS — alerts ON by default (WHO/AHA/ADA standards) ===
                 MetricConfigEntity(
                     metricKey = "HEART_RATE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 50.0,
                     alertMax = 120.0,
-                    baselineMin = 60.0,
-                    baselineMax = 100.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 40.0,
                     chartDomainYMax = 180.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "RESTING_HEART_RATE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 40.0,
                     alertMax = 100.0,
-                    baselineMin = 50.0,
-                    baselineMax = 80.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 35.0,
                     chartDomainYMax = 140.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "WALKING_HEART_RATE_AVERAGE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 60.0,
                     alertMax = 150.0,
-                    baselineMin = 70.0,
-                    baselineMax = 120.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 50.0,
                     chartDomainYMax = 190.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "SPO2",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 90.0,
                     alertMax = null,
-                    baselineMin = 95.0,
-                    baselineMax = 100.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 85.0,
                     chartDomainYMax = 100.0,
-                    dailyGoal = 95.0,
+                    dailyGoal = null,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "TEMPERATURE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 35.5,
                     alertMax = 38.5,
-                    baselineMin = 36.5,
-                    baselineMax = 37.5,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 35.0,
                     chartDomainYMax = 42.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "RESPIRATION_RATE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 10.0,
                     alertMax = 25.0,
-                    baselineMin = 12.0,
-                    baselineMax = 20.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 8.0,
                     chartDomainYMax = 40.0,
                     updatedAt = now
@@ -670,19 +676,19 @@ class MetricConfigRepository private constructor(context: Context) {
                 MetricConfigEntity(
                     metricKey = "HEART_RATE_VARIABILITY_SDNN",
                     isAlertEnabled = false,
-                    baselineMin = 20.0,
-                    baselineMax = 100.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 150.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "BLOOD_GLUCOSE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 60.0,
                     alertMax = 180.0,
-                    baselineMin = 70.0,
-                    baselineMax = 140.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 40.0,
                     chartDomainYMax = 300.0,
                     updatedAt = now
@@ -691,11 +697,11 @@ class MetricConfigRepository private constructor(context: Context) {
                 // === BLOOD PRESSURE ===
                 MetricConfigEntity(
                     metricKey = "BLOOD_PRESSURE",
-                    isAlertEnabled = false,
+                    isAlertEnabled = true,
                     alertMin = 80.0,
                     alertMax = 140.0,
-                    baselineMin = 90.0,
-                    baselineMax = 120.0,
+                    baselineMin = null,
+                    baselineMax = null,
                     chartDomainYMin = 40.0,
                     chartDomainYMax = 200.0,
                     updatedAt = now
@@ -733,45 +739,45 @@ class MetricConfigRepository private constructor(context: Context) {
                     updatedAt = now
                 ),
 
-                // === ACTIVITY ===
+                // === ACTIVITY — dailyGoal null, user tự set ===
                 MetricConfigEntity(
                     metricKey = "STEP_COUNT",
-                    dailyGoal = 10000.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 15000.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "DISTANCE_WALKING_RUNNING",
-                    dailyGoal = 8000.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 15000.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "DISTANCE_CYCLING",
-                    dailyGoal = 10000.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 50000.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "FLIGHTS_CLIMBED",
-                    dailyGoal = 10.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 50.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "EXERCISE_TIME",
-                    dailyGoal = 30.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 120.0,
                     updatedAt = now
                 ),
                 MetricConfigEntity(
                     metricKey = "ACTIVE_ENERGY_BURNED",
-                    dailyGoal = 500.0,
+                    dailyGoal = null,
                     chartDomainYMin = 0.0,
                     chartDomainYMax = 2000.0,
                     updatedAt = now
@@ -840,10 +846,28 @@ class MetricConfigRepository private constructor(context: Context) {
     // ============== ALERT OPERATIONS ==============
 
     /**
-     * Cập nhật cấu hình cảnh báo cho một metric
+     * Cập nhật cấu hình cảnh báo cho một metric.
+     * Tự động bật alert khi có ngưỡng được cấu hình.
+     * Upsert: tạo row mới nếu metricKey chưa tồn tại.
      */
     suspend fun updateAlertConfig(metricKey: String, isEnabled: Boolean, alertMin: Double?, alertMax: Double?) {
-        metricConfigDao.updateAlertConfig(metricKey, isEnabled, alertMin, alertMax)
+        val rowExists = metricConfigDao.exists(metricKey)
+        Log.d(TAG, "updateAlertConfig: key=$metricKey | isEnabled=$isEnabled | exists=$rowExists | min=$alertMin | max=$alertMax")
+        if (!rowExists) {
+            metricConfigDao.insert(
+                MetricConfigEntity(
+                    metricKey = metricKey,
+                    isAlertEnabled = isEnabled,
+                    alertMin = alertMin,
+                    alertMax = alertMax,
+                    isDirty = true
+                )
+            )
+        } else {
+            metricConfigDao.updateAlertConfig(metricKey, isEnabled, alertMin, alertMax)
+            val verify = metricConfigDao.getByMetricKey(metricKey)
+            Log.d(TAG, "updateAlertConfig: updated $metricKey → DB: isAlertEnabled=${verify?.isAlertEnabled} min=${verify?.alertMin} max=${verify?.alertMax}")
+        }
     }
 
     /**
@@ -1034,6 +1058,28 @@ data class AlertResult(
     val thresholdMax: Double? = null,
     val currentValue: Double = 0.0
 )
+
+/**
+ * Gom danh sách bucket IDs (Long) thành các contiguous ranges [first, last].
+ * Ví dụ: [100, 101, 102, 200, 350, 351] → [(100,102), (200,200), (350,351)]
+ */
+private fun SortedSet<Long>.toContiguousRanges(): List<Pair<Long, Long>> {
+    if (isEmpty()) return emptyList()
+    val ranges = mutableListOf<Pair<Long, Long>>()
+    val iter: Iterator<Long> = iterator()
+    var rangeStart: Long = iter.next()
+    var prev: Long = rangeStart
+    while (iter.hasNext()) {
+        val bucket: Long = iter.next()
+        if (bucket > prev + 1L) {
+            ranges.add(Pair(rangeStart, prev))
+            rangeStart = bucket
+        }
+        prev = bucket
+    }
+    ranges.add(Pair(rangeStart, prev))
+    return ranges
+}
 
 /**
  * Result class cho goal check

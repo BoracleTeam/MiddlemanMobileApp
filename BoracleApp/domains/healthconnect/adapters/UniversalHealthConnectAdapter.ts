@@ -79,10 +79,10 @@ export class UniversalHealthConnectAdapter {
       return { metric_type: 'SPO2', unit: '%', value: metric.value };
     }
     if (type === 'BODY_TEMPERATURE') {
-      return { metric_type: 'BODY_TEMPERATURE', unit: 'Celsius', value: metric.value };
+      return { metric_type: 'TEMPERATURE', unit: 'Celsius', value: metric.value };
     }
     if (type === 'RESPIRATORY_RATE') {
-      return { metric_type: 'RESPIRATORY_RATE', unit: 'br/min', value: Math.round(metric.value) };
+      return { metric_type: 'RESPIRATION_RATE', unit: 'br/min', value: Math.round(metric.value) };
     }
 
     // Body Measurement
@@ -96,7 +96,7 @@ export class UniversalHealthConnectAdapter {
       return { metric_type: 'BODY_FAT_PERCENTAGE', unit: '%', value: metric.value };
     }
     if (type === 'BASAL_METABOLIC_RATE') {
-      return { metric_type: 'BASAL_METABOLIC_RATE', unit: 'kcal/day', value: Math.round(metric.value) };
+      return { metric_type: 'BASAL_ENERGY_BURNED', unit: 'kcal/day', value: Math.round(metric.value) };
     }
 
     // Activity
@@ -110,7 +110,7 @@ export class UniversalHealthConnectAdapter {
       return { metric_type: 'ACTIVE_ENERGY_BURNED', unit: 'kcal', value: Math.round(metric.value) };
     }
     if (type === 'FLOORS_CLIMBED') {
-      return { metric_type: 'FLOORS_CLIMBED', unit: 'count', value: Math.round(metric.value) };
+      return { metric_type: 'FLIGHTS_CLIMBED', unit: 'count', value: Math.round(metric.value) };
     }
 
     // Sleep
@@ -123,7 +123,7 @@ export class UniversalHealthConnectAdapter {
       return { metric_type: 'HYDRATION', unit: 'mL', value: Math.round(metric.value) };
     }
 
-    // Fallback
+    // Fallback: pass through as-is
     return { metric_type: type, unit: (metric as any).unit, value: (metric as any).value };
   }
 }

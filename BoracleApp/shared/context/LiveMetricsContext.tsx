@@ -135,6 +135,7 @@ export function metricTypeToLiveKey(
     SPO2: 'spO2',
     BLOOD_PRESSURE_SYSTOLIC: 'bloodPressureSystolic',
     BLOOD_PRESSURE_DIASTOLIC: 'bloodPressureDiastolic',
+    BLOOD_PRESSURE: 'bloodPressureSystolic',   // from GattRegistry decoder (primary value = systolic)
     TEMPERATURE: 'temperature',
     HEART_RATE_VARIABILITY_SDNN: 'hrv',
     RESPIRATION_RATE: 'respiratoryRate',
@@ -274,7 +275,16 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
             const n = updated[k];
             return !p ||
               p.status !== n.status ||
+              // Check all live metric fields — missing any of these means the UI won't update
               p.metrics.heartRate !== n.metrics.heartRate ||
+              p.metrics.spO2 !== n.metrics.spO2 ||
+              p.metrics.bloodPressureSystolic !== n.metrics.bloodPressureSystolic ||
+              p.metrics.bloodPressureDiastolic !== n.metrics.bloodPressureDiastolic ||
+              p.metrics.temperature !== n.metrics.temperature ||
+              p.metrics.hrv !== n.metrics.hrv ||
+              p.metrics.respiratoryRate !== n.metrics.respiratoryRate ||
+              p.metrics.steps !== n.metrics.steps ||
+              p.metrics.calories !== n.metrics.calories ||
               p.lastSeenAt !== n.lastSeenAt;
           });
 
@@ -332,12 +342,16 @@ export function LiveMetricsProvider({ children }: { children: React.ReactNode })
   const setDeviceStatus = useCallback(
     (deviceId: string, status: DeviceStatus, deviceName?: string, source?: DeviceSource) => {
       const existing = liveDevicesRef.current[deviceId];
+      const now = Date.now();
       liveDevicesRef.current[deviceId] = {
         deviceId,
         deviceName: deviceName ?? existing?.deviceName ?? 'Unknown Device',
         status,
         metrics: existing?.metrics ?? {},
-        lastSeenAt: existing?.lastSeenAt ?? Date.now(),
+        // Reset lastSeenAt when marking as connected/reconnecting to prevent stale detection
+        lastSeenAt: (status === 'CONNECTED' || status === 'RECONNECTING')
+          ? now
+          : (existing?.lastSeenAt ?? now),
         batteryPct: existing?.batteryPct,
         source: source ?? existing?.source,
       };

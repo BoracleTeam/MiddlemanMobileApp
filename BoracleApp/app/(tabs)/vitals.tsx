@@ -95,28 +95,28 @@ type MetricConfig = {
 };
 
 const METRICS: MetricConfig[] = [
-  { key: 'HEART_RATE',        labelVi: 'Nhịp tim',       labelEn: 'Heart Rate',       icon: 'favorite',              accent: '#ef4444', accentLight: '#fff1f2', unitVi: 'nhịp/phút', unitEn: 'bpm',    sectionKey: 'cardio', hero: true, range: [40, 200] },
-  { key: 'RESTING_HEART_RATE', labelVi: 'Nhịp tim nghỉ', labelEn: 'Resting Heart Rate', icon: 'hotel',               accent: '#fb7185', accentLight: '#fff1f2', unitVi: 'nhịp/phút', unitEn: 'bpm',    sectionKey: 'cardio', range: [35, 140] },
-  { key: 'WALKING_HEART_RATE_AVERAGE', labelVi: 'Nhịp tim khi đi bộ', labelEn: 'Walking Heart Rate', icon: 'directions-walk', accent: '#f43f5e', accentLight: '#fff1f2', unitVi: 'nhịp/phút', unitEn: 'bpm', sectionKey: 'cardio', range: [50, 190] },
-  { key: 'BLOOD_PRESSURE',    labelVi: 'Huyết áp',       labelEn: 'Blood Pressure',   icon: 'monitor-heart',         accent: '#f97316', accentLight: '#fff7ed', unitVi: 'mmHg',      unitEn: 'mmHg',   sectionKey: 'cardio', hero: true, hasSecondary: true, range: [70, 220] },
-  { key: 'SPO2',              labelVi: 'Oxy trong máu',  labelEn: 'Blood Oxygen',     icon: 'air',                   accent: '#0ea5e9', accentLight: '#f0f9ff', unitVi: '%',         unitEn: '%',      sectionKey: 'cardio', hero: true, range: [70, 100] },
-  { key: 'WEIGHT',            labelVi: 'Cân nặng',       labelEn: 'Weight',           icon: 'fitness-center',        accent: '#84cc16', accentLight: '#f7fee7', unitVi: 'kg',        unitEn: 'kg',     sectionKey: 'body', hero: true, range: [30, 200] },
-  { key: 'HEIGHT',            labelVi: 'Chiều cao',       labelEn: 'Height',           icon: 'height',               accent: '#22c55e', accentLight: '#f0fdf4', unitVi: 'cm',     unitEn: 'cm',     sectionKey: 'body' },
-  { key: 'BODY_MASS_INDEX',   labelVi: 'BMI',            labelEn: 'BMI',              icon: 'straighten',            accent: '#64748b', accentLight: '#f8fafc', unitVi: '',          unitEn: '',       sectionKey: 'body', range: [10, 60] },
-  { key: 'LEAN_BODY_MASS',    labelVi: 'Khối lượng nạc', labelEn: 'Lean Body Mass',   icon: 'accessibility-new',     accent: '#16a34a', accentLight: '#f0fdf4', unitVi: 'kg',        unitEn: 'kg',     sectionKey: 'body', range: [20, 120] },
-  { key: 'BODY_FAT_PERCENTAGE', labelVi: 'Mỡ cơ thể',     labelEn: 'Body Fat',        icon: 'percent',               accent: '#f59e0b', accentLight: '#fffbeb', unitVi: '%',         unitEn: '%',      sectionKey: 'body' },
-  { key: 'STEP_COUNT',        labelVi: 'Số bước chân',    labelEn: 'Steps',           icon: 'directions-walk',       accent: '#14b8a6', accentLight: '#f0fdfa', unitVi: 'bước',      unitEn: 'steps',  sectionKey: 'activity', hero: true },
+  { key: 'HEART_RATE',        labelVi: 'Nhịp tim',       labelEn: 'Heart Rate',       icon: 'favorite',              accent: '#ef4444', accentLight: '#fff1f2', unitVi: 'bpm',        unitEn: 'bpm',         sectionKey: 'cardio', hero: true, range: [40, 200] },
+  { key: 'RESTING_HEART_RATE', labelVi: 'Nhịp tim nghỉ', labelEn: 'Resting Heart Rate', icon: 'hotel',               accent: '#fb7185', accentLight: '#fff1f2', unitVi: 'bpm',        unitEn: 'bpm',         sectionKey: 'cardio', range: [35, 140] },
+  { key: 'WALKING_HEART_RATE_AVERAGE', labelVi: 'Nhịp tim khi đi bộ', labelEn: 'Walking Heart Rate', icon: 'directions-walk', accent: '#f43f5e', accentLight: '#fff1f2', unitVi: 'bpm', unitEn: 'bpm', sectionKey: 'cardio', range: [50, 190] },
+  { key: 'BLOOD_PRESSURE',    labelVi: 'Huyết áp',       labelEn: 'Blood Pressure',   icon: 'monitor-heart',         accent: '#f97316', accentLight: '#fff7ed', unitVi: 'mmHg',       unitEn: 'mmHg',        sectionKey: 'cardio', hero: true, hasSecondary: true, range: [70, 220] },
+  { key: 'SPO2',              labelVi: 'Oxy trong máu',  labelEn: 'Blood Oxygen',     icon: 'air',                   accent: '#0ea5e9', accentLight: '#f0f9ff', unitVi: '%',          unitEn: '%',           sectionKey: 'cardio', hero: true, range: [70, 100] },
+  { key: 'WEIGHT',            labelVi: 'Cân nặng',       labelEn: 'Weight',           icon: 'fitness-center',        accent: '#84cc16', accentLight: '#f7fee7', unitVi: 'kg',         unitEn: 'kg',          sectionKey: 'body', hero: true, range: [30, 200] },
+  { key: 'HEIGHT',            labelVi: 'Chiều cao',       labelEn: 'Height',           icon: 'height',               accent: '#22c55e', accentLight: '#f0fdf4', unitVi: 'cm',         unitEn: 'cm',          sectionKey: 'body' },
+  { key: 'BODY_MASS_INDEX',   labelVi: 'BMI',            labelEn: 'BMI',              icon: 'straighten',            accent: '#64748b', accentLight: '#f8fafc', unitVi: 'kg/m²',      unitEn: 'kg/m²',       sectionKey: 'body', range: [10, 60] },
+  { key: 'LEAN_BODY_MASS',    labelVi: 'Khối lượng nạc', labelEn: 'Lean Body Mass',   icon: 'accessibility-new',     accent: '#16a34a', accentLight: '#f0fdf4', unitVi: 'kg',         unitEn: 'kg',          sectionKey: 'body', range: [20, 120] },
+  { key: 'BODY_FAT_PERCENTAGE', labelVi: 'Mỡ cơ thể',     labelEn: 'Body Fat',        icon: 'percent',               accent: '#f59e0b', accentLight: '#fffbeb', unitVi: '%',          unitEn: '%',           sectionKey: 'body' },
+  { key: 'STEP_COUNT',        labelVi: 'Số bước chân',    labelEn: 'Steps',           icon: 'directions-walk',       accent: '#14b8a6', accentLight: '#f0fdfa', unitVi: 'steps',      unitEn: 'steps',       sectionKey: 'activity', hero: true },
   { key: 'DISTANCE_WALKING_RUNNING', labelVi: 'Quãng đường đi/chạy', labelEn: 'Walking/Running Distance', icon: 'route', accent: '#0d9488', accentLight: '#f0fdfa', unitVi: 'm', unitEn: 'm', sectionKey: 'activity' },
-  { key: 'DISTANCE_CYCLING',  labelVi: 'Quãng đường đạp xe', labelEn: 'Cycling Distance', icon: 'directions-bike',      accent: '#0284c7', accentLight: '#f0f9ff', unitVi: 'm',         unitEn: 'm',      sectionKey: 'activity' },
-  { key: 'CYCLING_POWER',     labelVi: 'Công suất đạp xe', labelEn: 'Cycling Power', icon: 'speed',                    accent: '#2563eb', accentLight: '#eff6ff', unitVi: 'W',         unitEn: 'W',      sectionKey: 'activity', range: [0, 1500] },
-  { key: 'FLIGHTS_CLIMBED',   labelVi: 'Số tầng đã leo', labelEn: 'Flights Climbed',  icon: 'stairs',                 accent: '#7c3aed', accentLight: '#f5f3ff', unitVi: 'tầng',      unitEn: 'flights', sectionKey: 'activity' },
-  { key: 'TEMPERATURE',       labelVi: 'Nhiệt độ',       labelEn: 'Temperature',      icon: 'device-thermostat',     accent: '#f59e0b', accentLight: '#fffbeb', unitVi: '°C',        unitEn: '°C',     sectionKey: 'extra', range: [34, 42] },
-  { key: 'RESPIRATION_RATE',  labelVi: 'Nhịp thở',       labelEn: 'Breathing Rate',   icon: 'waves',                 accent: '#06b6d4', accentLight: '#ecfeff', unitVi: 'lần/phút',  unitEn: '/min',   sectionKey: 'extra' },
-  { key: 'HEART_RATE_VARIABILITY_SDNN', labelVi: 'Độ đều nhịp tim', labelEn: 'Heart Rhythm', icon: 'show-chart',       accent: '#a855f7', accentLight: '#faf5ff', unitVi: 'ms',        unitEn: 'ms',     sectionKey: 'extra', range: [10, 150] },
-  { key: 'ACTIVE_ENERGY_BURNED', labelVi: 'Năng lượng đốt', labelEn: 'Calories',       icon: 'local-fire-department', accent: '#ef4444', accentLight: '#fef2f2', unitVi: 'kcal',      unitEn: 'kcal',   sectionKey: 'activity' },
-  { key: 'BASAL_ENERGY_BURNED', labelVi: 'Năng lượng nền', labelEn: 'Resting Calories', icon: 'bedtime',              accent: '#f97316', accentLight: '#fff7ed', unitVi: 'kcal',      unitEn: 'kcal',   sectionKey: 'activity' },
-  { key: 'EXERCISE_TIME',     labelVi: 'Thời gian vận động', labelEn: 'Exercise Time', icon: 'timer',                 accent: '#22c55e', accentLight: '#f0fdf4', unitVi: 'phút',      unitEn: 'min',    sectionKey: 'activity' },
-  { key: 'BLOOD_GLUCOSE',     labelVi: 'Đường huyết',     labelEn: 'Blood Sugar',     icon: 'bloodtype',             accent: '#ec4899', accentLight: '#fdf2f8', unitVi: 'mg/dL',    unitEn: 'mg/dL',  sectionKey: 'extra' },
+  { key: 'DISTANCE_CYCLING',  labelVi: 'Quãng đường đạp xe', labelEn: 'Cycling Distance', icon: 'directions-bike',      accent: '#0284c7', accentLight: '#f0f9ff', unitVi: 'm',          unitEn: 'm',           sectionKey: 'activity' },
+  { key: 'CYCLING_POWER',     labelVi: 'Công suất đạp xe', labelEn: 'Cycling Power', icon: 'speed',                    accent: '#2563eb', accentLight: '#eff6ff', unitVi: 'W',          unitEn: 'W',           sectionKey: 'activity', range: [0, 1500] },
+  { key: 'FLIGHTS_CLIMBED',   labelVi: 'Số tầng đã leo', labelEn: 'Flights Climbed',  icon: 'stairs',                 accent: '#7c3aed', accentLight: '#f5f3ff', unitVi: 'flights',    unitEn: 'flights',     sectionKey: 'activity' },
+  { key: 'TEMPERATURE',       labelVi: 'Nhiệt độ',       labelEn: 'Temperature',      icon: 'device-thermostat',     accent: '#f59e0b', accentLight: '#fffbeb', unitVi: '°C',         unitEn: '°C',          sectionKey: 'extra', range: [34, 42] },
+  { key: 'RESPIRATION_RATE',  labelVi: 'Nhịp thở',       labelEn: 'Breathing Rate',   icon: 'waves',                 accent: '#06b6d4', accentLight: '#ecfeff', unitVi: 'breaths/min', unitEn: 'breaths/min', sectionKey: 'extra' },
+  { key: 'HEART_RATE_VARIABILITY_SDNN', labelVi: 'Độ đều nhịp tim', labelEn: 'Heart Rhythm', icon: 'show-chart',       accent: '#a855f7', accentLight: '#faf5ff', unitVi: 'ms',         unitEn: 'ms',          sectionKey: 'extra', range: [10, 150] },
+  { key: 'ACTIVE_ENERGY_BURNED', labelVi: 'Năng lượng đốt', labelEn: 'Calories',       icon: 'local-fire-department', accent: '#ef4444', accentLight: '#fef2f2', unitVi: 'kcal',       unitEn: 'kcal',        sectionKey: 'activity' },
+  { key: 'BASAL_ENERGY_BURNED', labelVi: 'Năng lượng nền', labelEn: 'Resting Calories', icon: 'bedtime',              accent: '#f97316', accentLight: '#fff7ed', unitVi: 'kcal',       unitEn: 'kcal',        sectionKey: 'activity' },
+  { key: 'EXERCISE_TIME',     labelVi: 'Thời gian vận động', labelEn: 'Exercise Time', icon: 'timer',                 accent: '#22c55e', accentLight: '#f0fdf4', unitVi: 'min',        unitEn: 'min',         sectionKey: 'activity' },
+  { key: 'BLOOD_GLUCOSE',     labelVi: 'Đường huyết',     labelEn: 'Blood Sugar',     icon: 'bloodtype',             accent: '#ec4899', accentLight: '#fdf2f8', unitVi: 'mg/dL',      unitEn: 'mg/dL',       sectionKey: 'extra' },
 ];
 
 const SECTIONS: { key: string; icon: keyof typeof MaterialIcons.glyphMap; labelVi: string; labelEn: string }[] = [
@@ -189,7 +189,7 @@ function getMetricValue(metric: MetricKey, payload: BoraclePayload) {
 }
 
 function formatValue(metric: MetricKey, value: number, secondary: string | null, config: MetricConfig, lang: 'vi' | 'en') {
-  if (metric === 'BLOOD_PRESSURE') return secondary ?? `${value} ${config.unitVi}`;
+  if (metric === 'BLOOD_PRESSURE') return secondary ? `${secondary} mmHg` : `${value} mmHg`;
   const frac = ['TEMPERATURE', 'WEIGHT', 'BLOOD_GLUCOSE', 'BODY_MASS_INDEX', 'LEAN_BODY_MASS'].includes(metric) || secondary === 'km' ? 1 : 0;
   const unit = secondary === 'km' ? 'km' : lang === 'vi' ? config.unitVi : config.unitEn;
   return `${value.toLocaleString(lang === 'vi' ? 'vi-VN' : 'en-US', { minimumFractionDigits: frac, maximumFractionDigits: frac })}${unit ? ` ${unit}` : ''}`;
@@ -962,6 +962,7 @@ type HighlightType = {
   categoryEn: string;
   headline: string;
   subtext: string;
+  citation?: string;
   icon: keyof typeof MaterialIcons.glyphMap;
   accentColor: string;
   gradientColors: [string, string];
@@ -976,7 +977,8 @@ type HighlightType = {
 
 function buildHighlights(
   latestByKey: Partial<Record<MetricKey, BoraclePayload | null>>,
-  lang: 'vi' | 'en'
+  lang: 'vi' | 'en',
+  goals: { steps: number | null; calories: number | null }
 ): HighlightType[] {
   const h: HighlightType[] = [];
 
@@ -1020,33 +1022,43 @@ function buildHighlights(
   if (recent(steps)) {
     const val = getMetricValue('STEP_COUNT', steps).value;
     if (val != null) {
-      const target = 10000;
-      const pct = Math.min(1, val / target);
-      const remaining = Math.max(0, target - val);
+      const target = goals.steps;
       let headline = '';
       let subtext = '';
+      let pct: number | undefined;
 
-      if (pct >= 1) {
-        headline = lang === 'vi'
-          ? `Bạn đã hoàn thành mục tiêu ${target.toLocaleString()} bước!`
-          : `You hit your ${target.toLocaleString()} steps goal!`;
-        subtext = lang === 'vi'
-          ? 'Tuyệt vời! Bạn đã vượt qua mục tiêu hôm nay.'
-          : 'Amazing! You crushed today\'s target.';
-      } else if (pct >= 0.7) {
-        headline = lang === 'vi'
-          ? `Còn ${remaining.toLocaleString()} bước nữa là hoàn thành!`
-          : `${remaining.toLocaleString()} steps left to reach your goal!`;
-        subtext = lang === 'vi'
-          ? 'Gần đạt rồi! Bạn đang làm rất tốt.'
-          : 'Almost there! You\'re doing great.';
+      if (target != null) {
+        pct = Math.min(1, val / target);
+        const remaining = Math.max(0, target - val);
+        if (pct >= 1) {
+          headline = lang === 'vi'
+            ? `Bạn đã hoàn thành mục tiêu ${target.toLocaleString()} bước!`
+            : `You hit your ${target.toLocaleString()} steps goal!`;
+          subtext = lang === 'vi'
+            ? 'Tuyệt vời! Bạn đã vượt qua mục tiêu hôm nay.'
+            : 'Amazing! You crushed today\'s target.';
+        } else if (pct >= 0.7) {
+          headline = lang === 'vi'
+            ? `Còn ${remaining.toLocaleString()} bước nữa là hoàn thành!`
+            : `${remaining.toLocaleString()} steps left to reach your goal!`;
+          subtext = lang === 'vi'
+            ? 'Gần đạt rồi! Bạn đang làm rất tốt.'
+            : 'Almost there! You\'re doing great.';
+        } else {
+          headline = lang === 'vi'
+            ? `Bạn đã đi được ${Math.round(val).toLocaleString()} bước hôm nay`
+            : `${Math.round(val).toLocaleString()} steps logged today`;
+          subtext = lang === 'vi'
+            ? `Còn ${remaining.toLocaleString()} bước nữa để đạt mục tiêu.`
+            : `${remaining.toLocaleString()} more steps to reach your goal.`;
+        }
       } else {
         headline = lang === 'vi'
           ? `Bạn đã đi được ${Math.round(val).toLocaleString()} bước hôm nay`
           : `${Math.round(val).toLocaleString()} steps logged today`;
         subtext = lang === 'vi'
-          ? `Mục tiêu hôm nay là ${target.toLocaleString()} bước. Bắt đầu đi thôi!`
-          : `Today's goal: ${target.toLocaleString()} steps. Let\'s get moving!`;
+          ? 'Tiếp tục duy trì thói quen vận động mỗi ngày!'
+          : 'Keep up your daily activity habit!';
       }
 
       h.push({
@@ -1063,7 +1075,7 @@ function buildHighlights(
         value: Math.round(val).toLocaleString(),
         timestamp: steps.timestamp,
         progress: pct,
-        trend: pct >= 1 ? 'stable' : 'up',
+        trend: pct != null && pct >= 1 ? 'stable' : 'up',
       });
     }
   }
@@ -1072,40 +1084,41 @@ function buildHighlights(
   if (recent(heartRate)) {
     const val = getMetricValue('HEART_RATE', heartRate).value;
     if (val != null) {
-      const config = METRICS.find((m) => m.key === 'HEART_RATE');
-      const range = config?.range ?? [60, 100];
+      // AHA normal resting heart rate: 60–100 bpm
+      const HR_LOW = 60;
+      const HR_HIGH = 100;
       let headline = '';
       let subtext = '';
       let badge = '';
-      let badgeColor = '#fff';
+      let badgeColor = '#22c55e';
 
-      if (val > range[1] * 1.15) {
+      if (val > HR_HIGH) {
         headline = lang === 'vi'
-          ? `Nhịp tim của bạn hơi nhanh: ${Math.round(val)} bpm`
-          : `Your heart rate is elevated: ${Math.round(val)} bpm`;
+          ? `Nhịp tim hơi nhanh: ${Math.round(val)} bpm`
+          : `Heart rate is elevated: ${Math.round(val)} bpm`;
         subtext = lang === 'vi'
           ? 'Hãy nghỉ ngơi và thư giãn. Theo dõi lại sau 15 phút.'
-          : 'Take a rest and relax. Recheck in 15 minutes.';
-        badge = lang === 'vi' ? 'Cao' : 'High';
-        badgeColor = '#fff';
-      } else if (val < range[0] * 0.85) {
+          : 'Rest and relax. Recheck in 15 minutes.';
+        badge = lang === 'vi' ? 'Nhanh' : 'High';
+        badgeColor = '#ef4444';
+      } else if (val < HR_LOW) {
         headline = lang === 'vi'
-          ? `Nhịp tim hơi chậm: ${Math.round(val)} bpm`
-          : `Your heart rate is low: ${Math.round(val)} bpm`;
+          ? `Nhịp tim chậm: ${Math.round(val)} bpm`
+          : `Heart rate is low: ${Math.round(val)} bpm`;
         subtext = lang === 'vi'
-          ? 'Nhịp tim thấp có thể là dấu hiệu tốt nếu bạn vận động. Theo dõi nhé.'
-          : 'Low heart rate can be good if you exercise. Keep monitoring.';
-        badge = lang === 'vi' ? 'Thấp' : 'Low';
-        badgeColor = '#fff';
+          ? 'Nhịp tim thấp có thể bình thường nếu bạn tập luyện thường xuyên. Theo dõi nhé.'
+          : 'A low heart rate can be normal for regular exercisers. Keep monitoring.';
+        badge = lang === 'vi' ? 'Chậm' : 'Low';
+        badgeColor = '#eab308';
       } else {
         headline = lang === 'vi'
-          ? `Nhịp tim của bạn ở mức tốt: ${Math.round(val)} bpm`
-          : `Your heart rate looks great: ${Math.round(val)} bpm`;
+          ? `Nhịp tim bình thường: ${Math.round(val)} bpm`
+          : `Heart rate is normal: ${Math.round(val)} bpm`;
         subtext = lang === 'vi'
-          ? 'Nhịp tim nằm trong ngưỡng khỏe mạnh. Tiếp tục duy trì nhé!'
+          ? 'Nhịp tim trong ngưỡng khỏe mạnh. Tiếp tục duy trì nhé!'
           : 'Your heart rate is in the healthy range. Keep it up!';
         badge = lang === 'vi' ? 'Bình thường' : 'Normal';
-        badgeColor = '#fff';
+        badgeColor = '#22c55e';
       }
 
       h.push({
@@ -1115,6 +1128,7 @@ function buildHighlights(
         categoryEn: 'Heart',
         headline,
         subtext,
+        citation: lang === 'vi' ? 'Theo tiêu chuẩn AHA (60–100 bpm)' : 'Based on AHA guidelines (60–100 bpm)',
         icon: 'favorite',
         accentColor: '#ef4444',
         gradientColors: ['#ef4444', '#dc2626'],
@@ -1133,35 +1147,55 @@ function buildHighlights(
     const val = getMetricValue('BLOOD_PRESSURE', bp);
     if (val.value != null) {
       const sys = val.value;
+      const diaRaw = (bp.payload?.secondary_values as any)?.diastolic_mmHg;
+      const dia = typeof diaRaw === 'number' ? diaRaw : null;
+      const displayVal = val.secondary ? `${val.secondary} mmHg` : `${Math.round(sys)} mmHg`;
+
       let headline = '';
       let subtext = '';
       let badge = '';
-      let badgeColor = '#fff';
+      let badgeColor = '#22c55e';
 
-      if (sys >= 140) {
+      const isStage2 = sys >= 140 || (dia != null && dia >= 90);
+      const isStage1 = !isStage2 && (sys >= 130 || (dia != null && dia >= 80));
+      const isElevated = !isStage1 && !isStage2 && sys >= 120 && (dia == null || dia < 80);
+
+      if (isStage2) {
         headline = lang === 'vi'
-          ? `Huyết áp của bạn cao: ${val.secondary ?? Math.round(sys)}`
-          : `Your blood pressure is high: ${val.secondary ?? Math.round(sys)}`;
+          ? `Huyết áp cao: ${displayVal}`
+          : `High blood pressure: ${displayVal}`;
         subtext = lang === 'vi'
-          ? 'Hãy thư giãn và đo lại. Nếu kéo dài, hãy gặp bác sĩ.'
-          : 'Relax and remeasure. If it persists, consult a doctor.';
+          ? 'Nên nghỉ ngơi và đo lại. Nếu kéo dài, hãy gặp bác sĩ ngay.'
+          : 'Rest and remeasure. If it persists, consult a doctor immediately.';
         badge = lang === 'vi' ? 'Cao' : 'High';
-      } else if (sys >= 120) {
+        badgeColor = '#ef4444';
+      } else if (isStage1) {
         headline = lang === 'vi'
-          ? `Huyết áp tiền cao huyết áp: ${val.secondary ?? Math.round(sys)}`
-          : `Pre-high blood pressure: ${val.secondary ?? Math.round(sys)}`;
+          ? `Huyết áp tăng nhẹ: ${displayVal}`
+          : `Elevated blood pressure: ${displayVal}`;
         subtext = lang === 'vi'
-          ? 'Huyết áp hơi cao. Duy trì chế độ ăn lành mạnh và tập thể dục.'
-          : 'Slightly elevated. Maintain a healthy diet and exercise.';
-        badge = lang === 'vi' ? 'Tiền cao' : 'Elevated';
+          ? 'Duy trì chế độ ăn lành mạnh và tập thể dục đều đặn.'
+          : 'Maintain a healthy diet and exercise regularly.';
+        badge = lang === 'vi' ? 'Tăng nhẹ' : 'Stage 1';
+        badgeColor = '#f97316';
+      } else if (isElevated) {
+        headline = lang === 'vi'
+          ? `Huyết áp hơi cao: ${displayVal}`
+          : `Slightly elevated BP: ${displayVal}`;
+        subtext = lang === 'vi'
+          ? 'Chú ý theo dõi. Hạn chế muối và căng thẳng.'
+          : 'Worth monitoring. Reduce salt intake and stress.';
+        badge = lang === 'vi' ? 'Chú ý' : 'Elevated';
+        badgeColor = '#eab308';
       } else {
         headline = lang === 'vi'
-          ? `Huyết áp của bạn ổn định: ${val.secondary ?? Math.round(sys)}`
-          : `Your blood pressure is stable: ${val.secondary ?? Math.round(sys)}`;
+          ? `Huyết áp ổn định: ${displayVal}`
+          : `Blood pressure is normal: ${displayVal}`;
         subtext = lang === 'vi'
-          ? 'Huyết áp nằm trong ngưỡng bình thường. Rất tốt!'
+          ? 'Huyết áp trong ngưỡng bình thường. Rất tốt!'
           : 'Blood pressure is in the normal range. Great job!';
         badge = lang === 'vi' ? 'Tốt' : 'Good';
+        badgeColor = '#22c55e';
       }
 
       h.push({
@@ -1171,6 +1205,7 @@ function buildHighlights(
         categoryEn: 'Blood Pressure',
         headline,
         subtext,
+        citation: lang === 'vi' ? 'Theo tiêu chuẩn ACC/AHA 2017' : 'Based on ACC/AHA 2017 guidelines',
         icon: 'monitor-heart',
         accentColor: '#f97316',
         gradientColors: ['#f97316', '#ea580c'],
@@ -1275,8 +1310,25 @@ function buildHighlights(
   if (recent(calories)) {
     const val = getMetricValue('ACTIVE_ENERGY_BURNED', calories).value;
     if (val != null) {
-      const target = 500;
-      const pct = Math.min(1, val / target);
+      const target = goals.calories;
+      let calSubtext = '';
+      let calPct: number | undefined;
+
+      if (target != null) {
+        calPct = Math.min(1, val / target);
+        calSubtext = calPct >= 1
+          ? (lang === 'vi'
+            ? 'Bạn đã đốt đủ năng lượng cho hôm nay. Tuyệt vời!'
+            : 'You\'ve hit your calorie burn target. Amazing!')
+          : (lang === 'vi'
+            ? `Còn ${Math.round(target - val).toLocaleString()} kcal nữa để đạt mục tiêu.`
+            : `${Math.round(target - val).toLocaleString()} kcal left to reach your goal.`);
+      } else {
+        calSubtext = lang === 'vi'
+          ? 'Vận động đều đặn giúp duy trì sức khoẻ tốt!'
+          : 'Staying active helps maintain good health!';
+      }
+
       h.push({
         id: 'calories',
         category: 'energy',
@@ -1285,20 +1337,14 @@ function buildHighlights(
         headline: lang === 'vi'
           ? `${Math.round(val).toLocaleString()} kcal đã đốt hôm nay`
           : `${Math.round(val).toLocaleString()} kcal burned today`,
-        subtext: pct >= 1
-          ? (lang === 'vi'
-            ? 'Bạn đã đốt đủ năng lượng cho hôm nay. Tuyệt vời!'
-            : 'You\'ve hit your calorie burn target. Amazing!')
-          : (lang === 'vi'
-            ? `Còn ${Math.round(target - val).toLocaleString()} kcal nữa để đạt mục tiêu.`
-            : `${Math.round(target - val).toLocaleString()} kcal left to reach your goal.`),
+        subtext: calSubtext,
         icon: 'local-fire-department',
         accentColor: '#f97316',
         gradientColors: ['#f97316', '#ea580c'],
         metricKey: 'ACTIVE_ENERGY_BURNED',
         value: `${Math.round(val)}`,
         timestamp: calories.timestamp,
-        progress: pct,
+        progress: calPct,
         trend: 'up',
       });
     }
@@ -1525,6 +1571,12 @@ function HighlightsFeed({
                   <Text style={styles.hlSubtext} numberOfLines={2}>
                     {item.subtext}
                   </Text>
+                  {item.citation && (
+                    <View style={styles.hlCitationRow}>
+                      <MaterialIcons name="info-outline" size={10} color="rgba(255,255,255,0.4)" />
+                      <Text style={styles.hlCitation}>{item.citation}</Text>
+                    </View>
+                  )}
                 </View>
 
                 {/* Footer */}
@@ -1607,6 +1659,7 @@ export default function VitalsScreen() {
   const [dataLoaded, setDataLoaded] = useState(false);
 
   const [latestByKey, setLatestByKey] = useState<Partial<Record<MetricKey, BoraclePayload | null>>>({});
+  const [goals, setGoals] = useState<{ steps: number | null; calories: number | null }>({ steps: null, calories: null });
 
   const load = useCallback(
     async (silent = false) => {
@@ -1617,13 +1670,33 @@ export default function VitalsScreen() {
         const latestMap = await store.latestCanonicalByAllMetrics(ALL_METRIC_KEYS);
         
         const newLatest: Partial<Record<MetricKey, BoraclePayload | null>> = {};
-        
+
         latestMap.forEach((value, key) => {
           if (value) {
             newLatest[key as MetricKey] = value;
           }
         });
-        
+
+        // Merge BLOOD_PRESSURE_SYSTOLIC + BLOOD_PRESSURE_DIASTOLIC → BLOOD_PRESSURE
+        const bpSys = latestMap.get('BLOOD_PRESSURE_SYSTOLIC');
+        const bpDia = latestMap.get('BLOOD_PRESSURE_DIASTOLIC');
+        if (bpSys?.payload?.value != null && bpDia?.payload?.value != null) {
+          const sysVal = parseFloat(String(bpSys.payload.value));
+          const diaVal = parseFloat(String(bpDia.payload.value));
+          if (!isNaN(sysVal) && !isNaN(diaVal)) {
+            newLatest['BLOOD_PRESSURE'] = {
+              ...bpSys,
+              metric_type: 'BLOOD_PRESSURE',
+              payload: {
+                value: sysVal,
+                secondary_values: { systolic_mmHg: sysVal, diastolic_mmHg: diaVal },
+              },
+              unit: 'mmHg',
+              timestamp: Math.max(bpSys.timestamp ?? 0, bpDia.timestamp ?? 0),
+            } as any;
+          }
+        }
+
         setLatestByKey(newLatest);
         setLastSynced(Date.now());
         if (!silent) { setLoading(false); setDataLoaded(true); }
@@ -1639,6 +1712,17 @@ export default function VitalsScreen() {
   useFocusEffect(
     useCallback(() => {
       void load(false);
+      import('@react-native-async-storage/async-storage').then(({ default: AsyncStorage }) => {
+        AsyncStorage.getItem('@home_daily_goals').then((saved) => {
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            setGoals({
+              steps: parsed?.steps > 0 ? parsed.steps : null,
+              calories: parsed?.calories > 0 ? parsed.calories : null,
+            });
+          }
+        }).catch(() => {});
+      });
       const iv = setInterval(() => void load(true), 15000);
       return () => clearInterval(iv);
     }, [load])
@@ -1805,7 +1889,7 @@ export default function VitalsScreen() {
   const textSecondary = isDark ? '#64748b' : '#64748b';
   const borderColor = isDark ? '#1e293b' : '#e2e8f0';
 
-  const highlights = buildHighlights(latestByKey, lang);
+  const highlights = buildHighlights(latestByKey, lang, goals);
 
   return (
     <View style={{ flex: 1, backgroundColor: bg }}>
@@ -2466,6 +2550,18 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: 'rgba(255,255,255,0.72)',
     lineHeight: 16,
+  },
+  hlCitationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 5,
+  },
+  hlCitation: {
+    fontSize: 9,
+    fontWeight: '500',
+    color: 'rgba(255,255,255,0.38)',
+    fontStyle: 'italic',
   },
   hlTimestamp: {
     flexDirection: 'row',

@@ -14,18 +14,6 @@ export interface HealthObservationRecord {
   synced: boolean;
 }
 
-export interface NativePayloadRecord {
-  id: string;
-  device_id: string;
-  device_name: string | null;
-  metric_type: string;
-  payload_json: string;
-  unit: string | null;
-  timestamp: number;
-  user_id: string | null;
-  retry_count: number;
-}
-
 export interface BoraclePayload {
   device_id: string;
   device_name?: string | null;

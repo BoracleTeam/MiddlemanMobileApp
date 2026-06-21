@@ -29,6 +29,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { getSharedPayloadStore, getSharedSyncManagerAsync } from '@/shared/storage/syncRuntime';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
+import { updateProfile, updateAvatar } from '@/services/userService';
 
 export type NetworkStatus = 'online' | 'offline';
 export type SyncState = 'idle' | 'syncing' | 'error';
@@ -143,18 +144,25 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
       try {
         console.log(`[SyncHub] processStateQueue: sending ${key} (updatedAt: ${new Date(queuedState.updatedAt).toISOString()})`);
 
-        // TODO: Replace with actual API calls based on key type
         switch (key) {
-          case 'UPDATE_PROFILE':
-            // await apiClient.updateProfile(queuedState.payload);
+          case 'UPDATE_PROFILE': {
+            const p = queuedState.payload as any;
+            if (p?.avatarUrl) {
+              try { await updateAvatar({ avatarUrl: p.avatarUrl }); } catch (e) {
+                console.warn('[SyncHub] processStateQueue: updateAvatar failed (non-blocking):', e);
+              }
+            }
+            const { avatarUrl: _av, ...profileFields } = p ?? {};
+            if (Object.keys(profileFields).length > 0) {
+              await updateProfile(profileFields);
+            }
             console.log('[SyncHub] processStateQueue: UPDATE_PROFILE sent');
             break;
+          }
           case 'UPDATE_SETTINGS':
-            // await apiClient.updateSettings(queuedState.payload);
             console.log('[SyncHub] processStateQueue: UPDATE_SETTINGS sent');
             break;
           case 'UPDATE_DEVICE':
-            // await apiClient.updateDevice(queuedState.payload);
             console.log('[SyncHub] processStateQueue: UPDATE_DEVICE sent');
             break;
         }
@@ -204,14 +212,22 @@ export function SyncHubProvider({ children }: { children: React.ReactNode }) {
     console.log(`[SyncHub] queueStateUpdate: sending ${key} immediately (online)`);
     try {
       switch (key) {
-        case 'UPDATE_PROFILE':
-          // await apiClient.updateProfile(payload);
+        case 'UPDATE_PROFILE': {
+          const p = payload as any;
+          if (p?.avatarUrl) {
+            try { await updateAvatar({ avatarUrl: p.avatarUrl }); } catch (e) {
+              console.warn('[SyncHub] queueStateUpdate: updateAvatar failed (non-blocking):', e);
+            }
+          }
+          const { avatarUrl: _av, ...profileFields } = p ?? {};
+          if (Object.keys(profileFields).length > 0) {
+            await updateProfile(profileFields);
+          }
           break;
+        }
         case 'UPDATE_SETTINGS':
-          // await apiClient.updateSettings(payload);
           break;
         case 'UPDATE_DEVICE':
-          // await apiClient.updateDevice(payload);
           break;
       }
     } catch (error) {

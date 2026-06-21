@@ -1,19 +1,4 @@
-/**
- * BackgroundTaskManager.ts
- * Stub version - no native dependencies
- */
 import { Platform } from 'react-native';
-import * as BackgroundFetch from 'expo-background-fetch';
-import * as TaskManager from 'expo-task-manager';
-
-export const BACKGROUND_SYNC_TASK = 'boracle-background-sync';
-export const BLE_BACKGROUND_TASK = 'boracle-ble-background';
-
-export type SyncConfig = {
-  apiBaseUrl: string;
-  authToken: string;
-  userId: string;
-};
 
 export type BackgroundTaskStatus = {
   platform: string;
@@ -23,43 +8,20 @@ export type BackgroundTaskStatus = {
   permissions: null;
 };
 
-export async function unifiedBackgroundSyncHandler(): Promise<BackgroundFetch.BackgroundFetchResult> {
-  return BackgroundFetch.BackgroundFetchResult.NoData;
-}
-
-export async function startPeriodicSync(_config: SyncConfig): Promise<void> {
-  console.log('[BackgroundTaskManager] Stub - sync disabled');
-}
-
-export async function stopPeriodicSync(): Promise<void> {
-  console.log('[BackgroundTaskManager] Stub - sync disabled');
-}
-
-export async function registerBackgroundTasks(): Promise<void> {
-  console.log('[BackgroundTaskManager] Stub - tasks disabled');
-}
-
-export async function getBackgroundTaskStatus(): Promise<BackgroundTaskStatus> {
-  return {
-    platform: Platform.OS,
-    syncTaskRegistered: false,
-    bleTaskRegistered: false,
-    lastSyncAt: null,
-    permissions: null,
-  };
-}
-
-// Alias for compatibility
 export const BackgroundTaskManager = {
   async getStatus(): Promise<BackgroundTaskStatus> {
-    return getBackgroundTaskStatus();
+    return {
+      platform: Platform.OS,
+      syncTaskRegistered: false,
+      bleTaskRegistered: false,
+      lastSyncAt: null,
+      permissions: null,
+    };
   },
   async syncNow(): Promise<boolean> {
     return false;
   },
 };
-
-// ─── Manual Sync ────────────────────────────────────────────────────────────────
 
 export type ManualSyncResult = {
   success: boolean;

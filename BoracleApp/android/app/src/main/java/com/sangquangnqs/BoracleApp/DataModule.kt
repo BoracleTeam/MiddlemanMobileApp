@@ -3,6 +3,7 @@ package com.sangquangnqs.BoracleApp
 import android.util.Log
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.sangquangnqs.BoracleApp.ble.BrandTierConfig
 import com.sangquangnqs.BoracleApp.database.BoracleDatabase
 import com.sangquangnqs.BoracleApp.database.entity.HealthObservationEntity
 import com.sangquangnqs.BoracleApp.database.entity.DeviceEntity
@@ -45,88 +46,6 @@ class DataModule(private val reactContext: ReactApplicationContext) :
     // ═════════════════════════════════════════════════════════════════════════════
     // Health Observations Methods
     // ═════════════════════════════════════════════════════════════════════════════
-
-    @ReactMethod
-    fun upsertHealthObservations(observationsJson: String, promise: Promise) {
-        runBlocking {
-            try {
-                val jsonArray = org.json.JSONArray(observationsJson)
-                Log.d(TAG, "upsertHealthObservations called with ${jsonArray.length()} observations")
-
-                val deviceIds = mutableSetOf<String>()
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    val deviceId = obj.optString("deviceId", "healthconnect:android")
-                    if (deviceId.isNotEmpty()) {
-                        deviceIds.add(deviceId)
-                    }
-                }
-
-                val deviceDao = getDeviceDao()
-                deviceIds.forEach { deviceId ->
-                    val existing = deviceDao.getByDeviceId(deviceId)
-                    if (existing == null) {
-                        Log.d(TAG, "Creating device $deviceId for foreign key constraint")
-                        deviceDao.insertSync(
-                            DeviceEntity(
-                                deviceId = deviceId,
-                                deviceType = if (deviceId.startsWith("healthconnect")) "HEALTH_CONNECT" else "UNKNOWN",
-                                manufacturer = if (deviceId.startsWith("healthconnect")) "Google" else "",
-                                name = if (deviceId.startsWith("healthconnect")) "Health Connect" else deviceId,
-                                mode = if (deviceId.startsWith("healthconnect")) "HEALTH_CONNECT" else "UNKNOWN",
-                                isEnabled = true,
-                                isDeleted = false,
-                                createdAt = System.currentTimeMillis(),
-                                lastConnected = System.currentTimeMillis(),
-                                lastSeen = System.currentTimeMillis(),
-                                totalReadings = 0
-                            )
-                        )
-                    }
-                }
-
-                val entities = mutableListOf<HealthObservationEntity>()
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    val deviceId = obj.optString("deviceId", "healthconnect:android")
-                    if (deviceId.isEmpty()) continue
-                    val metricKey = obj.optString("metricKey", obj.optString("metricType", ""))
-                    val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
-                    val unitValue: String? = if (obj.has("unit") && !obj.isNull("unit")) obj.getString("unit") else null
-                    val value = obj.optDouble("value", 0.0)
-                    val obsId: String? = if (obj.has("observationId") && !obj.isNull("observationId")) obj.getString("observationId") else null
-                    val observationId = if (obsId != null && obsId.isNotEmpty()) {
-                        obsId
-                    } else {
-                        java.util.UUID.randomUUID().toString()
-                    }
-                    Log.d(TAG, "  Inserting obs: deviceId=$deviceId, metricKey=$metricKey, value=${obj.optDouble("value", 0.0)}, timestamp=$timestamp, obsId=$observationId")
-                    entities.add(
-                        HealthObservationEntity(
-                            observationId = observationId,
-                            deviceId = deviceId,
-                            rawRef = null,
-                            envelopeId = null,
-                            metricKey = metricKey,
-                            valueType = "Double",
-                            value = value.toString(),
-                            unit = if (unitValue.isNullOrEmpty()) null else unitValue,
-                            capturedAt = timestamp,
-                            syncStatus = 0
-                        )
-                    )
-                }
-                // SINGLE ENTRY POINT - Repository handles resolution automatically
-                val repo = com.sangquangnqs.BoracleApp.database.repository.HealthDataRepository.getInstance(reactApplicationContext)
-                val count = repo.insertObservations(entities)
-                Log.d(TAG, "upsertHealthObservations: inserted $count records via Repository")
-                promise.resolve(count.toDouble())
-            } catch (e: Exception) {
-                Log.e(TAG, "upsertHealthObservations failed", e)
-                promise.reject("DB_ERROR", e.message)
-            }
-        }
-    }
 
     @ReactMethod
     fun getUnsyncedHealthObservations(limit: Int, promise: Promise) {
@@ -680,7 +599,8 @@ class DataModule(private val reactContext: ReactApplicationContext) :
                     mode = mode,
                     isEnabled = true,
                     isDeleted = false,
-                    lastSeen = System.currentTimeMillis()
+                    lastSeen = System.currentTimeMillis(),
+                    dataPriority = BrandTierConfig.resolve(mode = mode, manufacturer = manufacturer ?: name)
                 )
                 val id = getDeviceDao().insertSync(entity)
                 promise.resolve(id)
@@ -840,18 +760,22 @@ class DataModule(private val reactContext: ReactApplicationContext) :
     ) {
         runBlocking {
             try {
+                val resolvedMode = mode ?: ""
+                val resolvedManufacturer = manufacturer?.ifEmpty { null }
+                val brandHint = resolvedManufacturer ?: name?.ifEmpty { null }
                 val entity = DeviceEntity(
                     deviceId = deviceId ?: "",
                     deviceType = deviceType ?: "",
-                    manufacturer = manufacturer?.ifEmpty { null },
+                    manufacturer = resolvedManufacturer,
                     name = name?.ifEmpty { null },
-                    mode = mode ?: "",
+                    mode = resolvedMode,
                     isEnabled = isEnabled,
                     isDeleted = false,
                     lastConnected = System.currentTimeMillis(),
                     lastSeen = System.currentTimeMillis(),
                     totalReadings = 0,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = System.currentTimeMillis(),
+                    dataPriority = BrandTierConfig.resolve(mode = resolvedMode, manufacturer = brandHint)
                 )
                 val rowId = getDeviceDao().insert(entity)
                 promise.resolve(rowId > 0)
@@ -1118,6 +1042,130 @@ class DataModule(private val reactContext: ReactApplicationContext) :
                 promise.resolve(count > 0)
             } catch (e: Exception) {
                 Log.e(TAG, "deleteUserProfile failed", e)
+                promise.reject("DB_ERROR", e.message)
+            }
+        }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════════
+    // Reconcile Sync Methods (app-sync-refactor.md §4.1–4.3)
+    // ═════════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Get last canonical sync timestamp from SharedPreferences.
+     * Null = never synced (use "1970-01-01T00:00:00" as since param).
+     */
+    @ReactMethod
+    fun getLastCanonicalSyncAt(promise: Promise) {
+        try {
+            val prefs = reactContext.getSharedPreferences("boracle_sync_prefs", android.content.Context.MODE_PRIVATE)
+            val value = prefs.getString("last_canonical_sync_at", null)
+            promise.resolve(value)
+        } catch (e: Exception) {
+            Log.e(TAG, "getLastCanonicalSyncAt failed", e)
+            promise.reject("PREFS_ERROR", e.message)
+        }
+    }
+
+    /**
+     * Persist the syncedAt timestamp returned by /canonical/sync.
+     * Used as the `since` param on the next reconcile call.
+     */
+    @ReactMethod
+    fun setLastCanonicalSyncAt(syncedAt: String, promise: Promise) {
+        try {
+            val prefs = reactContext.getSharedPreferences("boracle_sync_prefs", android.content.Context.MODE_PRIVATE)
+            prefs.edit().putString("last_canonical_sync_at", syncedAt).apply()
+            Log.d(TAG, "setLastCanonicalSyncAt: $syncedAt")
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "setLastCanonicalSyncAt failed", e)
+            promise.reject("PREFS_ERROR", e.message)
+        }
+    }
+
+    /**
+     * Upsert a canonical record received from GET /canonical/sync.
+     *
+     * Logic:
+     *   1. Find existing local canonical for (metricKey, bucket60s of recordedAt)
+     *   2. If local is null → insert new SERVER_CONFIRMED record
+     *   3. If local is LOCAL_PENDING → override with server data
+     *   4. If local is SERVER_CONFIRMED and serverUpdatedAt > local.serverUpdatedAt → override
+     *
+     * Params (all passed as a JSON string to avoid 10-arg RN bridge limit):
+     *   metricKey, metricValue, winnerSource, serverIdempotencyKey,
+     *   serverResolutionVersion, recordedAt (ms), serverUpdatedAt (ms)
+     */
+    @ReactMethod
+    fun upsertServerCanonical(itemJson: String, promise: Promise) {
+        runBlocking {
+            try {
+                val item = org.json.JSONObject(itemJson)
+                val metricKey = item.getString("metricKey")
+                val metricValue = item.getDouble("metricValue").toString()
+                val winnerSource = item.optString("winnerSource", "UNKNOWN")
+                val serverIdempotencyKey = item.getString("serverIdempotencyKey")
+                val serverResolutionVersion = item.optString("serverResolutionVersion", null.toString())
+                val recordedAt = item.getLong("recordedAt")
+                val serverUpdatedAt = item.getLong("serverUpdatedAt")
+
+                val timeBucket = 60_000L
+                val bucketStart = (recordedAt / timeBucket) * timeBucket
+                val bucketEnd = bucketStart + timeBucket
+
+                val dao = getObservationDao()
+
+                // Find existing canonical in this bucket
+                val existing = dao.getByTimeRange(bucketStart, bucketEnd)
+                    .filter { it.metricKey.equals(metricKey, ignoreCase = true) && it.isCanonical == 1 }
+                    .maxByOrNull { it.capturedAt }
+
+                val shouldOverride = existing == null ||
+                    existing.serverSyncStatus == "LOCAL_PENDING" ||
+                    (existing.serverUpdatedAt == null || existing.serverUpdatedAt < serverUpdatedAt)
+
+                if (shouldOverride) {
+                    if (existing != null) {
+                        dao.update(
+                            existing.copy(
+                                value = metricValue,
+                                deviceId = winnerSource,
+                                serverIdempotencyKey = serverIdempotencyKey,
+                                serverSyncStatus = "SERVER_CONFIRMED",
+                                serverResolutionVersion = serverResolutionVersion.takeIf { it != "null" },
+                                serverUpdatedAt = serverUpdatedAt
+                            )
+                        )
+                        Log.d(TAG, "upsertServerCanonical: updated existing for $metricKey bucket=$bucketStart")
+                    } else {
+                        // No local canonical exists — insert synthetic record
+                        val synthetic = com.sangquangnqs.BoracleApp.database.entity.HealthObservationEntity(
+                            observationId = "server-$serverIdempotencyKey",
+                            deviceId = winnerSource,
+                            metricKey = metricKey,
+                            valueType = "NUMERIC",
+                            value = metricValue,
+                            capturedAt = recordedAt,
+                            isCanonical = 1,
+                            resolutionStatus = "canonical",
+                            resolutionReason = "SERVER_RECONCILE",
+                            serverIdempotencyKey = serverIdempotencyKey,
+                            serverSyncStatus = "SERVER_CONFIRMED",
+                            serverResolutionVersion = serverResolutionVersion.takeIf { it != "null" },
+                            serverUpdatedAt = serverUpdatedAt,
+                            syncStatus = 1
+                        )
+                        dao.insertAllSync(listOf(synthetic))
+                        Log.d(TAG, "upsertServerCanonical: inserted synthetic for $metricKey bucket=$bucketStart")
+                    }
+                    promise.resolve(true)
+                } else {
+                    Log.d(TAG, "upsertServerCanonical: skip $metricKey (local SERVER_CONFIRMED is newer)")
+                    promise.resolve(false)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "upsertServerCanonical failed", e)
                 promise.reject("DB_ERROR", e.message)
             }
         }

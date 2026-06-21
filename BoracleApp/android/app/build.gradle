@@ -3,6 +3,9 @@ apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "org.jetbrains.kotlin.kapt"
 apply plugin: "com.facebook.react"
 
+// Set NODE_ENV for all node processes during build
+rootProject.ext.NODE_ENV = System.getenv("NODE_ENV") ?: "production"
+
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
 react {
@@ -33,6 +36,9 @@ android {
         versionCode 1
         versionName "1.0.0"
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        ndk {
+            abiFilters "armeabi-v7a", "arm64-v8a"
+        }
     }
 
     signingConfigs {
@@ -88,6 +94,14 @@ dependencies {
 
     // Health Connect SDK
     implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
+
+    // Nordic BLE Library for Android
+    // Provides robust BLE handling with proper indication support
+    implementation("no.nordicsemi.android:ble:2.11.0")
+    implementation("no.nordicsemi.android:ble-ktx:2.11.0")
+
+    // Nordic BLE Scanner Library
+    implementation("no.nordicsemi.android.support.v18:scanner:1.6.0")
 
     // Room Database (using KAPT for annotation processing)
     kapt("androidx.room:room-compiler:2.7.0")

@@ -51,7 +51,7 @@ import {
   isBackgroundTaskRegistered,
   getNativeSyncStatus,
 } from '@/shared/background/BackgroundTaskManager';
-import { VitalsChartModule } from '@/app/vitals/native/VitalsChartModule';
+import { VitalsChartModule } from '@/shared/vitals/native/VitalsChartModule';
 
 // ---------------------------------------------------------------------------
 // Main Screen

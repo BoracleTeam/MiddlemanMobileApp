@@ -26,6 +26,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { setIntroOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
 
 // Boracle Color Palette
 const BORACLE_BLUE = "#0F9FCE";
@@ -44,44 +45,6 @@ type Slide = {
   orbGradient: [string, string];
 };
 
-const SLIDES: Slide[] = [
-  {
-    eyebrow: "🏥 Health Hub",
-    title: "Track Every Heartbeat",
-    body: "Connect your wearable devices and integrate Apple Health or Google Health Connect. All your vital signs flow seamlessly into one beautiful dashboard.",
-    icon: "monitor-heart",
-    accentColor: "#0F9FCE",
-    accentColorDark: "#0A5F7F",
-    gradientStart: "#E0F7FF",
-    gradientEnd: "#A8E6F2",
-    lightBg: "#F0FAFE",
-    orbGradient: ["#0F9FCE", "#0DB8E8"],
-  },
-  {
-    eyebrow: "⚡ Real-Time Sync",
-    title: "Live Data Anywhere",
-    body: "Watch your heart rate, oxygen levels, and activity metrics update instantly. Your health data is always at your fingertips, wherever you go.",
-    icon: "sensors",
-    accentColor: "#8B5CF6",
-    accentColorDark: "#6D28D9",
-    gradientStart: "#F3E8FF",
-    gradientEnd: "#E9D5FF",
-    lightBg: "#FAF5FF",
-    orbGradient: ["#8B5CF6", "#A78BFA"],
-  },
-  {
-    eyebrow: "🔒 Privacy First",
-    title: "Your Data, Your Control",
-    body: "Every setting is in your hands. Manage permissions, control sync preferences, and keep your health information secure and completely private.",
-    icon: "fingerprint",
-    accentColor: "#10B981",
-    accentColorDark: "#047857",
-    gradientStart: "#ECFDF5",
-    gradientEnd: "#D1FAE5",
-    lightBg: "#F0FDF4",
-    orbGradient: ["#10B981", "#34D399"],
-  },
-];
 
 const AnimatedScrollView = Animated.createAnimatedComponent(ScrollView);
 const AnimatedText = Animated.createAnimatedComponent(Text);
@@ -758,10 +721,51 @@ function PaginationDot({
 }
 
 export default function OnboardingScreen() {
+  const { t } = useAppPreferences();
   const { width, height } = useWindowDimensions();
   const scrollRef = useRef<ScrollView>(null);
   const scrollX = useSharedValue(0);
   const [page, setPage] = useState(0);
+
+  const SLIDES: Slide[] = useMemo(() => [
+    {
+      eyebrow: t('onboarding.slide1.eyebrow'),
+      title: t('onboarding.slide1.title'),
+      body: t('onboarding.slide1.body'),
+      icon: "monitor-heart",
+      accentColor: "#0F9FCE",
+      accentColorDark: "#0A5F7F",
+      gradientStart: "#E0F7FF",
+      gradientEnd: "#A8E6F2",
+      lightBg: "#F0FAFE",
+      orbGradient: ["#0F9FCE", "#0DB8E8"],
+    },
+    {
+      eyebrow: t('onboarding.slide2.eyebrow'),
+      title: t('onboarding.slide2.title'),
+      body: t('onboarding.slide2.body'),
+      icon: "sensors",
+      accentColor: "#8B5CF6",
+      accentColorDark: "#6D28D9",
+      gradientStart: "#F3E8FF",
+      gradientEnd: "#E9D5FF",
+      lightBg: "#FAF5FF",
+      orbGradient: ["#8B5CF6", "#A78BFA"],
+    },
+    {
+      eyebrow: t('onboarding.slide3.eyebrow'),
+      title: t('onboarding.slide3.title'),
+      body: t('onboarding.slide3.body'),
+      icon: "fingerprint",
+      accentColor: "#10B981",
+      accentColorDark: "#047857",
+      gradientStart: "#ECFDF5",
+      gradientEnd: "#D1FAE5",
+      lightBg: "#F0FDF4",
+      orbGradient: ["#10B981", "#34D399"],
+    },
+  ], [t]);
+
   const isLast = page === SLIDES.length - 1;
 
   const pageWidth = useMemo(() => Math.max(width, 1), [width]);
@@ -866,7 +870,7 @@ export default function OnboardingScreen() {
             pressed && styles.pressed,
           ]}
         >
-          <Text style={styles.textButtonLabel}>Skip</Text>
+          <Text style={styles.textButtonLabel}>{t('onboarding.skip')}</Text>
         </Pressable>
       </View>
 
@@ -883,7 +887,7 @@ export default function OnboardingScreen() {
       >
         {SLIDES.map((slide, index) => (
           <View
-            key={slide.title}
+            key={index}
             style={[
               styles.slide,
               {
@@ -960,7 +964,7 @@ export default function OnboardingScreen() {
         <View style={styles.dots}>
           {SLIDES.map((slide, index) => (
             <PaginationDot
-              key={slide.title}
+              key={index}
               index={index}
               scrollX={scrollX}
               width={pageWidth}
@@ -996,7 +1000,7 @@ export default function OnboardingScreen() {
                 { fontSize: responsiveStyles.buttonFontSize },
               ]}
             >
-              {isLast ? "Get Started" : "Next"}
+              {isLast ? t('onboarding.getStarted') : t('onboarding.next')}
             </Text>
             <MaterialIcons
               name={isLast ? "arrow-forward" : "chevron-right"}
@@ -1036,7 +1040,7 @@ export default function OnboardingScreen() {
                 },
               ]}
             >
-              I already have an account
+              {t('onboarding.hasAccount')}
             </AnimatedText>
           </Pressable>
         </Animated.View>
@@ -1084,8 +1088,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
   textButton: {
-    width: 40,
     height: 40,
+    paddingHorizontal: 12,
     justifyContent: "center",
     alignItems: "center",
   },

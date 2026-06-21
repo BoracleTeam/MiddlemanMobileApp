@@ -47,6 +47,11 @@ export type BluetoothPermissionResultStatus =
   | 'unavailable';
 
 class BlePermissionGuard {
+  // True after the first requestAllPermissions() call this session.
+  // Needed to distinguish "never asked" (shouldShowRationale=false) from
+  // "permanently denied" (shouldShowRationale=false after a prior denial).
+  private _hasRequested = false;
+
   /**
    * Check all permissions và Bluetooth state.
    */
@@ -101,20 +106,22 @@ class BlePermissionGuard {
       results.status = 'bluetooth_disabled';
       results.canUseBluetooth = false;
     } else if (!results.hasBluetoothPermission) {
-      if (await this.shouldShowRequestPermissionRationale(
-        Platform.Version >= 31
-          ? PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT
-          : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
-      )) {
+      const permission = Platform.Version >= 31
+        ? PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT
+        : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
+      results.missingPermissions.push(
+        Platform.Version >= 31 ? 'BLUETOOTH_CONNECT' : 'ACCESS_FINE_LOCATION'
+      );
+      const showRationale = await this.shouldShowRequestPermissionRationale(permission);
+      if (showRationale) {
+        // User previously denied (not permanent) — can ask again
         results.status = 'missing_permissions';
-        results.missingPermissions.push(
-          Platform.Version >= 31 ? 'BLUETOOTH_CONNECT' : 'ACCESS_FINE_LOCATION'
-        );
-      } else {
+      } else if (this._hasRequested) {
+        // We've already asked this session and shouldShowRationale=false → permanent denial
         results.status = 'permanent_denied';
-        results.missingPermissions.push(
-          Platform.Version >= 31 ? 'BLUETOOTH_CONNECT' : 'ACCESS_FINE_LOCATION'
-        );
+      } else {
+        // Never asked yet (first time) — shouldShowRationale=false is expected here
+        results.status = 'missing_permissions';
       }
       results.canUseBluetooth = false;
     } else {
@@ -159,6 +166,9 @@ class BlePermissionGuard {
     permission: string
   ): Promise<boolean> {
     try {
+      if (typeof PermissionsAndroid.shouldShowRequestPermissionRationale !== 'function') {
+        return false;
+      }
       const result = await PermissionsAndroid.shouldShowRequestPermissionRationale(
         permission
       );
@@ -209,6 +219,7 @@ class BlePermissionGuard {
         : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
 
     try {
+      this._hasRequested = true;
       const results = await PermissionsAndroid.requestMultiple(permissions);
       const mappedResults = Object.values(results).map(r =>
         this.mapPermissionResult(r)

@@ -1,13 +1,9 @@
 /**
  * BleDataPipeline.ts
  *
- * Buffer wrapper cho BLE data trong RAM.
- *
- * Lưu ý: Native (BleDatabaseHelper) đã ghi BLE vào SQLite rồi.
- * Class này chỉ dùng để buffer data trong RAM nếu cần display real-time
- * mà không cần ghi thêm vào SQLite.
- *
- * Nếu cần ghi thêm (manual input, etc.), dùng trực tiếp expoSqliteService.
+ * Buffer wrapper cho BLE data trong RAM (display-only).
+ * Native (BleDataRouter) đã ghi BLE vào SQLite rồi.
+ * Class này chỉ buffer data trong RAM để display real-time.
  */
 
 import type { BoraclePayload } from '@/domains/ble/adapters/gatt/shared';

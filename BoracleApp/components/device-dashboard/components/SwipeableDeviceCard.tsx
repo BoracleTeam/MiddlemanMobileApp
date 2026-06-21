@@ -1,14 +1,35 @@
-import React, { memo, useRef } from 'react';
+import React, { memo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Dimensions,
   PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { LiveMetricValue } from '@/shared/context/LiveMetricsContext';
+
+const SCREEN_WIDTH = Dimensions.get('window').width;
+
+/** Config for rendering each live metric chip in the device card.
+ *  bloodPressureSystolic is a special combined entry — render checks both sys + dia. */
+const LIVE_METRIC_CHIP_CONFIGS: Array<{
+  key: keyof LiveMetricValue;
+  icon: string;
+  color: string;
+  unit: string;
+  decimals?: number;
+  isCombined?: boolean;
+}> = [
+  { key: 'heartRate', icon: 'favorite', color: '#ef4444', unit: 'bpm' },
+  { key: 'spO2', icon: 'air', color: '#3b82f6', unit: '%' },
+  { key: 'temperature', icon: 'thermostat', color: '#8b5cf6', unit: '°C', decimals: 1 },
+  { key: 'bloodPressureSystolic', icon: 'monitor-heart', color: '#f97316', unit: 'mmHg', isCombined: true },
+];
 
 export interface DeviceInfo {
   id: string;
@@ -21,14 +42,8 @@ export interface DeviceInfo {
   lastSyncAt?: number | null;
   metricKinds?: string[];
   connectedAt?: number;
-  /** Real-time metrics from BLE (live data) */
-  liveMetrics?: {
-    heartRate?: number;
-    spO2?: number;
-    steps?: number;
-    calories?: number;
-    [key: string]: number | undefined;
-  };
+  /** Real-time metrics from BLE (live data) — uses shared type from LiveMetricsContext */
+  liveMetrics?: LiveMetricValue;
 }
 
 export interface SwipeableDeviceCardProps {
@@ -60,16 +75,13 @@ function areEqual(
   prev: SwipeableDeviceCardProps,
   next: SwipeableDeviceCardProps
 ): boolean {
-  // Primitive comparisons
   if (prev.pendingState !== next.pendingState) return false;
   if (prev.isReconnecting !== next.isReconnecting) return false;
   if (prev.language !== next.language) return false;
 
-  // Device state comparison - only these fields matter for UI updates
   const prevDevice = prev.device;
   const nextDevice = next.device;
   if (prevDevice.connectionState !== nextDevice.connectionState) return false;
-  if (prevDevice.isConnected !== nextDevice.isConnected) return false;
   if (prevDevice.enabled !== nextDevice.enabled) return false;
   if (prevDevice.batteryPct !== nextDevice.batteryPct) return false;
   if (prevDevice.signalStrength !== nextDevice.signalStrength) return false;
@@ -77,15 +89,15 @@ function areEqual(
   if (prevDevice.connectedAt !== nextDevice.connectedAt) return false;
   if (prevDevice.lastSyncAt !== nextDevice.lastSyncAt) return false;
 
-  // Live metrics comparison - only if values actually changed
+  // Shallow compare liveMetrics: re-render if any metric value changes
   const prevMetrics = prevDevice.liveMetrics;
   const nextMetrics = nextDevice.liveMetrics;
-  if (prevMetrics !== nextMetrics) {
-    if (!prevMetrics || !nextMetrics) return false;
-    if (prevMetrics.heartRate !== nextMetrics.heartRate) return false;
-    if (prevMetrics.spO2 !== nextMetrics.spO2) return false;
-    if (prevMetrics.steps !== nextMetrics.steps) return false;
-    if (prevMetrics.calories !== nextMetrics.calories) return false;
+  if (prevMetrics === nextMetrics) return true;
+  if (!prevMetrics || !nextMetrics) return false;
+
+  for (const cfg of LIVE_METRIC_CHIP_CONFIGS) {
+    if (prevMetrics[cfg.key] !== nextMetrics[cfg.key]) return false;
+    if (cfg.isCombined && prevMetrics.bloodPressureDiastolic !== nextMetrics.bloodPressureDiastolic) return false;
   }
 
   // Theme comparison
@@ -110,6 +122,9 @@ function SwipeableDeviceCardInner({
   language = 'en',
 }: SwipeableDeviceCardProps) {
   const translateX = useRef(new Animated.Value(0)).current;
+  const containerMaxHeight = useRef(new Animated.Value(999)).current;
+  const containerMarginBottom = useRef(new Animated.Value(10)).current;
+  const [showDeletedOverlay, setShowDeletedOverlay] = useState(false);
 
   const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
 
@@ -175,6 +190,20 @@ function SwipeableDeviceCardInner({
     Animated.spring(translateX, { toValue: 0, useNativeDriver: true, tension: 100, friction: 10 }).start();
   };
 
+  const handleDeletePress = () => {
+    setShowDeletedOverlay(true);
+    setTimeout(() => {
+      // Gọi delete ngay khi bắt đầu exit — không đợi animation xong.
+      // Nếu fail, parent tự xử lý (toast/reload); animation là visual-only.
+      onDelete();
+      Animated.timing(translateX, { toValue: -SCREEN_WIDTH, duration: 260, useNativeDriver: true }).start();
+      Animated.parallel([
+        Animated.timing(containerMaxHeight, { toValue: 0, duration: 280, delay: 120, useNativeDriver: false }),
+        Animated.timing(containerMarginBottom, { toValue: 0, duration: 280, delay: 120, useNativeDriver: false }),
+      ]).start();
+    }, 380);
+  };
+
   const panResponder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_, gestureState) => Math.abs(gestureState.dx) > 10,
@@ -193,9 +222,52 @@ function SwipeableDeviceCardInner({
     })
   ).current;
 
+  const renderLiveMetricChips = () => {
+    if (!device.liveMetrics) return null;
+    return (
+      <View style={styles.liveMetricsRow}>
+        {LIVE_METRIC_CHIP_CONFIGS.map(cfg => {
+          if (cfg.isCombined) {
+            // Blood pressure: show only when both systolic + diastolic are available
+            const sys = device.liveMetrics!.bloodPressureSystolic;
+            const dia = device.liveMetrics!.bloodPressureDiastolic;
+            if (sys == null || dia == null) return null;
+            return (
+              <View key={cfg.key} style={[styles.liveMetricChip, { backgroundColor: cfg.color + '15' }]}>
+                <MaterialIcons name={cfg.icon as any} size={12} color={cfg.color} />
+                <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>
+                  {Math.round(sys)}/{Math.round(dia)}
+                </Text>
+                <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>{cfg.unit}</Text>
+              </View>
+            );
+          }
+          const value = device.liveMetrics![cfg.key];
+          if (value == null) return null;
+          return (
+            <View key={cfg.key} style={[styles.liveMetricChip, { backgroundColor: cfg.color + '15' }]}>
+              <MaterialIcons name={cfg.icon as any} size={12} color={cfg.color} />
+              <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>
+                {cfg.decimals != null ? (value as number).toFixed(cfg.decimals) : value}
+              </Text>
+              <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>{cfg.unit}</Text>
+            </View>
+          );
+        })}
+      </View>
+    );
+  };
+
   return (
+    <Animated.View style={{ maxHeight: containerMaxHeight, marginBottom: containerMarginBottom, overflow: 'hidden' }}>
     <View style={styles.container}>
-      <Pressable style={[styles.deleteAction, { backgroundColor: theme.danger }]} onPress={onDelete}>
+      {showDeletedOverlay && (
+        <View style={styles.deletedOverlay}>
+          <MaterialIcons name="check-circle" size={20} color="#fff" />
+          <Text style={styles.deletedText}>{tr('Đã xóa', 'Deleted')}</Text>
+        </View>
+      )}
+      <Pressable style={[styles.deleteAction, { backgroundColor: theme.danger }]} onPress={handleDeletePress}>
         <MaterialIcons name="delete" size={20} color="#fff" />
         <Text style={styles.deleteText}>{tr('Xóa', 'Delete')}</Text>
       </Pressable>
@@ -240,25 +312,7 @@ function SwipeableDeviceCardInner({
                   </Text>
                 )}
               </View>
-              {/* Live Metrics Row - shown when connected */}
-              {device.connectionState === 'connected' && device.liveMetrics && (
-                <View style={styles.liveMetricsRow}>
-                  {device.liveMetrics.heartRate && (
-                    <View style={[styles.liveMetricChip, { backgroundColor: theme.success + '15' }]}>
-                      <MaterialIcons name="favorite" size={12} color={theme.danger} />
-                      <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>{device.liveMetrics.heartRate}</Text>
-                      <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>bpm</Text>
-                    </View>
-                  )}
-                  {device.liveMetrics.spO2 && (
-                    <View style={[styles.liveMetricChip, { backgroundColor: '#3b82f615' }]}>
-                      <MaterialIcons name="air" size={12} color="#3b82f6" />
-                      <Text style={[styles.liveMetricValue, { color: theme.textPrimary }]}>{device.liveMetrics.spO2}</Text>
-                      <Text style={[styles.liveMetricUnit, { color: theme.textSecondary }]}>%</Text>
-                    </View>
-                  )}
-                </View>
-              )}
+              {device.connectionState === 'connected' && renderLiveMetricChips()}
             </View>
           </View>
 
@@ -314,15 +368,34 @@ function SwipeableDeviceCardInner({
         </Pressable>
       </Animated.View>
     </View>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     position: 'relative',
-    marginBottom: 10,
     overflow: 'hidden',
     minHeight: 72,
+  },
+  deletedOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: '#22c55e',
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+    borderRadius: 14,
+    zIndex: 10,
+  },
+  deletedText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
   },
   deleteAction: {
     position: 'absolute',

@@ -49,24 +49,6 @@ type HCSyncStatus = {
   prodIntervalMinutes?: number;
 };
 
-const HEALTH_DEVICE_PATTERNS = [
-  /heart/i, /hr/i, /pulse/i, /oximeter/i, /spo2/i,
-  /blood pressure/i, /bp/i, /glucose/i, /weight/i, /scale/i,
-  /thermometer/i, /temperature/i, /respiration/i, /breathe/i,
-  /health/i, /medical/i, /fitness/i, /activity/i,
-  /jabra/i, /polar/i, /withings/i, /omron/i, /garmin/i,
-  /fitbit/i, /xiaomi/i, /huawei/i, /samsung/i, /apple watch/i,
-  /band/i, /watch/i, /sense/i, /charge/i, /health mate/i,
-  /elite/i, /active/i, /tempo/i, /beat/i, /rhythm/i,
-  /eclipse/i, /apex/i, /ignite/i, /versa/i, /ionic/i,
-  /vivosmart/i, /fenix/i, /forerunner/i, /edge/i, /venu/i,
-  /mi band/i, /amazfit/i, /haylou/i, /honor/i,
-  /baseus/i, /lenovo/i, /oppo/i, /vivo/i, /oneplus/i,
-  /wh-1000xm/i, /wf-1000xm/i, /airpods/i, /galaxy buds/i,
-  /freebuds/i, /soundcore/i, /powerbeats/i,
-  /echo/i, /speak/i, /buds/i, /ear/i,
-];
-
 export function UnifiedDeviceDashboard() {
   const insets = useSafeAreaInsets();
   const { language } = useAppPreferences();
@@ -96,11 +78,6 @@ export function UnifiedDeviceDashboard() {
     return null;
   };
 
-  const filteredDiscoveredDevices = discoveredDevices.filter(device => {
-    const name = device.name || '';
-    return HEALTH_DEVICE_PATTERNS.some(pattern => pattern.test(name)) && name.toLowerCase() !== 'unknown';
-  });
-
   // BLE status
   const [bleRunning, setBleRunning] = useState(false);
   const [bleLoading, setBleLoading] = useState(false);
@@ -108,6 +85,7 @@ export function UnifiedDeviceDashboard() {
   // BLE Permission status
   const [blePermissionStatus, setBlePermissionStatus] = useState<BluetoothPermissionResultStatus>('ready');
   const [blePermissionLoading, setBlePermissionLoading] = useState(false);
+  const hasAutoRequestedPermissions = useRef(false);
 
   // Health Connect status
   const { available: hcAvailable, hasPermissions: hcHasPermissions, syncScheduled: hcSyncScheduled, refreshStatus: refreshHc } = useNativeHealthConnect();
@@ -422,10 +400,17 @@ export function UnifiedDeviceDashboard() {
       void refreshBleStatus();
       void refreshHc();
       void refreshHcStatus();
-      void refreshBlePermissionStatus();
       // Load HC enabled preference
       void getHealthConnectEnabled().then(setHcEnabled);
-    }, [refreshBleStatus, refreshHc, refreshHcStatus, refreshBlePermissionStatus])
+      // Check permissions; auto-request on first visit if not yet granted
+      void blePermissionGuard.checkAll().then(result => {
+        setBlePermissionStatus(result.status);
+        if (result.status === 'missing_permissions' && !hasAutoRequestedPermissions.current) {
+          hasAutoRequestedPermissions.current = true;
+          void handleRequestBlePermission();
+        }
+      });
+    }, [refreshBleStatus, refreshHc, refreshHcStatus])
   );
 
   // Refresh actual status when app comes back from background (e.g., after returning from settings)
@@ -482,7 +467,7 @@ export function UnifiedDeviceDashboard() {
   };
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.pageBackground }]} edges={['left', 'right', 'top']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.pageBackground }]} edges={['left', 'right']}>
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(120, insets.bottom + 110) }]}
@@ -500,7 +485,7 @@ export function UnifiedDeviceDashboard() {
         </View>
 
         {/* BLE Permission Banner */}
-        {blePermissionStatus !== 'ready' && (
+        {(blePermissionStatus === 'missing_permissions' || blePermissionStatus === 'permanent_denied' || blePermissionStatus === 'unavailable') && (
           <View style={[styles.permissionBanner, { backgroundColor: theme.warning + '15', borderColor: theme.warning + '30' }]}>
             <View style={styles.permissionBannerContent}>
               <MaterialIcons name="bluetooth-disabled" size={24} color={theme.warning} />
@@ -508,13 +493,11 @@ export function UnifiedDeviceDashboard() {
                 <Text style={[styles.permissionBannerTitle, { color: theme.warning }]}>
                   {blePermissionStatus === 'missing_permissions' && tr('Chưa cấp quyền Bluetooth', 'Bluetooth Permission Required')}
                   {blePermissionStatus === 'permanent_denied' && tr('Quyền bị từ chối vĩnh viễn', 'Permission Permanently Denied')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bluetooth đang tắt', 'Bluetooth is Off')}
                   {blePermissionStatus === 'unavailable' && tr('Bluetooth không khả dụng', 'Bluetooth Unavailable')}
                 </Text>
                 <Text style={[styles.permissionBannerSubtitle, { color: theme.textSecondary }]}>
                   {blePermissionStatus === 'missing_permissions' && tr('Nhấn nút bên dưới để cấp quyền', 'Tap below to grant permission')}
                   {blePermissionStatus === 'permanent_denied' && tr('Vui lòng mở cài đặt để cấp quyền', 'Please open Settings to grant permission')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Nhấn nút bên dưới để bật Bluetooth', 'Tap below to enable Bluetooth')}
                   {blePermissionStatus === 'unavailable' && tr('Thiết bị không hỗ trợ Bluetooth', 'This device does not support Bluetooth')}
                 </Text>
               </View>
@@ -523,8 +506,7 @@ export function UnifiedDeviceDashboard() {
               style={[styles.permissionBannerButton, { backgroundColor: theme.warning }]}
               onPress={
                 blePermissionStatus === 'missing_permissions' ? handleRequestBlePermission :
-                blePermissionStatus === 'permanent_denied' ? () => Linking.openSettings() :
-                handleOpenBluetoothSettings
+                () => Linking.openSettings()
               }
               disabled={blePermissionLoading}
             >
@@ -533,9 +515,7 @@ export function UnifiedDeviceDashboard() {
               ) : (
                 <Text style={styles.permissionBannerButtonText}>
                   {blePermissionStatus === 'missing_permissions' && tr('Cấp quyền', 'Grant')}
-                  {blePermissionStatus === 'permanent_denied' && tr('Mở cài đặt', 'Settings')}
-                  {blePermissionStatus === 'bluetooth_disabled' && tr('Bật Bluetooth', 'Enable')}
-                  {blePermissionStatus === 'unavailable' && tr('Mở cài đặt', 'Settings')}
+                  {(blePermissionStatus === 'permanent_denied' || blePermissionStatus === 'unavailable') && tr('Mở cài đặt', 'Settings')}
                 </Text>
               )}
             </Pressable>

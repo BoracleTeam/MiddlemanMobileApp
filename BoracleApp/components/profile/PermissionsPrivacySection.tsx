@@ -56,7 +56,6 @@ import {
   authenticateWithBiometric,
   clearBiometricLoginCredentials,
   getBiometricHardwareSupport,
-  getBiometricLoginCredentials,
   isBiometricLoginEnabled,
   isPinCodeSet,
   setBiometricLoginEnabled,
@@ -381,18 +380,10 @@ export function PermissionsPrivacySection() {
           uiString('Kích hoạt sinh trắc học', 'Enable Biometric'),
           uiString('Xác thực để bật đăng nhập bằng sinh trắc học', 'Authenticate to enable biometric login'),
         );
-
         if (result.success) {
-          const existingCredentials = await getBiometricLoginCredentials();
-          if (existingCredentials?.email && existingCredentials?.password) {
-            await setBiometricLoginEnabled(true);
-            setBiometricEnabled(true);
-            Alert.alert(uiString('Thành công', 'Success'), uiString('Đã bật đăng nhập sinh trắc học.', 'Biometric login enabled.'));
-          } else {
-            await setBiometricLoginEnabled(true);
-            setBiometricEnabled(true);
-            Alert.alert(uiString('Thành công', 'Success'), uiString('Đã bật đăng nhập sinh trắc học. Credentials sẽ được lưu sau khi bạn đăng nhập lại.', 'Biometric login enabled. Credentials will be saved after your next sign-in.'));
-          }
+          await setBiometricLoginEnabled(true);
+          setBiometricEnabled(true);
+          Alert.alert(uiString('Thành công', 'Success'), uiString('Đã bật đăng nhập sinh trắc học.', 'Biometric login enabled.'));
         } else if (result.status !== 'cancelled') {
           Alert.alert(uiString('Không thể bật', 'Cannot enable'), result.message);
         }
@@ -647,6 +638,7 @@ export function PermissionsPrivacySection() {
           {uiString('Tuân thủ Nghị định 13/2023/NĐ-CP về bảo vệ dữ liệu cá nhân', 'Compliant with Decree 13/2023/NĐ-CP on personal data protection')}
         </Text>
       </View>
+
     </View>
   );
 }

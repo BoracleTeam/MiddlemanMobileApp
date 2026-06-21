@@ -18,7 +18,6 @@ import androidx.room.PrimaryKey
  * - 'pending': Chờ resolve trong batch tiếp theo
  * - 'canonical': Đã được chọn làm đại diện
  * - 'superseded': Thua cuộc, đã bị thay thế
- * - 'spike_rejected': Bị loại bởi spike filter
  * - 'critical_kept': Giữ lại vì giá trị nguy hiểm
  */
 @Entity(
@@ -56,7 +55,10 @@ import androidx.room.PrimaryKey
         Index(value = ["is_canonical"]),
         Index(value = ["resolution_status"]),
         Index(value = ["captured_at", "is_canonical"]),
-        Index(value = ["metric_key", "captured_at", "is_canonical"])
+        Index(value = ["metric_key", "captured_at", "is_canonical"]),
+        // Server sync indices
+        Index(value = ["server_sync_status"]),
+        Index(value = ["server_idempotency_key"])
     ]
 )
 data class HealthObservationEntity(
@@ -99,14 +101,15 @@ data class HealthObservationEntity(
     // ═══════════════════════════════════════════════════════════════════════════
 
     /**
-     * Source priority cho resolution (Step 2)
-     * 1 = Thiết bị y tế (Medical Grade)
-     * 2 = BLE chuyên dụng (Polar, Garmin, etc.)
-     * 3 = Health Connect / HealthKit
-     * 4 = Nhập tay (Manual)
+     * Source priority cho resolution (Step 2) — xem BrandTierConfig
+     * 1 = Medical grade BLE   (Omron clinical, Contec...)
+     * 2 = Specialized BLE     (Polar, Garmin...)
+     * 3 = Generic/unknown BLE (direct, hãng không rõ)
+     * 4 = Health Connect / HealthKit
+     * 5 = Nhập tay (Manual)
      */
     @ColumnInfo(name = "source_priority")
-    val sourcePriority: Int = 3, // Default: Health Connect
+    val sourcePriority: Int = 4, // Default: Health Connect
 
     /**
      * Confidence score từ 0.0 - 1.0 (Step 3)
@@ -129,7 +132,7 @@ data class HealthObservationEntity(
      * Resolution status
      */
     @ColumnInfo(name = "resolution_status")
-    val resolutionStatus: String = "pending", // pending, canonical, superseded, spike_rejected, critical_kept
+    val resolutionStatus: String = "pending", // pending, canonical, superseded, critical_kept
 
     /**
      * Resolution reason - ghi lại lý do resolution
@@ -146,6 +149,48 @@ data class HealthObservationEntity(
     /**
      * Spike state - trạng thái spike filter
      */
-    @ColumnInfo(name = "spike_state")
-    val spikeState: String? = null // null, 'baseline', 'spike', 'confirmed'
+
+    /**
+     * Nguồn gốc app ghi data vào Health Connect / HealthKit
+     * VD: "com.samsung.android.shealth", "com.garmin.android.apps.connectmobile"
+     * null với BLE và Manual (deviceId đã đủ identify)
+     */
+    @ColumnInfo(name = "source_package")
+    val sourcePackage: String? = null,
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // SERVER SYNC METADATA — Thêm cho Reconcile Flow (app-sync-refactor.md §4.1)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Trạng thái đồng bộ canonical với server.
+     * - LOCAL_PENDING : App tự resolve offline, chưa được server confirm
+     * - SERVER_CONFIRMED: Server đã confirm đây là canonical winner qua /canonical/sync
+     *
+     * Chỉ có ý nghĩa khi is_canonical = 1. Non-canonical records giữ LOCAL_PENDING.
+     */
+    @ColumnInfo(name = "server_sync_status")
+    val serverSyncStatus: String = "LOCAL_PENDING",
+
+    /**
+     * idempotencyKey của canonical record trên server (từ response /canonical/sync).
+     * Dùng để cross-check với user_deleted_keys — nếu user đã xóa key này,
+     * record này không bao giờ được resurrect bởi server re-score.
+     */
+    @ColumnInfo(name = "server_idempotency_key")
+    val serverIdempotencyKey: String? = null,
+
+    /**
+     * Version của policy/model server đã dùng để resolve record này.
+     * VD: "rule-v1", "model-v2". Dùng để biết record đã được re-score chưa.
+     */
+    @ColumnInfo(name = "server_resolution_version")
+    val serverResolutionVersion: String? = null,
+
+    /**
+     * Timestamp lần cuối server cập nhật record này (từ field updatedAt trong response).
+     * Dùng trong reconcile: nếu server.updatedAt > local.serverUpdatedAt → override.
+     */
+    @ColumnInfo(name = "server_updated_at")
+    val serverUpdatedAt: Long? = null
 )

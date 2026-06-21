@@ -31,7 +31,6 @@ class MainApplication : Application(), ReactApplication {
               add(HealthDBPackage())
               add(VitalsChartPackage())
               add(DataPackage())
-              add(SyncPackage())
               add(MetricConfigPackage())
             }
 

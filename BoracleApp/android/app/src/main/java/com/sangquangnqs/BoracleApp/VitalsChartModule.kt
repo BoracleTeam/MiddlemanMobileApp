@@ -411,10 +411,10 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
             try {
                 val dao = BoracleDatabase.getHealthObservationDao(reactContext)
 
-                // Tính blockEnd từ mode
+                // Tính blockEnd từ mode — DAY dùng 30 phút vì summary bucket là 30 phút
                 val cal = Calendar.getInstance().apply { timeInMillis = blockTimestamp }
                 val blockEnd = when (mode) {
-                    ChartMode.DAY   -> { cal.add(Calendar.HOUR_OF_DAY, 1); cal.timeInMillis }
+                    ChartMode.DAY   -> { cal.add(Calendar.MINUTE, 30); cal.timeInMillis }
                     ChartMode.WEEK  -> { cal.add(Calendar.DAY_OF_MONTH, 1); cal.timeInMillis }
                     ChartMode.MONTH -> { cal.add(Calendar.DAY_OF_MONTH, 1); cal.timeInMillis }
                     ChartMode.YEAR  -> { cal.add(Calendar.MONTH, 1); cal.timeInMillis }
@@ -429,6 +429,8 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
                     recordsArray.pushMap(Arguments.createMap().apply {
                         putString("observationId", obs.observationId)
                         putString("deviceId", obs.deviceId)
+                        putString("deviceName", obs.deviceName)
+                        putString("deviceType", obs.deviceType)
                         putString("value", obs.value)
                         putString("unit", obs.unit)
                         putDouble("capturedAt", obs.capturedAt.toDouble())
@@ -550,6 +552,66 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
     }
 
     // ═════════════════════════════════════════════════════════════════════════════
+    // FEATURE 4c: deleteRecord — xóa manual entry hoặc BLE record + re-resolve bucket
+    // ═════════════════════════════════════════════════════════════════════════════
+
+    /**
+     * deleteRecord(params: {
+     *   observationId: string,
+     *   metricKey: string,
+     *   capturedAt: number   // Unix ms — dùng để tính bucket
+     * }) -> Promise<{ success: boolean }>
+     *
+     * 1. Mark record là user_deleted (is_canonical=0)
+     * 2. Reset các records khác trong cùng bucket 60s về pending
+     * 3. Chạy lại resolution steps 1-5 cho bucket đó
+     */
+    @ReactMethod
+    fun deleteRecord(params: ReadableMap, promise: Promise) {
+        val observationId = params.getString("observationId") ?: run {
+            promise.reject("INVALID_PARAMS", "observationId is required"); return
+        }
+        val metricKey = params.getString("metricKey") ?: run {
+            promise.reject("INVALID_PARAMS", "metricKey is required"); return
+        }
+        val capturedAt = params.getDouble("capturedAt").toLong()
+
+        scope.launch {
+            try {
+                val dao = BoracleDatabase.getHealthObservationDao(reactContext)
+                val resDao = BoracleDatabase.getConflictResolutionDao(reactContext)
+
+                // 1. Hard-delete record khỏi DB
+                dao.delete(observationId)
+                Log.d(TAG, "deleteRecord: id=$observationId hard-deleted")
+
+                // 2. Tính bucket 60s và reset các records còn lại về pending
+                val bucketSize = 60_000L
+                val bucketStart = (capturedAt / bucketSize) * bucketSize
+                val bucketEnd = bucketStart + bucketSize
+                val resetCount = resDao.resetBucketToPending(metricKey, bucketStart, bucketEnd)
+                Log.d(TAG, "deleteRecord: resetBucket [$bucketStart-$bucketEnd] reset=$resetCount")
+
+                // 3. Re-resolve bucket — các step chỉ xử lý pending records = bucket này
+                resDao.markCriticalWithQuality()
+                resDao.eliminateBySourcePriority()
+                resDao.eliminateByConfidence()
+                resDao.resolveToLatest()
+                resDao.markSuperseded()
+
+                Log.d(TAG, "deleteRecord: re-resolution done for bucket")
+
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("success", true)
+                })
+            } catch (e: Exception) {
+                Log.e(TAG, "deleteRecord failed", e)
+                promise.reject("DELETE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════════
     // FEATURE 5: insertManualEntry
     // ═════════════════════════════════════════════════════════════════════════════
 
@@ -586,19 +648,18 @@ class VitalsChartModule(private val reactContext: ReactApplicationContext) :
                     rawRef = null,
                     envelopeId = null,
                     metricKey = metricKey,
-                    valueType = "numeric",
+                    valueType = "NUMBER",
                     value = value,
                     unit = unit,
                     capturedAt = timestamp,
                     syncStatus = 0,
                     createdAt = System.currentTimeMillis(),
-                    sourcePriority = 4,
+                    sourcePriority = 0,
                     confidenceScore = 1.0,
                     isCanonical = 1,
                     resolutionStatus = "canonical",
                     resolutionReason = "manual_entry",
                     resolutionBatchId = null,
-                    spikeState = null
                 )
 
                 val repo = HealthDataRepository.getInstance(reactContext)

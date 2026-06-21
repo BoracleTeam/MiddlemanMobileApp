@@ -247,7 +247,13 @@ async function requestAndroidPermissions(): Promise<PermissionStatus> {
   // Request Location (if needed)
   if (getAndroidVersion() < 31) {
     const result = await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+      {
+        title: 'Quyền vị trí',
+        message: 'Boracle cần quyền vị trí để quét thiết bị Bluetooth gần đây.',
+        buttonNegative: 'Từ chối',
+        buttonPositive: 'Đồng ý',
+      }
     );
     status.locationEnabled = result === PermissionsAndroid.RESULTS.GRANTED;
   }
@@ -255,7 +261,13 @@ async function requestAndroidPermissions(): Promise<PermissionStatus> {
   // Request Notifications (Android 13+)
   if (getAndroidVersion() >= 33) {
     const result = await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+      {
+        title: 'Quyền thông báo',
+        message: 'Cho phép Boracle gửi thông báo khi có dữ liệu sức khỏe mới.',
+        buttonNegative: 'Từ chối',
+        buttonPositive: 'Đồng ý',
+      }
     );
     status.notificationPermission = result === PermissionsAndroid.RESULTS.GRANTED;
   } else {

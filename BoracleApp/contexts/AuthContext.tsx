@@ -7,9 +7,11 @@ import {
   getAuthCredentials,
   isUserLoggedIn,
   clearAuthCredentials,
+  clearAuthCredentialsPreservingRefreshToken,
   StoredAuthCredentials,
 } from '../services/tokenManager';
 import { deregisterFCMTokenOnLogout } from '../domains/notifications/notificationService';
+import { isBiometricLoginEnabled } from '../services/securityService';
 
 interface AuthContextType {
   isLoading: boolean;
@@ -50,7 +52,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       console.warn('[AuthContext] Failed to deregister FCM token:', error);
     }
-    await clearAuthCredentials();
+    // Nếu biometric đang bật, giữ lại refresh token để user có thể dùng biometric đăng nhập lại
+    const biometricEnabled = await isBiometricLoginEnabled();
+    if (biometricEnabled) {
+      await clearAuthCredentialsPreservingRefreshToken();
+    } else {
+      await clearAuthCredentials();
+    }
     setUser(null);
     setIsLoggedIn(false);
   };

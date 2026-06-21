@@ -37,7 +37,7 @@ import com.sangquangnqs.BoracleApp.database.entity.*
         ActionLogEntity::class,
         MetricConfigEntity::class
     ],
-    version = 9,
+    version = 13,
     exportSchema = false
 )
 abstract class BoracleDatabase : RoomDatabase() {
@@ -68,7 +68,7 @@ abstract class BoracleDatabase : RoomDatabase() {
         }
 
         private fun buildDatabase(context: Context): BoracleDatabase {
-            Log.d(TAG, "=== Building Room Database v9 ===")
+            Log.d(TAG, "=== Building Room Database v13 ===")
             Log.d(TAG, "Context: ${context.packageName}")
             Log.d(TAG, "Database name: $DATABASE_NAME")
 

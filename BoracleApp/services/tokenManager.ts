@@ -172,6 +172,25 @@ export async function updateAuthTokens(accessToken: string, refreshToken: string
 }
 
 /**
+ * Xóa credentials nhưng giữ lại refresh token — dùng khi logout mà biometric đang bật.
+ * Refresh token được bảo vệ bởi biometric hardware, nên an toàn để giữ lại.
+ */
+export async function clearAuthCredentialsPreservingRefreshToken(): Promise<void> {
+  try {
+    await Promise.all([
+      SecureStore.deleteItemAsync(TOKEN_KEY),
+      SecureStore.deleteItemAsync(TOKEN_TYPE_KEY),
+      SecureStore.deleteItemAsync(USER_ID_KEY),
+      SecureStore.deleteItemAsync(USER_EMAIL_KEY),
+    ]);
+    emitAuthCredentialsChanged(null);
+  } catch (error) {
+    console.error('Failed to clear auth credentials:', error);
+    throw new Error('Failed to clear authentication credentials');
+  }
+}
+
+/**
  * Xóa tất cả stored credentials (khi logout)
  */
 export async function clearAuthCredentials(): Promise<void> {

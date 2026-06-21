@@ -1,16 +1,5 @@
 package com.sangquangnqs.BoracleApp.ble
 
-import com.sangquangnqs.BoracleApp.ble.BleConstants.MIN_RECONNECT_DELAY_MS
-
-/**
- * Parsed metric result from characteristic data
- */
-data class ParsedMetric(
-    val type: String,
-    val value: Float,
-    val unit: String = ""
-)
-
 /**
  * Data point for native buffer
  */
@@ -29,8 +18,10 @@ class BleDeviceState {
     var id: String = ""
     var name: String = ""
     var isEnabled: Boolean = true
+    var isRegistered: Boolean = false
     var status: ConnectionStatus = ConnectionStatus.DISCONNECTED
     var isConnected: Boolean = false
+    var gattConfig: String? = null
 
     val lastMetrics: MutableMap<String, Float> = mutableMapOf()
 
@@ -41,7 +32,7 @@ class BleDeviceState {
     var lastErrorTime: Long = 0
     var lastDisconnectTime: Long = 0
     var reconnectAttempts: Int = 0
-    var currentBackoffMs: Long = MIN_RECONNECT_DELAY_MS
+    var currentBackoffMs: Long = 3000L
     var isInGracePeriod: Boolean = false
     var gracePeriodEndTime: Long = 0
     var lastBroadcastTime: Long = 0

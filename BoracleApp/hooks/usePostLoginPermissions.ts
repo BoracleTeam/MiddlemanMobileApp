@@ -104,11 +104,11 @@ export function usePostLoginPermissions() {
           const result = await PermissionsAndroid.request(
             PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
             {
-              title: 'Quyen Bluetooth',
-              message: 'Boracle can quyen Bluetooth de ket noi voi thiet bi suc khoe cua ban.',
-              buttonNeutral: 'Hoi sau',
-              buttonNegative: 'Huy',
-              buttonPositive: 'Chap nhan',
+              title: 'Quyền Bluetooth',
+              message: 'Boracle cần quyền Bluetooth để kết nối với thiết bị sức khỏe của bạn.',
+              buttonNeutral: 'Hỏi sau',
+              buttonNegative: 'Từ chối',
+              buttonPositive: 'Đồng ý',
             }
           );
           return result === PermissionsAndroid.RESULTS.GRANTED;
@@ -116,11 +116,11 @@ export function usePostLoginPermissions() {
           const result = await PermissionsAndroid.request(
             PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
             {
-              title: 'Quyen vi tri',
-              message: 'Boracle can quyen vi tri de quet thiet bi Bluetooth.',
-              buttonNeutral: 'Hoi sau',
-              buttonNegative: 'Huy',
-              buttonPositive: 'Chap nhan',
+              title: 'Quyền vị trí',
+              message: 'Boracle cần quyền vị trí để quét thiết bị Bluetooth gần đây.',
+              buttonNeutral: 'Hỏi sau',
+              buttonNegative: 'Từ chối',
+              buttonPositive: 'Đồng ý',
             }
           );
           return result === PermissionsAndroid.RESULTS.GRANTED;
@@ -142,11 +142,11 @@ export function usePostLoginPermissions() {
         const result = await PermissionsAndroid.request(
           PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
           {
-            title: 'Quyen Thong bao',
-            message: 'Cho phep Boracle gui thong bao khi co du lieu suc khoe moi.',
-            buttonNeutral: 'Hoi sau',
-            buttonNegative: 'Huy',
-            buttonPositive: 'Chap nhan',
+            title: 'Quyền thông báo',
+            message: 'Cho phép Boracle gửi thông báo khi có dữ liệu sức khỏe mới.',
+            buttonNeutral: 'Hỏi sau',
+            buttonNegative: 'Từ chối',
+            buttonPositive: 'Đồng ý',
           }
         );
         return result === PermissionsAndroid.RESULTS.GRANTED;

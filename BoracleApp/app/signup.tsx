@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { ConsentSheet, type ConsentResult } from "@/components/auth/ConsentSheet";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -30,8 +31,11 @@ import {
 import { saveAuthCredentials } from "../services/tokenManager";
 import { useAuth } from "../contexts/AuthContext";
 import { scheduleBackgroundSync } from "../domains/healthconnect/core/UnifiedSyncBridge";
+import { useAppPreferences } from "@/shared/preferences/AppPreferencesContext";
+import { setPermissionPreference } from "@/shared/preferences/AppPreferencesStore";
 
 export default function SignUpScreen() {
+  const { t } = useAppPreferences();
   const { setUser } = useAuth();
   const params = useLocalSearchParams<{
     email?: string | string[];
@@ -48,19 +52,15 @@ export default function SignUpScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showConsent, setShowConsent] = useState(false);
+  const consentCallback = useRef<((consent: ConsentResult) => void) | null>(null);
   const [errors, setErrors] = useState<{
     fullName?: string;
     email?: string;
     phoneNumber?: string;
     password?: string;
     confirmPassword?: string;
-    terms?: string;
   }>({});
-
-  // Checkbox states
-  const [acceptTerms, setAcceptTerms] = useState(false);
-  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
-  const [shareForResearch, setShareForResearch] = useState(false);
 
   const emailInputRef = useRef<TextInput>(null);
   const phoneInputRef = useRef<TextInput>(null);
@@ -127,9 +127,6 @@ export default function SignUpScreen() {
     setPhoneNumber("");
     setPassword("");
     setConfirmPassword("");
-    setAcceptTerms(false);
-    setAcceptPrivacy(false);
-    setShareForResearch(false);
     if (prefilledEmail) {
       setErrors({});
     }
@@ -155,91 +152,87 @@ export default function SignUpScreen() {
     const newErrors: typeof errors = {};
 
     if (!fullName.trim()) {
-      newErrors.fullName = "Full name is required";
+      newErrors.fullName = t('auth.error.nameRequired');
     } else if (fullName.trim().length < 2) {
-      newErrors.fullName = "Name must be at least 2 characters";
+      newErrors.fullName = t('auth.error.nameTooShort');
     }
 
     if (!email.trim()) {
-      newErrors.email = "Email is required";
+      newErrors.email = t('auth.error.emailRequired');
     } else if (!validateEmail(email)) {
-      newErrors.email = "Please enter a valid email address";
+      newErrors.email = t('auth.error.emailInvalid');
     }
 
     if (!phoneNumber.trim()) {
-      newErrors.phoneNumber = "Phone number is required";
+      newErrors.phoneNumber = t('auth.error.phoneRequired');
     } else if (!validatePhone(phoneNumber)) {
-      newErrors.phoneNumber =
-        "Please enter a valid phone number (10-11 digits)";
+      newErrors.phoneNumber = t('auth.error.phoneInvalid');
     }
 
     if (!password) {
-      newErrors.password = "Password is required";
+      newErrors.password = t('auth.error.passwordRequired');
     } else if (!validatePassword(password)) {
-      newErrors.password =
-        "Password must be 8+ chars, include upper, lower, number, and special char";
+      newErrors.password = t('auth.error.passwordWeak');
     }
 
     if (!confirmPassword) {
-      newErrors.confirmPassword = "Please confirm your password";
+      newErrors.confirmPassword = t('auth.error.confirmRequired');
     } else if (password !== confirmPassword) {
-      newErrors.confirmPassword = "Passwords do not match";
-    }
-
-    // Validate checkboxes
-    if (!acceptTerms) {
-      newErrors.terms = "You must accept the Terms of Service";
-    }
-    if (!acceptPrivacy) {
-      newErrors.terms = "You must accept the Privacy Policy";
+      newErrors.confirmPassword = t('auth.error.passwordMismatch');
     }
 
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      try {
-        setIsSubmitting(true);
-        
-        // Save pending signup data before calling API
-        const pendingData = {
-          fullName: fullName.trim(),
-          email: email.trim(),
-          phoneNumber: phoneNumber.trim(),
-          password,
-          createdAt: Date.now(),
-        };
-        await setPendingSignupData(pendingData);
-        
-        await registerUser({
-          fullName: fullName.trim(),
-          email: email.trim(),
-          phoneNumber: phoneNumber.trim(),
-          password,
-        });
+      consentCallback.current = doRegister;
+      setShowConsent(true);
+      return;
+    }
+  };
 
-        Alert.alert(
-          "Success",
-          "OTP sent to your email. Please verify to continue.",
-          [
-            {
-              text: "Continue",
-              onPress: () =>
-                router.push({
-                  pathname: "/verify-otp",
-                  params: { email: email.trim() },
-                }),
-            },
-          ],
-        );
-      } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : "Sign Up failed. Please try again.";
-        Alert.alert("Error", message);
-      } finally {
-        setIsSubmitting(false);
-      }
+  const doRegister = async (consent: ConsentResult) => {
+    try {
+      setIsSubmitting(true);
+
+      await setPermissionPreference('research', consent.shareForResearch);
+
+      // Save pending signup data before calling API
+      const pendingData = {
+        fullName: fullName.trim(),
+        email: email.trim(),
+        phoneNumber: phoneNumber.trim(),
+        password,
+        createdAt: Date.now(),
+      };
+      await setPendingSignupData(pendingData);
+
+      await registerUser({
+        fullName: fullName.trim(),
+        email: email.trim(),
+        phoneNumber: phoneNumber.trim(),
+        password,
+      });
+
+      Alert.alert(
+        t('auth.success.otpSentTitle'),
+        t('auth.success.otpSentMessage'),
+        [
+          {
+            text: t('auth.success.continue'),
+            onPress: () =>
+              router.push({
+                pathname: "/verify-otp",
+                params: { email: email.trim() },
+              }),
+          },
+        ],
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : t('auth.error.signupFailed');
+      Alert.alert("Error", message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -316,6 +309,30 @@ export default function SignUpScreen() {
         idToken: idToken ? '[present]' : '[missing]',
       });
 
+      // Show consent before calling backend — store payload in ref
+      setIsGoogleSubmitting(false);
+      consentCallback.current = (_consent) => void doGoogleRegister(payload);
+      setShowConsent(true);
+    } catch (error: unknown) {
+      // catch block continued below — this closes the pre-consent try
+      console.log('[Google Auth] pre-consent error:', error);
+      const knownError = error as { code?: string };
+      if (knownError.code !== 'SIGN_IN_CANCELLED') {
+        Alert.alert('Google Sign-In Failed', 'Could not complete Google authentication.');
+      }
+      setIsGoogleSubmitting(false);
+    }
+  };
+
+  const doGoogleRegister = async (payload: {
+    idToken: string;
+    platform: GooglePlatform;
+    deviceId: string;
+    deviceName: string;
+    deviceType: string;
+  }) => {
+    try {
+      setIsGoogleSubmitting(true);
       const response = await signInWithGoogle(payload);
 
       await saveAuthCredentials({
@@ -371,9 +388,9 @@ export default function SignUpScreen() {
 
       console.log('[SignUp] Google signup profile saved:', JSON.stringify(updatedProfile, null, 2));
 
-      Alert.alert('Success', 'Signed up with Google successfully!', [
+      Alert.alert(t('auth.success.otpSentTitle'), t('auth.success.googleDone'), [
         {
-          text: 'OK',
+          text: t('auth.success.ok'),
           onPress: () => router.replace('/(tabs)'),
         },
       ]);
@@ -395,10 +412,15 @@ export default function SignUpScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.keyboardAvoid}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
+      behavior="padding"
+      keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 24}
     >
-      <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        style={styles.container}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.scrollContent}
+      >
         <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}
@@ -407,7 +429,7 @@ export default function SignUpScreen() {
         >
           <Ionicons name="chevron-back" size={28} color="#00008B" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>CREATE ACCOUNT</Text>
+        <Text style={styles.headerTitle}>{t('auth.signup.title')}</Text>
         <View style={styles.backButton} />
       </View>
 
@@ -419,11 +441,14 @@ export default function SignUpScreen() {
             contentFit="contain"
           />
         </View>
-        <Text style={styles.welcomeText}>LET{"'"}S START!</Text>
+        <Text style={styles.welcomeText}>{t('auth.signup.welcome')}</Text>
       </View>
 
       <View style={styles.form}>
-        <Text style={styles.label}>Full Name</Text>
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{t('auth.signup.fullName')}</Text>
+          <Text style={styles.requiredStar}>*</Text>
+        </View>
         <View
           style={[styles.inputContainer, errors.fullName && styles.inputError]}
         >
@@ -435,7 +460,7 @@ export default function SignUpScreen() {
           />
           <TextInput
             style={styles.input}
-            placeholder="Enter your name"
+            placeholder={t('auth.signup.fullNamePlaceholder')}
             placeholderTextColor="#999"
             value={fullName}
             onChangeText={(text) => {
@@ -452,7 +477,10 @@ export default function SignUpScreen() {
           <Text style={styles.errorText}>{errors.fullName}</Text>
         )}
 
-        <Text style={styles.label}>Email</Text>
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{t('auth.signin.emailLabel')}</Text>
+          <Text style={styles.requiredStar}>*</Text>
+        </View>
         <View
           style={[styles.inputContainer, errors.email && styles.inputError]}
         >
@@ -465,7 +493,7 @@ export default function SignUpScreen() {
           <TextInput
             ref={emailInputRef}
             style={styles.input}
-            placeholder="Enter your email"
+            placeholder={t('auth.signup.emailPlaceholder')}
             placeholderTextColor="#999"
             value={email}
             onChangeText={(text) => {
@@ -481,7 +509,10 @@ export default function SignUpScreen() {
         </View>
         {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
-        <Text style={styles.label}>Phone Number</Text>
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{t('auth.signup.phone')}</Text>
+          <Text style={styles.requiredStar}>*</Text>
+        </View>
         <View
           style={[
             styles.inputContainer,
@@ -497,7 +528,7 @@ export default function SignUpScreen() {
           <TextInput
             ref={phoneInputRef}
             style={styles.input}
-            placeholder="Enter your phone number"
+            placeholder={t('auth.signup.phonePlaceholder')}
             placeholderTextColor="#999"
             value={phoneNumber}
             onChangeText={(text) => {
@@ -515,7 +546,10 @@ export default function SignUpScreen() {
           <Text style={styles.errorText}>{errors.phoneNumber}</Text>
         )}
 
-        <Text style={styles.label}>Password</Text>
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{t('auth.signin.passwordLabel')}</Text>
+          <Text style={styles.requiredStar}>*</Text>
+        </View>
         <View
           style={[styles.inputContainer, errors.password && styles.inputError]}
         >
@@ -528,7 +562,7 @@ export default function SignUpScreen() {
           <TextInput
             ref={passwordInputRef}
             style={styles.input}
-            placeholder="Min 8 chars, upper/lower/number/special"
+            placeholder={t('auth.signup.passwordPlaceholder')}
             placeholderTextColor="#999"
             value={password}
             onChangeText={(text) => {
@@ -557,7 +591,10 @@ export default function SignUpScreen() {
           <Text style={styles.errorText}>{errors.password}</Text>
         )}
 
-        <Text style={styles.label}>Confirm Password</Text>
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{t('auth.signup.confirmPassword')}</Text>
+          <Text style={styles.requiredStar}>*</Text>
+        </View>
         <View
           style={[
             styles.inputContainer,
@@ -573,7 +610,7 @@ export default function SignUpScreen() {
           <TextInput
             ref={confirmPasswordInputRef}
             style={styles.input}
-            placeholder="Confirm your password"
+            placeholder={t('auth.signup.confirmPlaceholder')}
             placeholderTextColor="#999"
             value={confirmPassword}
             onChangeText={(text) => {
@@ -602,59 +639,6 @@ export default function SignUpScreen() {
           <Text style={styles.errorText}>{errors.confirmPassword}</Text>
         )}
 
-        {errors.terms && (
-          <Text style={styles.errorText}>{errors.terms}</Text>
-        )}
-
-        {/* Terms Checkboxes */}
-        <View style={styles.checkboxContainer}>
-          {/* Terms of Service */}
-          <View style={styles.checkboxRow}>
-            <TouchableOpacity onPress={() => { setAcceptTerms(!acceptTerms); setErrors({ ...errors, terms: undefined }); }} style={styles.checkboxTouchable}>
-              <View style={[styles.checkbox, acceptTerms && styles.checkboxChecked]}>
-                {acceptTerms && <Ionicons name="checkmark" size={14} color="#fff" />}
-              </View>
-            </TouchableOpacity>
-            <Text style={styles.checkboxText}>
-              I agree to the{' '}
-            </Text>
-            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
-              <Text style={styles.checkboxLink}>Terms of Service</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Privacy Policy */}
-          <View style={styles.checkboxRow}>
-            <TouchableOpacity onPress={() => { setAcceptPrivacy(!acceptPrivacy); setErrors({ ...errors, terms: undefined }); }} style={styles.checkboxTouchable}>
-              <View style={[styles.checkbox, acceptPrivacy && styles.checkboxChecked]}>
-                {acceptPrivacy && <Ionicons name="checkmark" size={14} color="#fff" />}
-              </View>
-            </TouchableOpacity>
-            <Text style={styles.checkboxText}>
-              I agree to the{' '}
-            </Text>
-            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
-              <Text style={styles.checkboxLink}>Privacy Policy</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Share for Research - Optional */}
-          <View style={styles.checkboxRow}>
-            <TouchableOpacity onPress={() => setShareForResearch(!shareForResearch)} style={styles.checkboxTouchable}>
-              <View style={[styles.checkbox, shareForResearch && styles.checkboxChecked]}>
-                {shareForResearch && <Ionicons name="checkmark" size={14} color="#fff" />}
-              </View>
-            </TouchableOpacity>
-            <Text style={styles.checkboxText}>
-              I agree to{' '}
-            </Text>
-            <TouchableOpacity onPress={() => router.push('/profile-actions/legal-policies' as any)}>
-              <Text style={styles.checkboxLink}>share anonymized data for medical research</Text>
-            </TouchableOpacity>
-            <Text style={styles.checkboxText}> (Optional)</Text>
-          </View>
-        </View>
-
         <TouchableOpacity
           style={[
             styles.signUpButton,
@@ -667,11 +651,11 @@ export default function SignUpScreen() {
           {isSubmitting ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text style={styles.signUpButtonText}>SIGN UP</Text>
+            <Text style={styles.signUpButtonText}>{t('auth.signup.button')}</Text>
           )}
         </TouchableOpacity>
 
-        <Text style={styles.orText}>or sign up with</Text>
+        <Text style={styles.orText}>{t('auth.signup.or')}</Text>
 
         <View style={styles.socialContainer}>
           <TouchableOpacity
@@ -691,13 +675,27 @@ export default function SignUpScreen() {
         </View>
 
         <View style={styles.signInContainer}>
-          <Text style={styles.signInText}>Already have an account? </Text>
+          <Text style={styles.signInText}>{t('auth.signup.hasAccount')} </Text>
           <TouchableOpacity onPress={() => router.push("/signin")}>
-            <Text style={styles.signInLink}>Sign In</Text>
+            <Text style={styles.signInLink}>{t('auth.signup.signIn')}</Text>
           </TouchableOpacity>
         </View>
         </View>
       </ScrollView>
+
+      <ConsentSheet
+        visible={showConsent}
+        onAgree={(consent) => {
+          setShowConsent(false);
+          consentCallback.current?.(consent);
+          consentCallback.current = null;
+        }}
+        onCancel={() => {
+          setShowConsent(false);
+          consentCallback.current = null;
+          setIsGoogleSubmitting(false);
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -706,6 +704,9 @@ const styles = StyleSheet.create({
   keyboardAvoid: {
     flex: 1,
     backgroundColor: "#FFFFFF",
+  },
+  scrollContent: {
+    paddingBottom: 48,
   },
   container: {
     flex: 1,
@@ -759,12 +760,22 @@ const styles = StyleSheet.create({
   form: {
     paddingBottom: 30,
   },
+  labelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 8,
+    marginTop: 5,
+  },
   label: {
     fontSize: 14,
     fontWeight: "600",
     color: "#333",
-    marginBottom: 8,
-    marginTop: 5,
+  },
+  requiredStar: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#FF3B30",
+    marginLeft: 2,
   },
   inputContainer: {
     flexDirection: "row",

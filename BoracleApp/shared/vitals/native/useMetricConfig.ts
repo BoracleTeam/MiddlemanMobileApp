@@ -24,7 +24,7 @@ import {
 } from './MetricConfigService';
 import { CHART_CONFIGS } from '../chartConfig';
 import { METRIC_INIT_CONFIGS, getInitConfig } from './MetricInitConfig';
-import type { MetricKey, MetricRange } from '../[metricKey]';
+import type { MetricKey, MetricRange } from '../types';
 
 /**
  * Merged config từ native và init config

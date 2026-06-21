@@ -4,6 +4,7 @@
 
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Path, Skia, useFont } from "@shopify/react-native-skia";
+import { ChartSkeleton } from './ChartSkeleton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CartesianChart, Line, Scatter } from 'victory-native';
@@ -65,8 +66,8 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
   unit = 'bpm',
   metricName = 'Heart Rate',
   description,
-  baselineMin = 66,
-  baselineMax = 75,
+  baselineMin,
+  baselineMax,
   yDomainMin = 0,
   yDomainMax = 210,
   totalSlots = 48,
@@ -107,6 +108,8 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
   const [activeSlot, setActiveSlot] = useState<number | null>(null);
   const [chartLeftOffset, setChartLeftOffset] = useState<number>(0);
   const [measuredChartWidth, setMeasuredChartWidth] = useState<number>(computedChartWidth);
+  const [chartBoundsY, setChartBoundsY] = useState({ top: 10, bottom: chartHeight + 20 });
+  const [boundsLeft, setBoundsLeft] = useState(35);
 
   // ScrollView ref to reset position on data change
   const scrollViewRef = useRef<ScrollView>(null);
@@ -164,8 +167,7 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
   // Get tooltip label for a slot index
   const getTooltipLabel = (slot: number): string => {
     if (tooltipLabels && tooltipLabels.length > 0) {
-      const labelIndex = Math.round((slot / (data.length - 1)) * (tooltipLabels.length - 1));
-      return tooltipLabels[Math.max(0, Math.min(labelIndex, tooltipLabels.length - 1))] || `Slot ${slot}`;
+      return tooltipLabels[Math.min(slot, tooltipLabels.length - 1)] || `Slot ${slot}`;
     }
     return `Slot ${slot}`;
   };
@@ -191,6 +193,23 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
       max: d.max,
     }));
   }, [data]);
+
+  // Y-axis tick values for the sticky overlay
+  const yTickValues = useMemo(() => {
+    const result: number[] = [];
+    for (let i = 0; i < yTickCount; i++) {
+      result.push(yDomainMin + (i / (yTickCount - 1)) * (yDomainMax - yDomainMin));
+    }
+    return result;
+  }, [yDomainMin, yDomainMax, yTickCount]);
+
+  const yPixelFor = (value: number) => {
+    const pct = (value - yDomainMin) / (yDomainMax - yDomainMin);
+    return chartBoundsY.bottom - pct * (chartBoundsY.bottom - chartBoundsY.top);
+  };
+
+  const formatYTick = (value: number): string =>
+    value % 1 === 0 ? String(Math.round(value)) : value.toFixed(1);
 
   // Baseline Y position
   const baselineY = useMemo(() => {
@@ -234,17 +253,31 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
       const deltaX = Math.abs(e.nativeEvent.pageX - touchStartX);
       if (deltaX < 15) {
         const locationX = e.nativeEvent.locationX;
-        const dataX = locationX - chartLeftOffset;
+        const dataX = locationX + scrollOffset - chartLeftOffset;
         const actualSlotWidth = measuredChartWidth / totalSlots;
-        const rawSlot = Math.floor(dataX / actualSlotWidth);
-        const slot = Math.min(Math.max(rawSlot, 0), data.length - 1);
+        const rawSlot = dataX / actualSlotWidth;
+        const centerSlot = Math.round(rawSlot);
 
-        // Only show tooltip if slot has valid data (not null/N/A)
-        if (data[slot]?.min !== null && data[slot]?.max !== null) {
-          setActiveSlot(slot);
-        } else {
-          setActiveSlot(null);
+        // Search nearest non-null slot within ~20px radius.
+        // For narrow 1D slots (10px each), Android's ScrollView intercepts Scatter.onPress,
+        // so we rely on handleTouchEnd alone and need ±2 slot tolerance.
+        const slotRadius = Math.max(1, Math.ceil(20 / actualSlotWidth));
+        let bestSlot: number | null = null;
+        let bestDist = Infinity;
+        for (
+          let s = Math.max(0, centerSlot - slotRadius);
+          s <= Math.min(data.length - 1, centerSlot + slotRadius);
+          s++
+        ) {
+          if (data[s]?.min !== null && data[s]?.max !== null) {
+            const dist = Math.abs(s - rawSlot);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestSlot = s;
+            }
+          }
         }
+        setActiveSlot(bestSlot);
       }
       setTouchStartX(null);
     }
@@ -304,8 +337,8 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
       </View>
 
       {/* Chart with Horizontal Scroll */}
-      <View style={styles.chartWrapper}>
-        <ScrollView
+      <View style={[styles.chartWrapper, { position: 'relative' }]}>
+        {!font ? <ChartSkeleton height={chartHeight} isDark={isDark} /> : <ScrollView
           ref={scrollViewRef}
           horizontal
           showsHorizontalScrollIndicator={true}
@@ -315,7 +348,10 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
             // Auto-scroll to start when content size changes (e.g., different range)
             scrollViewRef.current?.scrollTo({ x: 0, animated: false });
           }}
+          onScrollBeginDrag={() => setActiveSlot(null)}
           onScroll={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
+          onScrollEndDrag={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
+          onMomentumScrollEnd={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           contentContainerStyle={{ paddingHorizontal: 0 }}
@@ -326,14 +362,15 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
               xKey="x"
               yKeys={['min', 'max']}
               padding={{ left: 0, right: 0, top: 0, bottom: 20 }}
-              domain={{ x: [-0.5, totalSlots], y: [yDomainMin, yDomainMax] }}
+              domain={{ x: [totalSlots === 48 ? -4 : -0.5, totalSlots === 48 ? totalSlots + 3 : totalSlots], y: [yDomainMin, yDomainMax] }}
               xAxis={{
                 font,
-                tickValues: Array.from({ length: xTickCount ?? 12 }, (_, i) => {
-                  const tickCount = xTickCount ?? 12;
-                  const slotIndex = Math.round(i * (totalSlots - 1) / (tickCount - 1));
-                  return slotIndex;
-                }),
+                tickValues: totalSlots === 48
+                  ? [0, 12, 24, 36, 47]
+                  : Array.from({ length: xTickCount ?? 12 }, (_, i) => {
+                      const tickCount = xTickCount ?? 12;
+                      return Math.round(i * (totalSlots - 1) / (tickCount - 1));
+                    }),
                 tickCount: xTickCount ?? 12,
                 labelColor: '#94a3b8',
                 labelOffset: 8,
@@ -350,8 +387,10 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
                   return `${hour.toString().padStart(2, '0')}:${min === 0 ? '00' : '30'}`;
                 },
               }}
-              yAxis={[{ font, tickCount: yTickCount, labelColor: '#94a3b8', lineWidth: 0 }]}
+              yAxis={[{ font, tickCount: yTickCount, labelColor: 'transparent', lineWidth: 0 }]}
               onChartBoundsChange={(bounds) => {
+                setChartBoundsY({ top: bounds.top, bottom: bounds.bottom });
+                setBoundsLeft(bounds.left);
                 setChartLeftOffset(bounds.left);
                 setMeasuredChartWidth(bounds.right - bounds.left);
               }}
@@ -380,9 +419,8 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
                       />
                     )}
 
-                    {/* Base Zone - vùng bình thường baseMin-baseMax */}
-                    {(() => {
-                      // Tính pixel Y từ giá trị
+                    {/* Base Zone - chỉ vẽ khi user đã set baseline */}
+                    {baselineMin != null && baselineMax != null && (() => {
                       const chartHeight = chartBounds.bottom - chartBounds.top;
                       const y1 = chartBounds.top + (1 - baselineMin / yDomainMax) * chartHeight;
                       const y2 = chartBounds.top + (1 - baselineMax / yDomainMax) * chartHeight;
@@ -457,7 +495,38 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
               }}
             </CartesianChart>
           </View>
-        </ScrollView>
+        </ScrollView>}
+
+        {/* Sticky Y-axis overlay — sits on top of ScrollView, doesn't scroll */}
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: boundsLeft + 2,
+            height: chartHeight + 50,
+          }}
+        >
+          <View style={{ ...StyleSheet.absoluteFillObject, backgroundColor }} />
+          {yTickValues.map((tick) => (
+            <Text
+              key={String(tick)}
+              style={{
+                position: 'absolute',
+                top: yPixelFor(tick) - 6,
+                left: 0,
+                right: 4,
+                textAlign: 'right',
+                fontSize: 10,
+                color: '#94a3b8',
+                fontWeight: '600',
+              }}
+            >
+              {formatYTick(tick)}
+            </Text>
+          ))}
+        </View>
       </View>
 
       {/* Pill Tooltip - 1 viên */}
@@ -470,7 +539,11 @@ export const HourlyRangeChart: React.FC<HourlyRangeChartProps> = ({
             {getTooltipLabel(activeSlot)}
           </Text>
           <Text style={[styles.pillValue, { color: colors.tooltipValue }]}>
-            {data[activeSlot]?.min !== null ? `${data[activeSlot]?.min}-${data[activeSlot]?.max}` : 'N/A'}
+            {data[activeSlot]?.min != null
+              ? data[activeSlot].min === data[activeSlot].max
+                ? `${data[activeSlot].min}`
+                : `${data[activeSlot].min}-${data[activeSlot].max}`
+              : 'N/A'}
           </Text>
           <Text style={[styles.pillUnit, { color: colors.tooltipUnit }]}> {unit}</Text>
           {showMeasurementCount && data[activeSlot]?.measurementCount ? (

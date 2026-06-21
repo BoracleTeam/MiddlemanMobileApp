@@ -49,6 +49,8 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 import { router } from 'expo-router';
 import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
+import { setOnboardingCompleted } from '@/shared/preferences/AppPreferencesStore';
+import { useAuth } from '@/contexts/AuthContext';
 import { setCurrentUserProfile, getCurrentUserProfile, setRegisteredUserProfile } from '@/shared/storage/UserProfileStore';
 
 // ---------------------------------------------------------------------------
@@ -377,7 +379,8 @@ function WheelModal({
 
 export default function SetupScreen() {
   const ui = useProfileTheme();
-  const { language, setLanguage, setOnboardingCompleted } = useAppPreferences();
+  const { language, setLanguage } = useAppPreferences();
+  const { user } = useAuth();
 
   // Local translation helper — uses the selected language in this screen
   const tr = (vi: string, en: string) => (language === 'vi' ? vi : en);
@@ -441,13 +444,13 @@ export default function SetupScreen() {
             }
             // Mark setup as completed even when skipping, so the user
             // doesn't see this screen again on the next login.
-            await setOnboardingCompleted(true);
+            await setOnboardingCompleted(user?.userId ?? '', true);
             router.replace('/(tabs)');
           },
         },
       ]
     );
-  }, [tr, setOnboardingCompleted]);
+  }, [tr, user?.userId]);
 
   const handleSubmit = useCallback(async () => {
     setIsSubmitting(true);
@@ -469,7 +472,7 @@ export default function SetupScreen() {
       await setCurrentUserProfile(profile);
       await setRegisteredUserProfile(profile);
 
-      await setOnboardingCompleted(true);
+      await setOnboardingCompleted(user?.userId ?? '', true);
       router.replace('/(tabs)');
     } catch (err) {
       const msg = err instanceof Error ? err.message : tr('Đã xảy ra lỗi.', 'An error occurred.');
@@ -477,7 +480,7 @@ export default function SetupScreen() {
     } finally {
       setIsSubmitting(false);
     }
-  }, [birthDate, gender, height, weight, goal, tr, setOnboardingCompleted]);
+  }, [birthDate, gender, height, weight, goal, tr, user?.userId]);
 
   // Reference for language — needed inside WheelModal/GoalModal for cancel/confirm labels
   // We pass it through props so the modals can use the current screen language.

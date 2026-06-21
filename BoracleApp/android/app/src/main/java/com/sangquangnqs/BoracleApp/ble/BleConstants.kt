@@ -1,16 +1,14 @@
 package com.sangquangnqs.BoracleApp.ble
 
-import java.util.*
-
 /**
  * BleConstants - BLE Service Constants
  *
- * Chứa tất cả constants, UUIDs, Intent Actions, và timing constants
+ * Chứa Intent Actions, timing constants, và ConnectionStatus enum
  */
 object BleConstants {
 
     const val TAG = "BleForegroundService"
-    const val CHANNEL_ID = "ble_foreground_channel"
+    const val CHANNEL_ID = "boracle_ble_channel"
     const val NOTIFICATION_ID = 1001
 
     // ═════════════════════════════════════════════════════════════════════════════
@@ -20,6 +18,7 @@ object BleConstants {
     const val ACTION_STOP = "com.sangquangnqs.action.STOP_BLE"
     const val ACTION_CONNECT = "com.sangquangnqs.action.CONNECT"
     const val ACTION_DISCONNECT = "com.sangquangnqs.action.DISCONNECT"
+    const val ACTION_DISCONNECT_ALL = "com.sangquangnqs.action.DISCONNECT_ALL"
     const val ACTION_SCAN = "com.sangquangnqs.action.SCAN"
     const val ACTION_STOP_SCAN = "com.sangquangnqs.action.STOP_SCAN"
     const val ACTION_ENABLE_DEVICE = "com.sangquangnqs.action.ENABLE_DEVICE"
@@ -37,36 +36,16 @@ object BleConstants {
     const val EXTRA_DEVICE_NAME = "device_name"
     const val EXTRA_DEVICE_IDS = "device_ids"
     const val EXTRA_DEVICE_NAMES = "device_names"
-
-    // ═════════════════════════════════════════════════════════════════════════════
-    // BLE Standard UUIDs (Health Device Profile)
-    // ═════════════════════════════════════════════════════════════════════════════
-    val HEART_RATE_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
-    val HEART_RATE_MEASUREMENT: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
-    val HEART_RATE_CONTROL_POINT: UUID = UUID.fromString("00002a39-0000-1000-8000-00805f9b34fb")
-    val BATTERY_SERVICE: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
-    val BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
-    val SPO2_SERVICE: UUID = UUID.fromString("00001822-0000-1000-8000-00805f9b34fb")
-    val SPO2_MEASUREMENT: UUID = UUID.fromString("00002a5f-0000-1000-8000-00805f9b34fb")
-    val CLIENT_CHARACTERISTIC_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-
-    // ═════════════════════════════════════════════════════════════════════════════
-    // Additional Standard UUIDs
-    // ═════════════════════════════════════════════════════════════════════════════
-    val STEP_COUNT: UUID = UUID.fromString("00002a4d-0000-1000-8000-00805f9b34fb")
-    val BODY_COMPOSITION: UUID = UUID.fromString("00002a9c-0000-1000-8000-00805f9b34fb")
-    val TEMPERATURE_MEASUREMENT: UUID = UUID.fromString("00002a6e-0000-1000-8000-00805f9b34fb")
-    val TEMPERATURE_TYPE: UUID = UUID.fromString("00002a1c-0000-1000-8000-00805f9b34fb") // Also used for temperature measurement
-    val BLOOD_PRESSURE_MEASUREMENT: UUID = UUID.fromString("00002a35-0000-1000-8000-00805f9b34fb")
+    const val EXTRA_GATT_CONFIG = "gatt_config"
 
     // ═════════════════════════════════════════════════════════════════════════════
     // Timing Constants
     // ═════════════════════════════════════════════════════════════════════════════
     const val STABILIZATION_TIME_MS = 5000L
     const val FLAPPING_GRACE_PERIOD_MS = 3000L
-    const val MIN_RECONNECT_DELAY_MS = 3000L   // 3 seconds between retries
-    const val MAX_RECONNECT_DELAY_MS = 5000L   // Max 5 seconds between retries
-    const val MAX_RETRY_ATTEMPTS = 3  // Retry 3 times for transient errors, then switch to "out of range" mode
+    const val MIN_RECONNECT_DELAY_MS = 3000L
+    const val MAX_RECONNECT_DELAY_MS = 5000L
+    const val MAX_RETRY_ATTEMPTS = 3
     const val SCAN_PERIOD_MS = 30000L
     const val STATE_BROADCAST_THROTTLE_MS = 2000L
 
@@ -87,5 +66,6 @@ enum class ConnectionStatus {
     DISCONNECTING,
     DISCONNECTED,
     RECONNECTING,
-    ERROR
+    ERROR,
+    REMOVED
 }

@@ -1,14 +1,7 @@
 /**
  * services/index.ts
- * Stub version - no native dependencies
+ * Service exports
  */
-
-export {
-  expoSqliteService,
-  type PayloadRecord,
-  type UnsyncedPayload,
-  type BleReading,
-} from './ExpoSqliteService';
 
 export {
   offlineQueue,

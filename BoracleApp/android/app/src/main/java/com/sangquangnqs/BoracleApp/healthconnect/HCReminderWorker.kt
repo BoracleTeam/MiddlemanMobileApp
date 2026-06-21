@@ -14,16 +14,11 @@ import com.sangquangnqs.BoracleApp.MainActivity
 import java.util.concurrent.TimeUnit
 
 /**
- * HCReminderWorker - Scheduled Notification cho Health Connect Sync
- * 
- * Android không cho phép đọc Health Connect khi background.
- * Worker này chạy định kỳ để nhắc user mở app và sync dữ liệu HC.
- * 
- * Flow:
- * 1. Worker chạy (mỗi 1-2 giờ)
- * 2. Kiểm tra pending records trong Room
- * 3. Nếu có pending → show notification nhắc user
- * 4. User tap notification → mở app → gọi HCSyncService.readAndStore()
+ * HCReminderWorker - Nhắc user mở app để đọc dữ liệu Health Connect mới
+ *
+ * Android không cho phép đọc HC từ background (< Android 14).
+ * Worker chạy mỗi 1 giờ, kiểm tra last_read_time trong SharedPreferences.
+ * Nếu chưa đọc HC trong 4 giờ → show notification → user mở app → HC sync tự động.
  */
 class HCReminderWorker(
     appContext: Context,
@@ -33,13 +28,16 @@ class HCReminderWorker(
     companion object {
         private const val TAG = "HCReminderWorker"
         private const val WORK_NAME = "HC_Sync_Reminder"
-        
+
         // Channel IDs
         private const val CHANNEL_ID = "hc_reminder"
         private const val NOTIFICATION_ID = 2001
-        
+
         // Reminder interval (1 giờ)
         private const val REMINDER_INTERVAL_HOURS = 1L
+
+        // Nhắc khi chưa đọc HC trong 4 giờ
+        private const val HOURS_BEFORE_REMIND = 4L
 
         /**
          * Schedule reminder worker
@@ -80,54 +78,58 @@ class HCReminderWorker(
 
     override suspend fun doWork(): Result {
         Log.d(TAG, "Running HC reminder check")
-        
+
         try {
-            // Check pending records
-            val pendingCount = checkPendingRecords()
-            
-            if (pendingCount > 0) {
-                Log.d(TAG, "Found $pendingCount pending HC records, showing reminder")
-                showReminderNotification(pendingCount)
+            if (shouldRemind()) {
+                Log.d(TAG, "HC data stale, showing reminder")
+                showReminderNotification()
             } else {
-                Log.d(TAG, "No pending HC records, skipping notification")
+                Log.d(TAG, "HC data fresh enough, skipping notification")
             }
-            
+
             return Result.success()
-            
+
         } catch (e: Exception) {
             Log.e(TAG, "Reminder check failed", e)
             return Result.failure()
         }
     }
 
-    private suspend fun checkPendingRecords(): Int {
-        return try {
-            val observationDao = com.sangquangnqs.BoracleApp.database.BoracleDatabase
-                .getHealthObservationDao(applicationContext)
-            observationDao.getUnsyncedCount()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error checking pending records", e)
-            0
-        }
+    // Nhắc khi chưa đọc HC trong HOURS_BEFORE_REMIND giờ
+    private fun shouldRemind(): Boolean {
+        val prefs = applicationContext.getSharedPreferences("hc_sync_prefs", Context.MODE_PRIVATE)
+        val lastReadTime = prefs.getLong("last_read_time", 0L)
+        if (lastReadTime == 0L) return true
+        val hoursSinceLastRead = (System.currentTimeMillis() - lastReadTime) / (1000L * 60 * 60)
+        return hoursSinceLastRead >= HOURS_BEFORE_REMIND
     }
 
-    private fun showReminderNotification(pendingCount: Int) {
+    private fun showReminderNotification() {
         try {
             createNotificationChannel()
 
+            val openAppIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                applicationContext, 0, openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle("Health Connect")
-                .setContentText("$pendingCount bản ghi chờ đồng bộ")
+                .setContentTitle("Cập nhật sức khỏe")
+                .setContentText("Mở app để đồng bộ dữ liệu Health Connect mới nhất")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setAutoCancel(false)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .build()
 
             NotificationManagerCompat.from(applicationContext)
                 .notify(NOTIFICATION_ID, notification)
 
-            Log.d(TAG, "Reminder notification shown for $pendingCount records")
+            Log.d(TAG, "Reminder notification shown")
         } catch (e: Exception) {
             Log.e(TAG, "Error showing notification", e)
         }

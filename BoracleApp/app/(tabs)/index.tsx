@@ -42,6 +42,7 @@ import {
   type ChartSeriesResponse,
 } from '@/services/chartService';
 import { getRemoteProfile } from '@/services/userService';
+import { initPushNotifications } from '@/services/pushNotificationService';
 import {
   getTodaySummary,
   subscribeToDBUpdated,
@@ -87,6 +88,7 @@ type ResolvedMetric = {
   timestamp: number | null;
   source: DataSource;
   sourceLabel: string;
+  deviceId?: string | null;
 };
 
 /* ============================================================
@@ -269,6 +271,14 @@ function getSourceLabel(deviceId: string | null | undefined): string {
   return id || 'Unknown';
 }
 
+function detectSourceFromDeviceId(deviceId: string | null | undefined): DataSource {
+  const id = (deviceId ?? '').toLowerCase().trim();
+  if (id.startsWith('healthconnect:')) return 'healthconnect';
+  if (id.startsWith('healthkit:')) return 'healthkit';
+  if (id.startsWith('manual:') || id === 'manual_entry') return 'manual';
+  return 'ble';
+}
+
 function toShortDeviceId(deviceId: string): string {
   if (!deviceId) return '-';
   if (deviceId.length <= 12) return deviceId;
@@ -333,9 +343,10 @@ const HOME_METRIC_UNITS: Partial<Record<MetricKind, string>> = {
   steps: 'steps',
   calories: 'kcal',
   hrv: 'ms',
-  respiratoryRate: '/min',
-  bmi: '',
+  respiratoryRate: 'breaths/min',
+  bmi: 'kg/m²',
   bodyFat: '%',
+  vo2Max: 'mL/kg/min',
 };
 
 function latestTodayPoint(series: ChartSeriesResponse | null | undefined): ChartDataPoint | null {
@@ -477,26 +488,26 @@ function GoalSettingsModal({
   isDark,
 }: {
   visible: boolean;
-  currentGoals: { steps: number; calories: number };
-  onSave: (goals: { steps: number; calories: number }) => void;
+  currentGoals: { steps: number | null; calories: number | null };
+  onSave: (goals: { steps: number | null; calories: number | null }) => void;
   onClose: () => void;
   t: (key: string) => string;
   isDark: boolean;
 }) {
-  const [steps, setSteps] = useState(String(currentGoals.steps));
-  const [calories, setCalories] = useState(String(currentGoals.calories));
+  const [steps, setSteps] = useState(currentGoals.steps != null ? String(currentGoals.steps) : '');
+  const [calories, setCalories] = useState(currentGoals.calories != null ? String(currentGoals.calories) : '');
 
   // Sync local state when modal opens with updated props.
   useEffect(() => {
     if (visible) {
-      setSteps(String(currentGoals.steps));
-      setCalories(String(currentGoals.calories));
+      setSteps(currentGoals.steps != null ? String(currentGoals.steps) : '');
+      setCalories(currentGoals.calories != null ? String(currentGoals.calories) : '');
     }
   }, [visible, currentGoals]);
 
   const handleSave = () => {
-    const stepsNum = Math.max(100, parseInt(steps, 10) || 10000);
-    const calNum = Math.max(10, parseInt(calories, 10) || 500);
+    const stepsNum = steps.trim() !== '' ? Math.max(100, parseInt(steps, 10) || 100) : null;
+    const calNum = calories.trim() !== '' ? Math.max(10, parseInt(calories, 10) || 10) : null;
     onSave({ steps: stepsNum, calories: calNum });
     onClose();
   };
@@ -526,11 +537,12 @@ function GoalSettingsModal({
                 value={steps}
                 onChangeText={setSteps}
                 keyboardType="number-pad"
+                placeholder="10000"
                 style={[styles.goalInput, { color: isDark ? '#e8edf3' : '#0f172a' }]}
                 placeholderTextColor={isDark ? '#5a7a99' : '#94a3b8'}
               />
               <Text style={[styles.goalInputSuffix, { color: isDark ? '#5a7a99' : '#64748b' }]}>
-                steps
+                {t('home.metric.stepsUnit')}
               </Text>
             </View>
           </View>
@@ -548,6 +560,7 @@ function GoalSettingsModal({
                 value={calories}
                 onChangeText={setCalories}
                 keyboardType="number-pad"
+                placeholder="500"
                 style={[styles.goalInput, { color: isDark ? '#e8edf3' : '#0f172a' }]}
                 placeholderTextColor={isDark ? '#5a7a99' : '#94a3b8'}
               />
@@ -660,8 +673,9 @@ function ModernMetricCard({
   isDark: boolean;
   onPress?: () => void;
 }) {
+  const { t } = useAppPreferences();
   const hasValue = value !== '--' && value !== '---';
-  const isStale = freshnessMinutes != null && freshnessMinutes >= 30;
+  const isStale = freshnessMinutes != null && freshnessMinutes >= 1440;
 
   const freshnessColor = useMemo(() => {
     if (freshnessMinutes == null) return '#64748b';
@@ -681,12 +695,12 @@ function ModernMetricCard({
 
   const lastSeenLabel = useMemo(() => {
     if (freshnessMinutes == null) return null;
-    if (freshnessMinutes < 1) return 'just now';
-    if (freshnessMinutes < 60) return `${freshnessMinutes}m ago`;
+    if (freshnessMinutes < 1) return t('home.metric.justNow');
+    if (freshnessMinutes < 60) return `${freshnessMinutes}m ${t('home.metric.agoSuffix')}`;
     const h = Math.floor(freshnessMinutes / 60);
-    if (h < 24) return `${h}h ago`;
-    return `${Math.floor(h / 24)}d ago`;
-  }, [freshnessMinutes]);
+    if (h < 24) return `${h}h ${t('home.metric.agoSuffix')}`;
+    return `${Math.floor(h / 24)}d ${t('home.metric.agoSuffix')}`;
+  }, [freshnessMinutes, t]);
 
   const valueColor = isStale
     ? isDark ? '#4a6080' : '#94a3b8'
@@ -804,7 +818,7 @@ function ModernMetricCard({
                   styles.fitnessCardNoData,
                   { color: isDark ? '#2a4060' : '#cbd5e1' },
                 ]}>
-                No data
+                {t('home.metric.noData')}
               </Text>
             </View>
           )}
@@ -824,16 +838,16 @@ function ActivityBar({
   isDark,
 }: {
   value: number;
-  max: number;
+  max: number | null;
   color: string;
   label: string;
   unit: string;
   isDark: boolean;
 }) {
-  const fillPct = Math.min(1, value / max);
-  const barColor = isDark
-    ? `${color}cc`
-    : color;
+  const { t } = useAppPreferences();
+  const hasGoal = max != null && max > 0;
+  const fillPct = hasGoal ? Math.min(1, value / max!) : 0;
+  const barColor = isDark ? `${color}cc` : color;
 
   return (
     <View style={[styles.activityBarWrap, { borderColor: isDark ? '#1e3050' : '#e2e8f0' }]}>
@@ -845,17 +859,21 @@ function ActivityBar({
           {formatCount(Math.round(value), 'en')} <Text style={styles.activityBarUnit}>{unit}</Text>
         </Text>
       </View>
-      <View style={[styles.activityBarTrack, { backgroundColor: isDark ? '#1e3050' : '#e2e8f0' }]}>
-        <View
-          style={[
-            styles.activityBarFill,
-            { backgroundColor: barColor, width: `${fillPct * 100}%` },
-          ]}
-        />
-      </View>
-      <Text style={[styles.activityBarMax, { color: isDark ? '#5a7a99' : '#94a3b8' }]}>
-        Goal: {formatCount(max, 'en')} {unit}
-      </Text>
+      {hasGoal && (
+        <>
+          <View style={[styles.activityBarTrack, { backgroundColor: isDark ? '#1e3050' : '#e2e8f0' }]}>
+            <View
+              style={[
+                styles.activityBarFill,
+                { backgroundColor: barColor, width: `${fillPct * 100}%` },
+              ]}
+            />
+          </View>
+          <Text style={[styles.activityBarMax, { color: isDark ? '#5a7a99' : '#94a3b8' }]}>
+            {t('home.activity.goal')}: {formatCount(max!, 'en')} {unit}
+          </Text>
+        </>
+      )}
     </View>
   );
 }
@@ -1069,7 +1087,7 @@ export default function HomeScreen() {
   const store = useMemo(() => getSharedPayloadStore(), []);
 
   /* ---- User goals (persisted) ---- */
-  const [goals, setGoals] = useState({ steps: 10000, calories: 500 });
+  const [goals, setGoals] = useState<{ steps: number | null; calories: number | null }>({ steps: null, calories: null });
   const [goalLoaded, setGoalLoaded] = useState(false);
   const [goalModalVisible, setGoalModalVisible] = useState(false);
 
@@ -1175,9 +1193,10 @@ export default function HomeScreen() {
         const saved = await AsyncStorage.default.getItem('@home_daily_goals');
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (parsed?.steps > 0 && parsed?.calories > 0) {
-            setGoals({ steps: parsed.steps, calories: parsed.calories });
-          }
+          setGoals({
+            steps: parsed?.steps > 0 ? parsed.steps : null,
+            calories: parsed?.calories > 0 ? parsed.calories : null,
+          });
         }
       } catch {
         // Use defaults.
@@ -1250,8 +1269,9 @@ export default function HomeScreen() {
           value: val ?? null,
           unit,
           timestamp: winner.timestamp,
-          source: 'ble', // for UI styling
+          source: detectSourceFromDeviceId(deviceId),
           sourceLabel,
+          deviceId,
         };
       }
 
@@ -1378,7 +1398,7 @@ export default function HomeScreen() {
 
       function toResolved(dbMetricRaw: any, fallbackUnit: string): ResolvedMetric {
         if (!dbMetricRaw?.latest?.value) {
-          return { value: null, unit: fallbackUnit, timestamp: null, source: 'ble', sourceLabel: 'BLE Device' };
+          return { value: null, unit: fallbackUnit, timestamp: null, source: 'ble', sourceLabel: 'BLE Device', deviceId: null };
         }
         const deviceId = (dbMetricRaw.latest as any)?.deviceId ?? (dbMetricRaw.latest as any)?.device_id ?? (dbMetricRaw as any)?.deviceId ?? (dbMetricRaw as any)?.device_id ?? null;
         const sourceLabel = getSourceLabel(deviceId);
@@ -1387,8 +1407,9 @@ export default function HomeScreen() {
           value: isNaN(val) ? dbMetricRaw.latest.value : val,
           unit: dbMetricRaw.latest.unit || fallbackUnit,
           timestamp: dbMetricRaw.latest.capturedAt ? dbMetricRaw.latest.capturedAt : null,
-          source: 'ble', // for UI styling
+          source: detectSourceFromDeviceId(deviceId),
           sourceLabel,
+          deviceId,
         };
       }
 
@@ -1418,7 +1439,7 @@ export default function HomeScreen() {
           const dia = Math.round(parseFloat(bpDia.latest.value));
           const latestTs = Math.max(sysTs, diaTs);
           const sourceLabel = getSourceLabel(sysDeviceId);
-          bp = { value: `${sys}/${dia}` as unknown as number, unit: 'mmHg', timestamp: latestTs, source: 'ble', sourceLabel };
+          bp = { value: `${sys}/${dia}` as unknown as number, unit: 'mmHg', timestamp: latestTs, source: 'ble', sourceLabel, deviceId: sysDeviceId };
         } else if (bpSys?.latest?.value) {
           bp = toResolved(bpSys, 'mmHg');
         } else if (bpDia?.latest?.value) {
@@ -1574,6 +1595,17 @@ export default function HomeScreen() {
     }, [refreshHome])
   );
 
+  // Xin quyền thông báo sau 2 giây khi vào home lần đầu
+  const hasRequestedNotifPermission = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (hasRequestedNotifPermission.current) return;
+      hasRequestedNotifPermission.current = true;
+      const timer = setTimeout(() => { void initPushNotifications(); }, 2000);
+      return () => clearTimeout(timer);
+    }, [])
+  );
+
   // Luồng 2: Real-time Event-Driven — chỉ refresh metrics, không reload profile
   useEffect(() => {
     const sub = metricEventEmitter.addListener((event) => {
@@ -1619,9 +1651,9 @@ export default function HomeScreen() {
 
   /* ---- Goal settings handlers ---- */
   const handleSaveGoals = useCallback(
-    (newGoals: { steps: number; calories: number }) => {
+    (newGoals: { steps: number | null; calories: number | null }) => {
       setGoals(newGoals);
-      void persistGoals(newGoals);
+      void persistGoals(newGoals as { steps: number; calories: number });
     },
     [persistGoals]
   );
@@ -1706,14 +1738,14 @@ export default function HomeScreen() {
   const getPrimaryMetric = (dev: typeof devices[string]) => {
     const m = dev.metrics;
     if (!m) return null;
-    if (m.heartRate != null) return { icon: 'favorite', color: '#ef4444', value: Math.round(m.heartRate), unit: 'BPM', key: 'heartRate' as const };
+    if (m.heartRate != null) return { icon: 'favorite', color: '#ef4444', value: Math.round(m.heartRate), unit: 'bpm', key: 'heartRate' as const };
     if (m.bloodPressureSystolic != null && m.bloodPressureDiastolic != null) {
       return { icon: 'monitor-heart', color: '#f97316', value: `${Math.round(m.bloodPressureSystolic)}/${Math.round(m.bloodPressureDiastolic)}`, unit: 'mmHg', key: 'bloodPressure' as const };
     }
     if (m.spO2 != null) return { icon: 'air', color: '#06b6d4', value: Math.round(m.spO2), unit: '%', key: 'spO2' as const };
     if (m.temperature != null) return { icon: 'thermostat', color: '#eab308', value: m.temperature.toFixed(1), unit: '\u00b0C', key: 'temperature' as const };
     if (m.hrv != null) return { icon: 'show-chart', color: '#8b5cf6', value: Math.round(m.hrv), unit: 'ms', key: 'hrv' as const };
-    if (m.respiratoryRate != null) return { icon: 'waves', color: '#14b8a6', value: Math.round(m.respiratoryRate), unit: '/min', key: 'respiratoryRate' as const };
+    if (m.respiratoryRate != null) return { icon: 'waves', color: '#14b8a6', value: Math.round(m.respiratoryRate), unit: 'breaths/min', key: 'respiratoryRate' as const };
     if (m.steps != null) return { icon: 'directions-walk', color: '#22c55e', value: m.steps.toLocaleString(), unit: 'steps', key: 'steps' as const };
     if (m.calories != null) return { icon: 'local-fire-department', color: '#f97316', value: Math.round(m.calories), unit: 'kcal', key: 'calories' as const };
     return null;
@@ -1746,19 +1778,18 @@ export default function HomeScreen() {
     const list: Array<{ icon: string; iconBg: string; text: string }> = [];
     const isVi = language === 'vi';
 
-    const stepsGoal = 10000;
-    if (activitySteps > 0 && activitySteps < stepsGoal) {
+    if (goals.steps != null && activitySteps > 0 && activitySteps < goals.steps) {
       list.push({
         icon: 'directions-walk',
         iconBg: '#22c55e',
         text: isVi
-          ? `Nên đi thêm ${formatCount(stepsGoal - activitySteps, 'vi')} bước nữa để đạt mục tiêu!`
-          : `Walk ${formatCount(stepsGoal - activitySteps, 'en')} more steps to reach your goal!`,
+          ? `Nên đi thêm ${formatCount(goals.steps - activitySteps, 'vi')} bước nữa để đạt mục tiêu!`
+          : `Walk ${formatCount(goals.steps - activitySteps, 'en')} more steps to reach your goal!`,
       });
     }
 
     return list;
-  }, [activitySteps, language]);
+  }, [activitySteps, goals.steps, language]);
 
   /* ================================================================
      Render
@@ -2156,10 +2187,10 @@ export default function HomeScreen() {
                   : t('home.metric.caloriesUnit');
               } else if (kind === 'hrv' || kind === 'respiratoryRate') {
                 displayValue = String(Math.round(metric.value as number));
-                displayUnit = kind === 'hrv' ? 'ms' : '/min';
+                displayUnit = kind === 'hrv' ? 'ms' : 'breaths/min';
               } else if (typeof metric.value === 'number') {
                 displayValue = String(Math.round(metric.value));
-                displayUnit = metric.unit || 'BPM';
+                displayUnit = metric.unit || HOME_METRIC_UNITS[kind] || 'bpm';
               }
             }
 
@@ -2169,8 +2200,18 @@ export default function HomeScreen() {
             const accentColor = def.accentColor;
             const iconColor = def.accentColor;
 
-            // Source label from data-fusion.
-            const sourceText = metric?.sourceLabel ?? '';
+            // Source label: translate fixed sources, show real device name for BLE.
+            const sourceText = (() => {
+              if (!metric) return '';
+              if (metric.source === 'manual') return t('home.metric.source.manual');
+              if (metric.source === 'healthkit') return t('home.metric.source.healthkit');
+              if (metric.source === 'healthconnect') return t('home.metric.source.healthconnect');
+              if (metric.source === 'ble') {
+                const devName = metric.deviceId ? devices[metric.deviceId]?.deviceName : undefined;
+                return devName ?? metric.sourceLabel;
+              }
+              return metric.sourceLabel;
+            })();
 
             return (
               <ModernMetricCard
@@ -2237,7 +2278,7 @@ export default function HomeScreen() {
                 pressed && styles.cardPressed,
               ]}>
               <MaterialIcons name="edit" size={12} color={ui.accent} />
-              <Text style={[styles.goalSettingsEditText, { color: ui.accent }]}>Edit</Text>
+              <Text style={[styles.goalSettingsEditText, { color: ui.accent }]}>{t('home.goal.edit')}</Text>
             </Pressable>
           </View>
           <View style={styles.goalSettingsRow}>
@@ -2246,8 +2287,8 @@ export default function HomeScreen() {
                 <MaterialIcons name="directions-walk" size={15} color="#22c55e" />
               </View>
               <View style={styles.goalSettingsItemContent}>
-                <Text style={[styles.goalSettingsItemValue, { color: ui.textPrimary }]}>
-                  {formatCount(goals.steps, language)}
+                <Text style={[styles.goalSettingsItemValue, { color: goals.steps != null ? ui.textPrimary : ui.textTertiary }]}>
+                  {goals.steps != null ? formatCount(goals.steps, language) : t('home.goal.notSet')}
                 </Text>
                 <Text style={[styles.goalSettingsItemLabel, { color: ui.textSecondary }]}>
                   {t('home.goal.steps')}
@@ -2260,8 +2301,8 @@ export default function HomeScreen() {
                 <MaterialIcons name="local-fire-department" size={15} color="#f97316" />
               </View>
               <View style={styles.goalSettingsItemContent}>
-                <Text style={[styles.goalSettingsItemValue, { color: ui.textPrimary }]}>
-                  {formatCount(goals.calories, language)}
+                <Text style={[styles.goalSettingsItemValue, { color: goals.calories != null ? ui.textPrimary : ui.textTertiary }]}>
+                  {goals.calories != null ? formatCount(goals.calories, language) : t('home.goal.notSet')}
                 </Text>
                 <Text style={[styles.goalSettingsItemLabel, { color: ui.textSecondary }]}>
                   {t('home.goal.calories')}
@@ -2293,7 +2334,7 @@ export default function HomeScreen() {
                   pressed && styles.cardPressed,
                 ]}>
                 <MaterialIcons name="edit" size={13} color={ui.accent} />
-                <Text style={[styles.setGoalBtnText, { color: ui.accent }]}>Set Goal</Text>
+                <Text style={[styles.setGoalBtnText, { color: ui.accent }]}>{t('home.goal.setGoal')}</Text>
               </Pressable>
             </View>
 
@@ -2961,9 +3002,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   fitnessCardMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 3,
   },
   fitnessSourceBadge: {
     alignSelf: 'flex-start',

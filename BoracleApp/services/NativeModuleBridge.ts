@@ -2,13 +2,6 @@
  * NativeModuleBridge.ts
  * 
  * Utility for safely accessing NativeModules in React Native/Expo.
- * 
- * Problem: Metro bundler attempts to freeze NativeModules properties during bundling,
- * which fails with "TypeError: property is not configurable" because NativeModules
- * properties are read-only and not configurable.
- * 
- * Solution: Use lazy require() inside getters to defer access until runtime,
- * when the native module is actually available.
  */
 
 // Cache for native modules
@@ -22,12 +15,10 @@ interface NativeModuleInterface {
   BluetoothAdapter?: any;
   NativeBleService?: any;
   DataModule?: any;
-  SyncModule?: any;
 }
 
 /**
  * Get a native module by name with lazy loading.
- * Uses require() to avoid Metro bundler freeze issues.
  */
 export function getNativeModule<T = any>(moduleName: keyof NativeModuleInterface): T | undefined {
   if (moduleCache[moduleName] !== undefined) {
@@ -86,13 +77,6 @@ export function getBluetoothAdapter() {
  */
 export function getDataModule() {
   return getNativeModule('DataModule');
-}
-
-/**
- * Get SyncModule (for Sync operations)
- */
-export function getSyncModule() {
-  return getNativeModule('SyncModule');
 }
 
 /**

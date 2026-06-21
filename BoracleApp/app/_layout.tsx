@@ -7,13 +7,15 @@ import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useCallback, useEffect, useRef } from "react";
-import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { AppState, Platform, Pressable, StyleSheet, View } from "react-native";
+import canonicalSyncService from '@/services/CanonicalSyncService';
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 
 // ─── SERVICES (stubs) ─────────────────────────────────────────────────────────
 import { actionLogger } from '@/services';
 import { setNetworkStatus } from '@/services/OfflineQueueManager';
+import { initServerConfig } from '@/shared/config/ServerConfigStore';
 
 // ─── CONTEXTS ─────────────────────────────────────────────────────────────────
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
@@ -26,6 +28,7 @@ import {
 } from "@/shared/preferences/AppPreferencesContext";
 import { NotificationBannerOverlay } from "@/domains/notifications/components/NotificationBanner";
 import { getIntroOnboardingCompleted, getOnboardingCompleted } from "@/shared/preferences/AppPreferencesStore";
+import { cleanupPushNotifications } from '@/services/pushNotificationService';
 
 // ─── NETWORK STATUS ───────────────────────────────────────────────────────────
 import NetInfo from '@react-native-community/netinfo';
@@ -44,11 +47,25 @@ const scheduleSyncWork = async (endpoint: string, token: string, userId: string)
     }
   }
 };
-const cancelBackgroundSync = async () => {};
-const scheduleBackgroundSync = async () => {};
+const cancelBackgroundSync = async () => {
+  if (Platform.OS !== 'android') return;
+  try {
+    const { cancelBackgroundSync: cancel } = await import('@/domains/healthconnect/core/UnifiedSyncBridge');
+    await cancel();
+  } catch (e) {
+    console.warn('[Layout] Failed to cancel background sync:', e);
+  }
+};
+const scheduleBackgroundSync = async () => {
+  if (Platform.OS !== 'android') return;
+  try {
+    const { scheduleBackgroundSync: schedule } = await import('@/domains/healthconnect/core/UnifiedSyncBridge');
+    await schedule();
+  } catch (e) {
+    console.warn('[Layout] Failed to schedule background sync:', e);
+  }
+};
 const startBleForegroundService = async () => {};
-const initPushNotifications = async () => {};
-const cleanupPushNotifications = () => {};
 const getBleOfflineMonitor = () => ({ initialize: async () => {}, startMonitoring: () => {}, stopMonitoring: () => {} });
 const healthCheckService = { start: (_opts: any) => {}, stop: () => {} };
 
@@ -93,12 +110,14 @@ function RootNavigator() {
   const pathname = usePathname();
   const segments = useSegments();
   const hasRoutedRef = useRef(false);
+  const wasOnlineRef = useRef<boolean | null>(null);
 
   const replaceRoute = useCallback((href: string) => {
     router.replace(href as Parameters<typeof router.replace>[0]);
   }, [router]);
 
   useEffect(() => {
+    void initServerConfig();
     void initSyncRuntime();
   }, []);
 
@@ -118,7 +137,26 @@ function RootNavigator() {
   }, [user?.token, user?.userId]);
 
   useEffect(() => {
-    void initPushNotifications();
+    if (!user || Platform.OS !== 'android') return;
+
+    // Cold start: AppState is already 'active', no change event fires
+    import('@/domains/healthconnect/native/HCSyncBridge').then(({ HCSyncBridge }) => {
+      HCSyncBridge.readAndStore(false).catch(() => {});
+    });
+    canonicalSyncService.reconcile();
+
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') return;
+      import('@/domains/healthconnect/native/HCSyncBridge').then(({ HCSyncBridge }) => {
+        HCSyncBridge.readAndStore(false).catch(() => {});
+      });
+      canonicalSyncService.reconcile();
+    });
+
+    return () => subscription.remove();
+  }, [user?.userId]);
+
+  useEffect(() => {
 
     const bleMonitor = getBleOfflineMonitor();
     void bleMonitor.initialize();
@@ -129,6 +167,11 @@ function RootNavigator() {
     const unsubscribeNetwork = NetInfo.addEventListener(state => {
       const isOnline = !!(state.isConnected && state.isInternetReachable !== false);
       setNetworkStatus(isOnline);
+      // Trigger reconcile only when transitioning from offline → online
+      if (isOnline && wasOnlineRef.current === false) {
+        canonicalSyncService.reconcile();
+      }
+      wasOnlineRef.current = isOnline;
     });
 
     actionLogger.logSystemAction('app:started', {
@@ -152,11 +195,14 @@ function RootNavigator() {
     if (isLoading) return;
     if (hasRoutedRef.current) return;
 
+    let cancelled = false;
+
     const checkAndRoute = async () => {
       const [onboardingDone, introOnboardingDone] = await Promise.all([
-        getOnboardingCompleted(),
+        getOnboardingCompleted(user?.userId ?? ''),
         getIntroOnboardingCompleted(),
       ]);
+      if (cancelled) return;
 
       const currentRoute = String(segments[0] ?? "index");
       const isIntroRoute = currentRoute === "onboarding";
@@ -199,7 +245,8 @@ function RootNavigator() {
     };
 
     checkAndRoute();
-  }, [isLoading, isLoggedIn, pathname, replaceRoute, segments]);
+    return () => { cancelled = true; };
+  }, [isLoading, isLoggedIn, pathname, replaceRoute, segments, user?.userId]);
 
   return (
     <GestureHandlerRootView style={styles.container}>
@@ -223,7 +270,6 @@ function RootNavigator() {
           <Stack.Screen name="modal" options={{ presentation: "modal", title: "Modal" }} />
           <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
           <Stack.Screen name="setup" options={{ headerShown: false }} />
-          <Stack.Screen name="vitals/hourly-chart-test" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/test-chart" options={{ headerShown: false }} />
           <Stack.Screen name="vitals/[metricKey]" options={{ headerShown: false }} />
           <Stack.Screen name="notifications" options={{ headerShown: false }} />

@@ -5,8 +5,9 @@
 import React, { useState, useCallback } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View, StyleSheet } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { VitalsChartModule } from '@/app/vitals/native/VitalsChartModule';
-import type { ChartMode, HistoryRecord } from '@/app/vitals/native/VitalsChartModule';
+import { VitalsChartModule } from '@/shared/vitals/native/VitalsChartModule';
+import type { ChartMode, HistoryRecord } from '@/shared/vitals/native/VitalsChartModule';
+import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 
 interface MinuteDetail {
   ts: number;
@@ -50,6 +51,7 @@ interface HistoryLogCardProps {
   historyTextPrimary: string;
   historyTextSecondary: string;
   historyEmptyIcon: string;
+  onRecordDeleted?: () => void;
 }
 
 export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
@@ -66,10 +68,13 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
   historyTextPrimary,
   historyTextSecondary,
   historyEmptyIcon,
+  onRecordDeleted,
 }) => {
   const [modalVisible, setModalVisible] = useState(false);
   const [modalData, setModalData] = useState<{ ts: number; records: HistoryRecord[] } | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   // Map range sang ChartMode
   const rangeToMode = (r: string): ChartMode => {
@@ -103,6 +108,28 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
       setModalLoading(false);
     }
   }, [metricKey]);
+
+  const handleDeleteRecord = useCallback(async (record: HistoryRecord, slotTs: number) => {
+    setDeletingId(record.observationId);
+    try {
+      await VitalsChartModule.deleteRecord({
+        observationId: record.observationId,
+        metricKey,
+        capturedAt: record.capturedAt,
+      });
+      // Notify home tab và vitals screen refresh
+      metricEventEmitter.emitNewPayloads({ metricType: metricKey, source: 'manual' });
+      onRecordDeleted?.();
+      // Reload modal data for the same slot
+      const mode = rangeToMode(range);
+      const result = await VitalsChartModule.getHistoryDetail({ metricKey, blockTimestamp: slotTs, mode });
+      setModalData({ ts: slotTs, records: result.records });
+    } catch (error) {
+      console.error('Failed to delete record:', error);
+    } finally {
+      setDeletingId(null);
+    }
+  }, [metricKey, range, onRecordDeleted]);
 
   if (rawHistoryDisplayData.length === 0) {
     return (
@@ -140,7 +167,7 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
     // Xác định slot: 30-min boundaries (00-30, 30-00)
     const hours = d.getHours();
     const minutes = d.getMinutes();
-    const slotHour = minutes >= 30 ? hours : (hours === 0 ? 23 : hours - 1);
+    const slotHour = hours;
     const slotMin = minutes >= 30 ? 30 : 0;
 
     const slotKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(slotHour).padStart(2, '0')}:${String(slotMin).padStart(2, '0')}`;
@@ -239,13 +266,10 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
         animationType="fade"
         onRequestClose={() => setModalVisible(false)}
       >
-        <Pressable
-          style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.6)' }}
-          onPress={() => setModalVisible(false)}
-        >
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+          <Pressable style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(0,0,0,0.6)' }]} onPress={() => setModalVisible(false)} />
           <View
             style={[styles.modalContainer, { backgroundColor: historyBg }]}
-            onStartShouldSetResponder={() => true}
           >
             {/* Header */}
             <View style={[styles.modalHeader, { borderBottomColor: historyLine }]}>
@@ -276,7 +300,7 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
             {/* Column headers */}
             <View style={[styles.modalTableHeader, { borderBottomColor: historyLine }]}>
               <Text style={[styles.modalColTime, { color: historyTextSecondary }]}>
-                {lang === 'vi' ? 'Thời gian' : 'Time'}
+                {lang === 'vi' ? 'Thời gian · Nguồn' : 'Time · Source'}
               </Text>
               <Text style={[styles.modalColValue, { color: historyTextSecondary }]}>
                 {lang === 'vi' ? 'Giá trị' : 'Value'}
@@ -284,7 +308,7 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
             </View>
 
             {/* Data rows */}
-            <ScrollView style={styles.modalScroll}>
+            <ScrollView style={styles.modalScroll} nestedScrollEnabled>
               {modalLoading ? (
                 <View style={styles.modalLoading}>
                   <ActivityIndicator size="small" color={historyTextSecondary} />
@@ -302,24 +326,78 @@ export const HistoryLogCard: React.FC<HistoryLogCardProps> = ({
                     const d = new Date(record.capturedAt);
                     const valueNum = parseFloat(record.value);
                     const displayValue = isNaN(valueNum) ? (record.value ?? 'N/A') : valueNum.toFixed(1);
+                    const sourceLabel = record.isManual
+                      ? (lang === 'vi' ? 'Nhập tay' : 'Manual')
+                      : (record.deviceName || record.deviceId);
+                    const isDeletable = record.isManual || record.deviceType?.startsWith('BLE');
+                    const isDeleting = deletingId === record.observationId;
+                    const isConfirming = confirmingId === record.observationId;
                     return (
-                      <View
-                        key={`modal-${idx}-${record.observationId}`}
-                        style={[styles.modalRow]}
-                      >
-                        <Text style={[styles.modalColTime, { color: historyTextPrimary }]}>
-                          {pad(d.getHours())}:{pad(d.getMinutes())}
-                        </Text>
-                        <Text style={[styles.modalColValue, { color: historyTextPrimary }]}>
-                          {displayValue} {record.unit || unitVi}
-                        </Text>
+                      <View key={`modal-${idx}-${record.observationId}`}>
+                        <View style={[styles.modalRow]}>
+                          <View style={styles.modalColTimeWrapper}>
+                            <Text style={[styles.modalColTime, { color: historyTextPrimary }]}>
+                              {pad(d.getHours())}:{pad(d.getMinutes())}:{pad(d.getSeconds())}
+                            </Text>
+                            <Text style={[styles.modalColSource, { color: historyTextSecondary }]} numberOfLines={1}>
+                              {sourceLabel}
+                            </Text>
+                          </View>
+                          <Text style={[styles.modalColValue, { color: historyTextPrimary }]}>
+                            {displayValue} {record.unit || unitVi}
+                          </Text>
+                          {isDeletable && (
+                            isDeleting
+                              ? <ActivityIndicator size="small" color="#ef4444" style={styles.modalDeleteBtn} />
+                              : <Pressable
+                                  style={styles.modalDeleteBtn}
+                                  onPress={() => setConfirmingId(isConfirming ? null : record.observationId)}
+                                  hitSlop={8}
+                                >
+                                  <MaterialIcons
+                                    name="delete-outline"
+                                    size={18}
+                                    color={isConfirming ? '#ef4444' : historyTextSecondary}
+                                  />
+                                </Pressable>
+                          )}
+                        </View>
+
+                        {isConfirming && (
+                          <View style={[styles.confirmRow, { backgroundColor: '#ef444415', borderColor: '#ef4444' }]}>
+                            <Text style={styles.confirmText}>
+                              {lang === 'vi' ? 'Không thể hoàn tác.' : 'Cannot be undone.'}
+                            </Text>
+                            <View style={styles.confirmActions}>
+                              <Pressable
+                                style={[styles.confirmBtn, { borderColor: historyLine }]}
+                                onPress={() => setConfirmingId(null)}
+                              >
+                                <Text style={[styles.confirmBtnText, { color: historyTextSecondary }]}>
+                                  {lang === 'vi' ? 'Hủy' : 'Cancel'}
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                style={[styles.confirmBtn, styles.confirmBtnDanger]}
+                                onPress={() => {
+                                  setConfirmingId(null);
+                                  handleDeleteRecord(record, modalData!.ts);
+                                }}
+                              >
+                                <Text style={[styles.confirmBtnText, { color: '#fff' }]}>
+                                  {lang === 'vi' ? 'Xóa' : 'Delete'}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        )}
                       </View>
                     );
                   })
               )}
             </ScrollView>
           </View>
-        </Pressable>
+        </View>
       </Modal>
     </View>
   );
@@ -481,7 +559,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderBottomWidth: 1,
   },
-  modalColTime: { flex: 1, fontSize: 12, fontWeight: '600' },
+  modalColTimeWrapper: { flex: 1, flexDirection: 'column' },
+  modalColTime: { fontSize: 12, fontWeight: '600' },
+  modalColSource: { fontSize: 10, marginTop: 2, maxWidth: 160 },
   modalColValue: { flex: 1, fontSize: 12, fontWeight: '600', textAlign: 'right' },
   modalScroll: { maxHeight: 300 },
   modalLoading: {
@@ -491,10 +571,49 @@ const styles = StyleSheet.create({
   modalRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  modalDeleteBtn: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  confirmText: {
+    fontSize: 11,
+    color: '#ef4444',
+    fontWeight: '500',
+    flex: 1,
+  },
+  confirmActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  confirmBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  confirmBtnDanger: {
+    backgroundColor: '#ef4444',
+    borderColor: '#ef4444',
+  },
+  confirmBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
 

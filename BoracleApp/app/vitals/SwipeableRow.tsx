@@ -16,3 +16,5 @@ interface SwipeableRowProps {
 export function SwipeableRow({ children, ...props }: SwipeableRowProps) {
   return <View {...props}>{children}</View>;
 }
+
+export default SwipeableRow;

@@ -8,7 +8,7 @@
  * NOTE: dailyGoal, baselineMin, baselineMax sẽ set là null vì chưa cần thiết lập
  */
 
-import type { MetricKey } from '../[metricKey]';
+import type { MetricKey } from '../types';
 
 export interface InitChartConfig {
   chartDomainYMin: number;
@@ -25,42 +25,42 @@ export const METRIC_INIT_CONFIGS: Partial<Record<MetricKey, InitChartConfig>> = 
     chartDomainYMax: 180,
     alertMin: 50,
     alertMax: 120,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   RESTING_HEART_RATE: {
     chartDomainYMin: 35,
     chartDomainYMax: 140,
     alertMin: 40,
     alertMax: 100,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   WALKING_HEART_RATE_AVERAGE: {
     chartDomainYMin: 50,
     chartDomainYMax: 190,
     alertMin: 60,
     alertMax: 150,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   SPO2: {
     chartDomainYMin: 85,
     chartDomainYMax: 100,
     alertMin: 90,
     alertMax: null,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   TEMPERATURE: {
     chartDomainYMin: 35,
     chartDomainYMax: 42,
     alertMin: 35.5,
     alertMax: 38.5,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   RESPIRATION_RATE: {
     chartDomainYMin: 8,
     chartDomainYMax: 40,
     alertMin: 10,
     alertMax: 25,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
   HEART_RATE_VARIABILITY_SDNN: {
     chartDomainYMin: 0,
@@ -74,7 +74,7 @@ export const METRIC_INIT_CONFIGS: Partial<Record<MetricKey, InitChartConfig>> = 
     chartDomainYMax: 300,
     alertMin: 60,
     alertMax: 180,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
 
   // ── Blood Pressure ────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ export const METRIC_INIT_CONFIGS: Partial<Record<MetricKey, InitChartConfig>> = 
     chartDomainYMax: 200,
     alertMin: 80,
     alertMax: 140,
-    isAlertEnabled: false,
+    isAlertEnabled: true,
   },
 
   // ── Body Metrics ──────────────────────────────────────────────────────────

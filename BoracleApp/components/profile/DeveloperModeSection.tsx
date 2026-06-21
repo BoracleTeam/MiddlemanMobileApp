@@ -68,14 +68,13 @@ export function DeveloperModeSection({
       uiString("Xoá sạch SQLite? Dữ liệu sẽ mất hết!", "Clear entire SQLite? All data will be lost!"),
       [
         { text: "Cancel", style: "cancel" },
-        { 
-          text: "Nuke", 
+        {
+          text: "Nuke",
           style: "destructive",
           onPress: async () => {
             try {
-              const ExpoSqlite = await import('@/services/ExpoSqliteService');
-              await ExpoSqlite.expoSqliteService.nukeDatabase();
-              Alert.alert(uiString("Thanh cong", "Success"), uiString("DB da duoc xoa", "Database nuked"));
+              // TODO: Add native method to nuke database
+              Alert.alert(uiString("Thanh cong", "Success"), uiString("Chua co ham xoa DB", "Nuke not implemented"));
             } catch (e) {
               Alert.alert(uiString("Loi", "Error"), String(e));
             }

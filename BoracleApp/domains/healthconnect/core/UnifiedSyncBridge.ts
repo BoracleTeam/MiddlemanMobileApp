@@ -1,19 +1,17 @@
 /**
  * UnifiedSyncBridge.ts
  *
- * JS interface to native WorkManager + Headless JS Task for background sync.
+ * JS interface to native WorkManager for background sync.
  *
  * Architecture:
- * - Native Layer (Kotlin): WorkManager schedules periodic work, wakes app
- * - JS Layer: Headless Task (registerHeadlessTask.ts) handles sync
+ * - Native Layer (Kotlin): WorkManager schedules periodic work every 15 min
+ * - Worker reads unsynced records from SQLite and uploads to server
+ * - Health Connect is read-only from foreground (Android OS restriction)
  *
  * Flow:
  * 1. scheduleBackgroundSync() → Native schedules WorkManager
  * 2. WorkManager triggers every 15 minutes (even when app killed)
- * 3. Native starts HeadlessJsTaskService
- * 4. JS Headless Task runs unified sync:
- *    - Step 1: Read Health Connect (Android) / HealthKit (iOS) → SQLite
- *    - Step 2: Upload ALL pending (HC + HK + BLE) → Server
+ * 3. Worker uploads pending SQLite records (BLE + HC already stored) → Server
  */
 
 import { NativeEventEmitter, Platform } from 'react-native';

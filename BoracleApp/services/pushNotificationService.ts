@@ -3,7 +3,7 @@
  * Quản lý FCM token và đăng ký với backend
  */
 
-import { Platform } from 'react-native';
+import { Platform, PermissionsAndroid } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiCall } from './apiClient';
 
@@ -26,15 +26,34 @@ export async function getOrCreateDeviceId(): Promise<string> {
 
 export async function initPushNotifications(): Promise<string | null> {
   try {
-    const deviceId = await getOrCreateDeviceId();
-    console.log('[FCM] initPushNotifications', { deviceId });
+    await getOrCreateDeviceId();
 
-    // Firebase đã được setup qua react-native-firebase
-    // Import dynamic để tránh crash khi Firebase chưa ready
+    // Request POST_NOTIFICATIONS permission (Android 13+)
+    if (Platform.OS === 'android' && Platform.Version >= 33) {
+      const already = await PermissionsAndroid.check(
+        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+      );
+      if (!already) {
+        const result = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+          {
+            title: 'Quyền thông báo',
+            message: 'Cho phép Boracle gửi thông báo khi có dữ liệu sức khỏe mới.',
+            buttonNegative: 'Từ chối',
+            buttonPositive: 'Đồng ý',
+          }
+        );
+        if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+          console.log('[FCM] Notification permission denied');
+          return null;
+        }
+      }
+    }
+
+    // Get FCM token — permission already handled above, just check hasPermission
     try {
       const messaging = require('@react-native-firebase/messaging').default;
       const hasPermission = await messaging().hasPermission();
-
       if (hasPermission === 1) {
         const token = await messaging().getToken();
         if (token) {
@@ -42,18 +61,8 @@ export async function initPushNotifications(): Promise<string | null> {
           console.log('[FCM] Token obtained:', token.substring(0, 20) + '...');
           return token;
         }
-      } else {
-        const authStatus = await messaging().requestPermission();
-        if (authStatus === 1) {
-          const token = await messaging().getToken();
-          if (token) {
-            await AsyncStorage.setItem(FCM_TOKEN_KEY, token);
-            console.log('[FCM] Token obtained after permission:', token.substring(0, 20) + '...');
-            return token;
-          }
-        }
       }
-    } catch (firebaseError) {
+    } catch {
       console.log('[FCM] Firebase not available, using stub mode');
     }
 

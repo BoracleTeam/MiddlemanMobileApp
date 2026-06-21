@@ -1,10 +1,12 @@
 /**
  * userService.ts
- * Stub version - profile data stored locally, no backend calls
  */
+
+import { apiCall } from './apiClient';
 
 export type UpdateProfilePayload = {
   fullName?: string;
+  phoneNumber?: string;
   birthDate?: string;
   gender?: string;
   height?: number;
@@ -22,19 +24,22 @@ export type SecuritySession = {
 
 type ActionMessageResponse = { message: string };
 
-export async function updateProfile(_payload: UpdateProfilePayload): Promise<any> {
-  console.log('[userService] updateProfile stub - data stored locally');
-  return {};
+export async function updateProfile(payload: UpdateProfilePayload): Promise<any> {
+  return apiCall('/users/me', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function getRemoteProfile(): Promise<any> {
-  console.log('[userService] getRemoteProfile stub - data stored locally');
-  return {};
+  return apiCall('/users/me');
 }
 
-export async function updateAvatar(_payload: UpdateAvatarPayload): Promise<any> {
-  console.log('[userService] updateAvatar stub - data stored locally');
-  return {};
+export async function updateAvatar(payload: UpdateAvatarPayload): Promise<any> {
+  return apiCall('/users/me/avatar', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function changePhoneNumber(_payload: ChangePhonePayload): Promise<any> {

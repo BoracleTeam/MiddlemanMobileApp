@@ -1,8 +1,9 @@
-package com.sangquangnqs.BoracleApp.healthconnect
+﻿package com.sangquangnqs.BoracleApp.healthconnect
 
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
@@ -25,10 +26,14 @@ import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import com.sangquangnqs.BoracleApp.ble.BrandTierConfig
 import com.sangquangnqs.BoracleApp.database.BoracleDatabase
 import com.sangquangnqs.BoracleApp.database.entity.HealthObservationEntity
 import com.sangquangnqs.BoracleApp.database.repository.HealthDataRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
@@ -44,12 +49,40 @@ class HCSyncService(private val context: Context) {
 
     companion object {
         private const val TAG = "HCSyncService"
-        // Use existing device ID from DB
-        private const val VIRTUAL_DEVICE_ID = "healthconnect:android"
+        const val VIRTUAL_DEVICE_ID = "healthconnect:android"
+        // SOURCE_PRIORITY replaced by BrandTierConfig.resolveFromHCSource()
 
-        // Source priority cho resolution (Step 2)
-        // 1 = Medical Grade, 2 = BLE, 3 = Health Connect, 4 = Manual
-        private const val SOURCE_PRIORITY = 3
+        val PERMISSIONS: Set<String> = buildSet {
+            addAll(listOf(
+                // Activity
+                HealthPermission.getReadPermission(StepsRecord::class),
+                HealthPermission.getReadPermission(DistanceRecord::class),
+                HealthPermission.getReadPermission(FloorsClimbedRecord::class),
+                HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+                // Body
+                HealthPermission.getReadPermission(HeightRecord::class),
+                HealthPermission.getReadPermission(WeightRecord::class),
+                HealthPermission.getReadPermission(BodyTemperatureRecord::class),
+                // Circulation
+                HealthPermission.getReadPermission(HeartRateRecord::class),
+                HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+                HealthPermission.getReadPermission(BloodPressureRecord::class),
+                // Nutrition
+                HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+                HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+                HealthPermission.getReadPermission(BasalMetabolicRateRecord::class),
+                HealthPermission.getReadPermission(HydrationRecord::class),
+                // Sleep
+                HealthPermission.getReadPermission(SleepSessionRecord::class),
+                // Blood
+                HealthPermission.getReadPermission(BloodGlucoseRecord::class),
+                HealthPermission.getReadPermission(OxygenSaturationRecord::class)
+            ))
+            // Android 14+: cho phép đọc HC từ background
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                add("android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND")
+            }
+        }
 
         @Volatile
         private var INSTANCE: HCSyncService? = null
@@ -63,7 +96,6 @@ class HCSyncService(private val context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences("hc_sync_prefs", Context.MODE_PRIVATE)
 
-    // Callback
     interface ReadCallback {
         fun onReadStart()
         fun onReadProgress(current: Int, total: Int)
@@ -71,38 +103,6 @@ class HCSyncService(private val context: Context) {
         fun onReadError(error: String)
     }
 
-    /**
-     * Các permissions cần thiết - Health Connect
-     */
-    private val PERMISSIONS = setOf(
-        // Activity
-        HealthPermission.getReadPermission(StepsRecord::class),
-        HealthPermission.getReadPermission(DistanceRecord::class),
-        HealthPermission.getReadPermission(FloorsClimbedRecord::class),
-        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-        // Body
-        HealthPermission.getReadPermission(HeightRecord::class),
-        HealthPermission.getReadPermission(WeightRecord::class),
-        HealthPermission.getReadPermission(BodyTemperatureRecord::class),
-        // Circulation
-        HealthPermission.getReadPermission(HeartRateRecord::class),
-        HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-        HealthPermission.getReadPermission(BloodPressureRecord::class),
-        // Nutrition
-        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
-        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
-        HealthPermission.getReadPermission(BasalMetabolicRateRecord::class),
-        HealthPermission.getReadPermission(HydrationRecord::class),
-        // Sleep
-        HealthPermission.getReadPermission(SleepSessionRecord::class),
-        // Blood
-        HealthPermission.getReadPermission(BloodGlucoseRecord::class),
-        HealthPermission.getReadPermission(OxygenSaturationRecord::class)
-    )
-
-    /**
-     * Kiểm tra Health Connect SDK có available không
-     */
     fun isHealthConnectAvailable(): Boolean {
         return try {
             HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
@@ -136,6 +136,21 @@ class HCSyncService(private val context: Context) {
             granted.isNotEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Error checking permissions", e)
+            false
+        }
+    }
+
+    /**
+     * Kiểm tra đã grant READ_HEALTH_DATA_IN_BACKGROUND chưa (Android 14+ only)
+     */
+    suspend fun hasBackgroundReadPermission(): Boolean = withContext(Dispatchers.Main) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@withContext false
+        try {
+            val client = HealthConnectClient.getOrCreate(context)
+            val granted = client.permissionController.getGrantedPermissions()
+            "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" in granted
+        } catch (e: Exception) {
+            Log.e(TAG, "Error checking background read permission", e)
             false
         }
     }
@@ -262,374 +277,157 @@ class HCSyncService(private val context: Context) {
             Log.d(TAG, ">>> [STEP 3.4] ForceRefresh OR first sync - using 7 days ago: $sevenDaysAgo")
             Instant.ofEpochMilli(sevenDaysAgo)
         } else {
-            Log.d(TAG, ">>> [STEP 3.4] Normal mode - using lastReadTime: $lastReadTime")
-            Instant.ofEpochMilli(lastReadTime)
+            // Always read from start of today at minimum, to catch third-party apps
+            // (Garmin, Samsung Health, Fitbit) that retroactively sync historical timestamps
+            val todayStartMillis = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val effectiveStart = minOf(lastReadTime, todayStartMillis)
+            Log.d(TAG, ">>> [STEP 3.4] Normal mode - lastReadTime: $lastReadTime, todayStart: $todayStartMillis, effectiveStart: $effectiveStart")
+            Instant.ofEpochMilli(effectiveStart)
         }
 
         val timeRangeFilter = TimeRangeFilter.after(startInstant)
         Log.d(TAG, ">>> [STEP 3.5] TimeRangeFilter created: from $startInstant")
 
-        val allEntities = mutableListOf<HealthObservationEntity>()
-        var totalRecords = 0
-
         try {
-            // 1. Read Heart Rate
-            Log.d(TAG, ">>> [STEP 3.6] Reading Heart Rate...")
-            try {
-                val request = ReadRecordsRequest(HeartRateRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val hrBlockCount = response.records.size
-                var hrSampleCount = 0
-                response.records.forEach { record ->
-                    val samplesInBlock = record.samples.size
-                    hrSampleCount += samplesInBlock
-                    Log.d(TAG, ">>> [STEP 3.6] HR block: ${record.startTime} - ${record.endTime}, samples: $samplesInBlock")
-                    record.samples.forEach { sample ->
-                        allEntities.add(createEntity(
-                            metricKey = "HEART_RATE",
-                            value = sample.beatsPerMinute.toDouble(),
-                            unit = "bpm",
-                            capturedAt = sample.time.toEpochMilli()
-                        ))
+            // Read all metric types in parallel — previously sequential (15 calls × ~300ms = ~4-5s)
+            Log.d(TAG, ">>> [STEP 3.6] Reading all HC metrics in parallel...")
+            val allEntities = coroutineScope {
+                listOf(
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(HeartRateRecord::class, timeRangeFilter))
+                            response.records.flatMap { record ->
+                                record.samples.map { sample ->
+                                    createEntity("HEART_RATE", sample.beatsPerMinute.toDouble(), "bpm", sample.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                                }
+                            }.also { Log.d(TAG, ">>> HR: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> HR FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(StepsRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("STEP_COUNT", record.count.toDouble(), "steps", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Steps: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Steps FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("ACTIVE_ENERGY_BURNED", record.energy.inKilocalories, "kcal", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> ActiveCal: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> ActiveCal FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(TotalCaloriesBurnedRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("TOTAL_CALORIES_BURNED", record.energy.inKilocalories, "kcal", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> TotalCal: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> TotalCal FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(DistanceRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("DISTANCE_WALKING_RUNNING", record.distance.inKilometers, "km", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Distance: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Distance FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(FloorsClimbedRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("FLIGHTS_CLIMBED", record.floors.toDouble(), "floors", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Floors: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Floors FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(BloodPressureRecord::class, timeRangeFilter))
+                            response.records.flatMap { record ->
+                                listOf(
+                                    createEntity("BLOOD_PRESSURE_SYSTOLIC", record.systolic.inMillimetersOfMercury, "mmHg", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName),
+                                    createEntity("BLOOD_PRESSURE_DIASTOLIC", record.diastolic.inMillimetersOfMercury, "mmHg", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                                )
+                            }.also { Log.d(TAG, ">>> BP: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> BP FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(BloodGlucoseRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("BLOOD_GLUCOSE", record.level.inMilligramsPerDeciliter, "mg/dL", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Glucose: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Glucose FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(BodyTemperatureRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("TEMPERATURE", record.temperature.inCelsius, "C", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Temp: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Temp FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("SPO2", record.percentage.value, "%", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> SpO2: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> SpO2 FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(BasalMetabolicRateRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                createEntity("BASAL_ENERGY_BURNED", record.basalMetabolicRate.inKilocaloriesPerDay, "kcal/day", record.time.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> BMR: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> BMR FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(HeightRecord::class, timeRangeFilter))
+                            val latest = response.records.maxByOrNull { it.time.toEpochMilli() }
+                            listOfNotNull(latest?.let { createEntity("HEIGHT", it.height.inMeters * 100, "cm", it.time.toEpochMilli(), it.metadata.dataOrigin.packageName) })
+                                .also { Log.d(TAG, ">>> Height: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Height FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(WeightRecord::class, timeRangeFilter))
+                            val latest = response.records.maxByOrNull { it.time.toEpochMilli() }
+                            listOfNotNull(latest?.let { createEntity("WEIGHT", it.weight.inKilograms, "kg", it.time.toEpochMilli(), it.metadata.dataOrigin.packageName) })
+                                .also { Log.d(TAG, ">>> Weight: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Weight FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                val durationMin = (record.endTime.toEpochMilli() - record.startTime.toEpochMilli()) / 60000.0
+                                createEntity("EXERCISE_TIME", durationMin, "min", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Exercise: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Exercise FAILED: ${e.message}"); emptyList() }
+                    },
+                    async {
+                        try {
+                            val response = client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, timeRangeFilter))
+                            response.records.map { record ->
+                                val durationHr = (record.endTime.toEpochMilli() - record.startTime.toEpochMilli()) / 3600000.0
+                                createEntity("SLEEP_DURATION", durationHr, "hr", record.startTime.toEpochMilli(), record.metadata.dataOrigin.packageName)
+                            }.also { Log.d(TAG, ">>> Sleep: ${it.size} entities") }
+                        } catch (e: Exception) { Log.w(TAG, ">>> Sleep FAILED: ${e.message}"); emptyList() }
                     }
-                }
-                totalRecords += allEntities.size
-                Log.d(TAG, ">>> [STEP 3.6] Heart Rate: $hrBlockCount blocks, $hrSampleCount samples -> ${allEntities.size} entities")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.6] Heart Rate FAILED: ${e.message}")
+                ).awaitAll().flatten()
             }
-
-            // 2. Read Steps
-            Log.d(TAG, ">>> [STEP 3.7] Reading Steps...")
-            try {
-                val request = ReadRecordsRequest(StepsRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val stepsBlockCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.7] Steps: $stepsBlockCount blocks found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.7] Step block: start=${record.startTime}, count=${record.count}")
-                    allEntities.add(createEntity(
-                        metricKey = "STEP_COUNT",
-                        value = record.count.toDouble(),
-                        unit = "steps",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                totalRecords = allEntities.size
-                Log.d(TAG, ">>> [STEP 3.7] Steps processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.7] Steps FAILED: ${e.message}")
-            }
-
-            // 3. Read Active Calories Burned
-            Log.d(TAG, ">>> [STEP 3.8] Reading Active Calories...")
-            try {
-                val request = ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val calBlockCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.8] Active Calories: $calBlockCount blocks found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.8] Cal block: start=${record.startTime}, kcal=${record.energy.inKilocalories}")
-                    allEntities.add(createEntity(
-                        metricKey = "ACTIVE_ENERGY_BURNED",
-                        value = record.energy.inKilocalories,
-                        unit = "kcal",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                totalRecords = allEntities.size
-                Log.d(TAG, ">>> [STEP 3.8] Active Calories processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.8] Active Calories FAILED: ${e.message}")
-            }
-
-            // 4. Read Basal Metabolic Rate (snapshot)
-            Log.d(TAG, ">>> [STEP 3.9] Reading Basal Metabolic Rate...")
-            try {
-                val request = ReadRecordsRequest(BasalMetabolicRateRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val bmrCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.9] BMR: $bmrCount records found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.9] BMR: time=${record.time}, kcal/day=${record.basalMetabolicRate.inKilocaloriesPerDay}")
-                    allEntities.add(createEntity(
-                        metricKey = "BASAL_METABOLIC_RATE",
-                        value = record.basalMetabolicRate.inKilocaloriesPerDay,
-                        unit = "kcal/day",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.9] BMR processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.9] BMR FAILED: ${e.message}")
-            }
-
-            // 5. Read Distance
-            Log.d(TAG, ">>> [STEP 3.10] Reading Distance...")
-            try {
-                val request = ReadRecordsRequest(DistanceRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val distCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.10] Distance: $distCount blocks found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.10] Distance: start=${record.startTime}, km=${record.distance.inKilometers}")
-                    allEntities.add(createEntity(
-                        metricKey = "DISTANCE",
-                        value = record.distance.inKilometers,
-                        unit = "km",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.10] Distance processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.10] Distance FAILED: ${e.message}")
-            }
-
-            // 6. Read Floors Climbed
-            Log.d(TAG, ">>> [STEP 3.11] Reading Floors Climbed...")
-            try {
-                val request = ReadRecordsRequest(FloorsClimbedRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val floorCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.11] Floors: $floorCount blocks found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.11] Floors: start=${record.startTime}, floors=${record.floors}")
-                    allEntities.add(createEntity(
-                        metricKey = "FLOORS_CLIMBED",
-                        value = record.floors.toDouble(),
-                        unit = "floors",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.11] Floors processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.11] Floors FAILED: ${e.message}")
-            }
-
-            // 7. Read Blood Pressure (snapshot)
-            Log.d(TAG, ">>> [STEP 3.12] Reading Blood Pressure...")
-            try {
-                val request = ReadRecordsRequest(BloodPressureRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val bpCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.12] Blood Pressure: $bpCount records found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.12] BP: time=${record.time}, sys=${record.systolic.inMillimetersOfMercury}, dia=${record.diastolic.inMillimetersOfMercury}")
-                    allEntities.add(createEntity(
-                        metricKey = "BLOOD_PRESSURE_SYSTOLIC",
-                        value = record.systolic.inMillimetersOfMercury,
-                        unit = "mmHg",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                    allEntities.add(createEntity(
-                        metricKey = "BLOOD_PRESSURE_DIASTOLIC",
-                        value = record.diastolic.inMillimetersOfMercury,
-                        unit = "mmHg",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.12] Blood Pressure processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.12] Blood Pressure FAILED: ${e.message}")
-            }
-
-            // 8. Read Blood Glucose (snapshot - single point)
-            Log.d(TAG, ">>> [STEP 3.13] Reading Blood Glucose...")
-            try {
-                val request = ReadRecordsRequest(BloodGlucoseRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val glucoseCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.13] Blood Glucose: $glucoseCount records found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.13] Glucose: time=${record.time}, mg/dL=${record.level.inMilligramsPerDeciliter}")
-                    allEntities.add(createEntity(
-                        metricKey = "BLOOD_GLUCOSE",
-                        value = record.level.inMilligramsPerDeciliter,
-                        unit = "mg/dL",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.13] Blood Glucose processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.13] Blood Glucose FAILED: ${e.message}")
-            }
-
-            // 9. Read Body Temperature (snapshot - single point)
-            Log.d(TAG, ">>> [STEP 3.14] Reading Body Temperature...")
-            try {
-                val request = ReadRecordsRequest(BodyTemperatureRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val tempCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.14] Body Temperature: $tempCount records found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.14] Temp: time=${record.time}, C=${record.temperature.inCelsius}")
-                    allEntities.add(createEntity(
-                        metricKey = "BODY_TEMPERATURE",
-                        value = record.temperature.inCelsius,
-                        unit = "C",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.14] Body Temperature processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.14] Body Temperature FAILED: ${e.message}")
-            }
-
-            // 10. Read Oxygen Saturation (SpO2) - snapshot
-            Log.d(TAG, ">>> [STEP 3.15] Reading Oxygen Saturation...")
-            try {
-                val request = ReadRecordsRequest(OxygenSaturationRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val spo2Count = response.records.size
-                Log.d(TAG, ">>> [STEP 3.15] SpO2: $spo2Count records found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.15] SpO2: time=${record.time}, %=${record.percentage.value}")
-                    allEntities.add(createEntity(
-                        metricKey = "OXYGEN_SATURATION",
-                        value = record.percentage.value,
-                        unit = "%",
-                        capturedAt = record.time.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.15] SpO2 processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.15] SpO2 FAILED: ${e.message}")
-            }
-
-            // 11. Read Resting Heart Rate - SKIPPED (API check pending)
-            Log.d(TAG, ">>> [STEP 3.11] Resting HR - SKIPPED")
-
-            // 12. Read Height (snapshot - lấy record mới nhất)
-            Log.d(TAG, ">>> [STEP 3.12] Reading Height...")
-            try {
-                val request = ReadRecordsRequest(HeightRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val heightCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.12] Height: $heightCount records found")
-                if (response.records.isNotEmpty()) {
-                    val latest = response.records.maxByOrNull { it.time.toEpochMilli() }
-                    latest?.let { record ->
-                        Log.d(TAG, ">>> [STEP 3.12] Height: cm=${record.height.inMeters * 100}")
-                        allEntities.add(createEntity(
-                            metricKey = "HEIGHT",
-                            value = record.height.inMeters * 100,
-                            unit = "cm",
-                            capturedAt = record.time.toEpochMilli()
-                        ))
-                    }
-                }
-                Log.d(TAG, ">>> [STEP 3.12] Height processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.12] Height FAILED: ${e.message}")
-            }
-
-            // 13. Read Weight (snapshot - lấy record mới nhất)
-            Log.d(TAG, ">>> [STEP 3.13] Reading Weight...")
-            try {
-                val request = ReadRecordsRequest(WeightRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val weightCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.13] Weight: $weightCount records found")
-                if (response.records.isNotEmpty()) {
-                    val latest = response.records.maxByOrNull { it.time.toEpochMilli() }
-                    latest?.let { record ->
-                        Log.d(TAG, ">>> [STEP 3.13] Weight: kg=${record.weight.inKilograms}")
-                        allEntities.add(createEntity(
-                            metricKey = "WEIGHT",
-                            value = record.weight.inKilograms,
-                            unit = "kg",
-                            capturedAt = record.time.toEpochMilli()
-                        ))
-                    }
-                }
-                Log.d(TAG, ">>> [STEP 3.13] Weight processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.13] Weight FAILED: ${e.message}")
-            }
-
-            // 17. Read Total Calories Burned (bao gồm cả BMR)
-            Log.d(TAG, ">>> [STEP 3.14] Reading Total Calories Burned...")
-            try {
-                val request = ReadRecordsRequest(TotalCaloriesBurnedRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val tCalCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.14] Total Calories: $tCalCount blocks found")
-                response.records.forEach { record ->
-                    Log.d(TAG, ">>> [STEP 3.14] Total Cal: start=${record.startTime}, kcal=${record.energy.inKilocalories}")
-                    allEntities.add(createEntity(
-                        metricKey = "TOTAL_CALORIES_BURNED",
-                        value = record.energy.inKilocalories,
-                        unit = "kcal",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.14] Total Calories processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.14] Total Calories FAILED: ${e.message}")
-            }
-
-            // 15. Read Exercise Sessions
-            Log.d(TAG, ">>> [STEP 3.15] Reading Exercise Sessions...")
-            try {
-                val request = ReadRecordsRequest(ExerciseSessionRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val exCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.15] Exercise: $exCount sessions found")
-                response.records.forEach { record ->
-                    val durationMs = record.endTime.toEpochMilli() - record.startTime.toEpochMilli()
-                    val durationMin = durationMs / 60000.0
-                    Log.d(TAG, ">>> [STEP 3.15] Exercise: type=${record.exerciseType}, duration=${durationMin}min")
-                    allEntities.add(createEntity(
-                        metricKey = "EXERCISE_DURATION",
-                        value = durationMin,
-                        unit = "min",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.15] Exercise processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.15] Exercise FAILED: ${e.message}")
-            }
-
-            // 19. Read Sleep Sessions
-            Log.d(TAG, ">>> [STEP 3.16] Reading Sleep Sessions...")
-            try {
-                val request = ReadRecordsRequest(SleepSessionRecord::class, timeRangeFilter)
-                val response = client.readRecords(request)
-                val sleepCount = response.records.size
-                Log.d(TAG, ">>> [STEP 3.16] Sleep: $sleepCount sessions found")
-                response.records.forEach { record ->
-                    val durationMs = record.endTime.toEpochMilli() - record.startTime.toEpochMilli()
-                    val durationHr = durationMs / 3600000.0
-                    Log.d(TAG, ">>> [STEP 3.16] Sleep: start=${record.startTime}, duration=${durationHr}h")
-                    allEntities.add(createEntity(
-                        metricKey = "SLEEP_DURATION",
-                        value = durationHr,
-                        unit = "hr",
-                        capturedAt = record.startTime.toEpochMilli()
-                    ))
-                }
-                Log.d(TAG, ">>> [STEP 3.16] Sleep processed: ${allEntities.size} entities total")
-            } catch (e: Exception) {
-                Log.w(TAG, ">>> [STEP 3.16] Sleep FAILED: ${e.message}")
-            }
-
-            Log.d(TAG, ">>> [STEP 3.17] All metrics read. Total entities: ${allEntities.size}")
-
-            // DEBUG: Log all entities before insert
-            if (allEntities.isNotEmpty()) {
-                val minTs = allEntities.minOf { it.capturedAt }
-                val maxTs = allEntities.maxOf { it.capturedAt }
-                val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS")
-                Log.d(TAG, ">>> [DEBUG BEFORE INSERT] ${allEntities.size} entities")
-                Log.d(TAG, ">>> [DEBUG BEFORE INSERT] Time window: ${dateFormat.format(java.util.Date(minTs))} to ${dateFormat.format(java.util.Date(maxTs))}")
-                Log.d(TAG, ">>> [DEBUG BEFORE INSERT] Timestamps: minTs=$minTs, maxTs=$maxTs")
-
-                // Log each entity
-                allEntities.forEachIndexed { index, entity ->
-                    Log.d(TAG, ">>> [DEBUG ENTITY $index] id=${entity.observationId.take(8)}, metric=${entity.metricKey}, value=${entity.value}, captured=${entity.capturedAt}")
-                }
-            }
+            Log.d(TAG, ">>> [STEP 3.17] All metrics read in parallel. Total entities: ${allEntities.size}")
 
             // Insert via Repository - resolution pipeline tự chạy
             if (allEntities.isNotEmpty()) {
@@ -668,27 +466,30 @@ class HCSyncService(private val context: Context) {
         metricKey: String,
         value: Double,
         unit: String,
-        capturedAt: Long
+        capturedAt: Long,
+        sourcePackage: String? = null
     ): HealthObservationEntity {
+        val priority = BrandTierConfig.resolveFromHCSource(sourcePackage)
+        Log.d(TAG, "createEntity: metric=$metricKey pkg=$sourcePackage priority=$priority value=$value $unit")
         return HealthObservationEntity(
             observationId = createDeterministicId(metricKey, value, capturedAt),
             deviceId = VIRTUAL_DEVICE_ID,
             rawRef = null,
             envelopeId = null,
             metricKey = metricKey,
-            valueType = "numeric",
+            valueType = "NUMBER",
             value = value.toString(),
             unit = unit,
             capturedAt = capturedAt,
             syncStatus = 0,
             createdAt = System.currentTimeMillis(),
-            sourcePriority = SOURCE_PRIORITY,
-            confidenceScore = 0.7,
+            sourcePriority = priority,
+            confidenceScore = when (priority) { 1 -> 0.85; 2 -> 0.80; else -> 0.65 },
             isCanonical = null,
             resolutionStatus = "pending",
             resolutionReason = null,
             resolutionBatchId = null,
-            spikeState = null
+            sourcePackage = sourcePackage
         )
     }
 

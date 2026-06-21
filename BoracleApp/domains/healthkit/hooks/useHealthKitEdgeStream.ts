@@ -244,11 +244,6 @@ export function useHealthKitEdgeStream() {
       if (newPayloadsForSqlite.length > 0) {
         const store = getSharedPayloadStore();
         const prefix = isAuto ? '[AUTO-POLL]' : '[MANUAL]';
-        logHkSync(`${prefix} Bat dau flush batch vao SQLite`, {
-          soLuongBatch: newPayloadsForSqlite.length,
-        });
-
-        const insertedCount = await store.batchInsert(newPayloadsForSqlite, { skipContractValidation: true });
 
         // Emit pipeline stage events
         metricEventEmitter.emitQueued(newPayloadsForSqlite.length);
@@ -264,13 +259,8 @@ export function useHealthKitEdgeStream() {
           });
         }
 
-        const unsyncedAfterInsert = await store.unsyncedCount();
-        const quarantinedAfterInsert = await store.quarantinedCount();
-        logHkSync(`${prefix} Da luu batch vao SQLite thanh cong`, {
+        logHkSync(`${prefix} Da xu ly batch HealthKit`, {
           soLuongNhan: newPayloadsForSqlite.length,
-          soLuongDaLuu: insertedCount,
-          choDongBo: unsyncedAfterInsert,
-          daCachLy: quarantinedAfterInsert,
         });
 
         updateSqliteState();

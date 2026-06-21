@@ -34,6 +34,7 @@ import { useProfileTheme } from '@/components/profile/useProfileTheme';
 import { useAppPreferences } from '@/shared/preferences/AppPreferencesContext';
 import { FormValidator, useFormValidation } from '@/shared/validation/formValidation';
 import { toast } from '@/components/ui/ToastNotification';
+import { useSyncHub } from '@/shared/context/SyncHubContext';
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
 
@@ -60,6 +61,8 @@ export default function EditProfileScreen() {
 	const ui = useProfileTheme();
 	const { language } = useAppPreferences();
 	const tr = React.useCallback((vi: string, en: string) => (language === 'vi' ? vi : en), [language]);
+
+	const { queueStateUpdate } = useSyncHub();
 
 	const scrollRef = React.useRef<ScrollView | null>(null);
 	const sectionOffsetsRef = React.useRef<Record<string, number>>({});
@@ -314,15 +317,8 @@ export default function EditProfileScreen() {
 						onProgress: (percent) => setUploadProgress(percent),
 					});
 					finalAvatarUrl = uploaded.secureUrl;
-				} else {
-					Alert.alert(
-						tr('Thiếu cấu hình upload', 'Missing Upload Config'),
-						tr(
-							'Bạn chưa cấu hình Cloudinary nên ảnh chỉ lưu cục bộ. Hãy thêm EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME và EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET vào .env để đồng bộ avatar lên backend.',
-							'Cloudinary is not configured, so avatar is only saved locally. Add EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME and EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET to .env to sync avatar to backend.'
-						)
-					);
 				}
+				// Cloudinary not configured: avatar saved locally, will sync when configured
 			}
 
 			const localProfile = await getCurrentUserProfile();
@@ -340,6 +336,17 @@ export default function EditProfileScreen() {
 			};
 			await setCurrentUserProfile(updatedProfile);
 
+			// Sync to server (offline-safe: queued if no network)
+			void queueStateUpdate('UPDATE_PROFILE', {
+				fullName: updatedProfile.fullName,
+				birthDate: updatedProfile.birthDate,
+				gender: updatedProfile.gender,
+				height: updatedProfile.height,
+				weight: updatedProfile.weight,
+				goal: updatedProfile.goal,
+				...(finalAvatarUrl ? { avatarUrl: finalAvatarUrl } : {}),
+			});
+
 			toast.success(tr('Lưu hồ sơ thành công!', 'Profile saved successfully!'));
 			router.back();
 		} catch (err: any) {
@@ -356,6 +363,7 @@ export default function EditProfileScreen() {
 		goal,
 		heightValue,
 		phoneNumber,
+		queueStateUpdate,
 		router,
 		tr,
 		weightValue,

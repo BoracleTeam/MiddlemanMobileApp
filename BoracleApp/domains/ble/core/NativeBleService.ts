@@ -7,20 +7,46 @@
  * Android sử dụng:
  * - BleModule + BleForegroundService (Singleton)
  * - Intent-based communication
- * - Room Database cho persistence (Single Source of Truth)
+ * - Room Database cho persistence (Single Source of Truth) via BleDataRouter Y-Split
+ *
+ * Nordic Architecture Integration (Phase 1-3):
+ * - PHASE 1: connect() truyền GATT config JSON → Native dùng BoracleBleManager
+ * - PHASE 2: BoracleBleManager.onDataReceived() → BleCharacteristicRegistry.parse() → BleDataRouter.processObservation()
+ * - PHASE 3: BleDataRouter Y-Split → Live UI (SharedFlow) + Room DB (Buffer 50 items/10s)
  *
  * Events:
  * - onBleStateChanged - Khi device state thay đổi
  * - onBleDataReceived - Khi có data từ device
  * - onBleDeviceDiscovered - Khi device được discovered
  * - onConnectionStatusChange - Khi connection status thay đổi (pending, stabilizing, stable, etc.)
+ * - onBoracleBleData - Raw BLE data từ Nordic (for UI display only, DB handled by Native)
  */
 
 import { NativeEventEmitter, Platform, AppState } from 'react-native';
 import { getNativeModule, getDataModule } from '@/services/NativeModuleBridge';
+import {
+  GattRegistry,
+  GattRegistryByService,
+  normalizeUuid,
+  type BoraclePayload,
+  type BoracleMetricType,
+  type CharacteristicRule,
+  type ServiceRule,
+  isIndicateMode,
+  isNotifyMode,
+  isReadMode,
+  getPollingInterval,
+} from '@/domains/ble/adapters/GattRegistry';
+import {
+  UUID,
+  validateAndNormalizeBoraclePayload,
+  makeRawStubPayload,
+} from '@/domains/ble/adapters/gatt';
+import { Buffer } from 'buffer';
 
 /**
- * Normalize metric type to uppercase with underscores
+ * Normalize metric type string to uppercase with underscores.
+ * Used for legacy batch data processing (onBleMetricsBatch).
  */
 function normalizeMetricType(type: string): string {
   const typeMap: Record<string, string> = {
@@ -57,6 +83,7 @@ export interface BleDevice {
   rssi?: number;         // Signal strength (optional)
   status: BleConnectionStatus; // Connection status từ State Machine
   isEnabled: boolean;
+  isRegistered: boolean; // Device is in persistent registry (saved to SQLite)
   isConnected: boolean;
   isConnecting: boolean;
 
@@ -96,6 +123,30 @@ export interface BleConnectionStatusEvent {
   error: string | null;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PHASE 1: Nordic GATT Config Types & Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * DeviceGattConfig - JSON config truyền xuống Native cho BoracleBleManager
+ * Match với Kotlin data class DeviceGattConfig trong BoracleBleManager.kt
+ */
+export interface DeviceGattConfig {
+  deviceId: string;
+  deviceName?: string;
+  characteristics: CharacteristicConfig[];
+}
+
+/**
+ * CharacteristicConfig - Cấu hình cho một GATT characteristic
+ * Match với Kotlin data class CharacteristicConfig trong BoracleBleManager.kt
+ */
+export interface CharacteristicConfig {
+  characteristicUUID: string;
+  mode: CharacteristicMode;
+  pollingIntervalMs?: number;
+}
+
 // Android Native Module Interface - dựa trên BleModule.kt
 interface AndroidBleModule {
   // Service control
@@ -103,11 +154,12 @@ interface AndroidBleModule {
   stopService(): Promise<boolean>;
 
   // Scanning
-  startScan(options?: { filterNames?: string[]; duration?: number }): Promise<boolean>;
+  startScan(options?: { duration?: number }): Promise<boolean>;
   stopScan(): Promise<boolean>;
 
   // Device management
   connect(macAddress: string, deviceName?: string): Promise<boolean>;
+  connectDevice(macAddress: string, gattConfigJson: string | null): Promise<boolean>;
   disconnect(macAddress: string): Promise<boolean>;
   enableDevice(macAddress: string): Promise<boolean>;
   disableDevice(macAddress: string): Promise<boolean>;
@@ -127,14 +179,6 @@ interface AndroidBleModule {
 
   // Device query
   getAllDevices(): Promise<any[]>;
-
-  // Payload persistence (native Room) - using health_observations table
-  upsertPayloads(payloadsJson: string): Promise<number>;
-  getUnsyncedObservations(limit: number): Promise<any[]>;
-  markObservationsSynced(idsJson: string): Promise<number>;
-  getUnsyncedObservationCount(): Promise<number>;
-  deleteObservationsByDevice(deviceId: string): Promise<boolean>;
-  getTodayLatestObservations(): Promise<any[]>;
 
   // State
   getServiceStatus(): Promise<{
@@ -179,6 +223,12 @@ const deviceDiscoveredListeners = new Set<(device: { id: string; name: string; r
 const connectionStatusListeners = new Set<(event: BleConnectionStatusEvent) => void>();
 const bluetoothStateListeners = new Set<(event: { state: string; isEnabled: boolean }) => void>();
 
+// PHASE 2: BoraclePayload listeners - new canonical event format
+const boraclePayloadListeners = new Set<(payload: BoraclePayload) => void>();
+
+// Live metric listeners - from BleDataRouter (individual metric keys: SYSTOLIC, DIASTOLIC, HEART_RATE, etc.)
+const liveMetricReceivedListeners = new Set<(data: { deviceId: string; metricKey: string; value: number; unit: string; timestamp: number; rawRef?: string }) => void>();
+
 // Cache device names by MAC address
 const deviceNameCache = new Map<string, string>();
 
@@ -209,7 +259,7 @@ function getEventEmitter(): NativeEventEmitter | null {
   return null;
 }
 
-// Convert native device to BleDevice
+// Convert native device to BleDevice (for backward compatibility)
 function toBleDevice(native: any): BleDevice {
   // Cache device name for later use in batch data events
   if (native.id && native.name) {
@@ -219,94 +269,41 @@ function toBleDevice(native: any): BleDevice {
     deviceNameCache.set(native.mac, native.name);
   }
 
-  // Map status từ Native
+  // Map status from Native
   let status: BleConnectionStatus = 'disconnected';
   if (native.status) {
     const statusStr = String(native.status).toLowerCase();
     switch (statusStr) {
-      case 'pending':
-        status = 'pending';
-        break;
-      case 'stabilizing':
-        status = 'stabilizing';
-        break;
-      case 'stable':
-        status = 'stable';
-        break;
-      case 'disconnecting':
-        status = 'disconnecting';
-        break;
-      case 'disconnected':
-        status = 'disconnected';
-        break;
-      case 'reconnecting':
-        status = 'reconnecting';
-        break;
-      case 'error':
-        status = 'error';
-        break;
+      case 'pending': status = 'pending'; break;
+      case 'stabilizing': status = 'stabilizing'; break;
+      case 'stable': status = 'stable'; break;
+      case 'disconnecting': status = 'disconnecting'; break;
+      case 'disconnected': status = 'disconnected'; break;
+      case 'reconnecting': status = 'reconnecting'; break;
+      case 'error': status = 'error'; break;
       default:
-        // Legacy mapping cho tương thích ngược
-        if (native.isConnected) {
-          status = 'stable';
-        } else if (native.isConnecting) {
-          status = 'pending';
-        } else {
-          status = 'disconnected';
-        }
-    }
-  } else {
-    // Legacy mapping
-    if (native.isConnected) {
-      status = 'stable';
-    } else if (native.isConnecting) {
-      status = 'pending';
+        status = native.isConnected ? 'stable' : native.isConnecting ? 'pending' : 'disconnected';
     }
   }
 
-  // Debug logging
-  console.log('[NativeBleService] toBleDevice - native.metrics:', native.metrics, 'native.lastHeartRate:', native.lastHeartRate);
-
-  // Parse dynamic metrics - support both string format and pre-parsed object
+  // Parse dynamic metrics from native (object format)
   const metrics: Record<string, number> = {};
-
-  if (native.metrics) {
-    if (typeof native.metrics === 'string') {
-      // Parse JSON string format: "heart_rate:84,spo2:98,battery:75"
-      native.metrics.split(',').forEach((pair: string) => {
-        const [key, value] = pair.split(':');
-        if (key && value) {
-          metrics[key.trim()] = parseFloat(value);
-        }
-      });
-    } else if (typeof native.metrics === 'object') {
-      // Already parsed by React Native bridge - use directly
-      Object.assign(metrics, native.metrics);
-    }
+  if (native.metrics && typeof native.metrics === 'object') {
+    Object.assign(metrics, native.metrics);
   }
-
-  // Fallback: try legacy individual fields if metrics object is empty
-  if (Object.keys(metrics).length === 0) {
-    console.log('[NativeBleService] Metrics empty, trying legacy fields:', { lastHeartRate: native.lastHeartRate, lastSpo2: native.lastSpo2, lastBattery: native.lastBattery });
-    if (native.lastHeartRate > 0) metrics['heart_rate'] = native.lastHeartRate;
-    if (native.lastSpo2 > 0) metrics['spo2'] = native.lastSpo2;
-    if (native.lastBattery > 0) metrics['battery'] = native.lastBattery;
-  }
-
-  console.log('[NativeBleService] Final metrics:', metrics);
 
   return {
     id: native.id || native.mac || '',
     name: native.name || native.id || '',
-    status: status,
+    status,
     isEnabled: native.isEnabled ?? true,
+    isRegistered: native.isRegistered ?? false,
     isConnected: native.isConnected ?? false,
     isConnecting: native.isConnecting ?? false,
-    metrics: metrics,
-    // Legacy individual fields
-    lastHeartRate: metrics['heart_rate'] ?? native.lastHeartRate ?? 0,
-    lastBattery: metrics['battery'] ?? native.lastBattery ?? 0,
-    lastSpo2: metrics['spo2'] ?? native.lastSpo2 ?? 0,
+    metrics,
+    lastHeartRate: metrics['heart_rate'] ?? 0,
+    lastBattery: metrics['battery'] ?? 0,
+    lastSpo2: metrics['spo2'] ?? 0,
     lastSeen: native.lastSeen ?? 0,
     connectedAt: native.connectedAt ?? 0,
     stabilizedAt: native.stabilizedAt ?? 0,
@@ -342,7 +339,7 @@ function setupEventListeners() {
     stateChangeListeners.forEach(cb => cb(devices));
   });
 
-  // Legacy: onBleStateChanged
+  // onBleStateChanged (backward compatibility)
   emitter.addListener('onBleStateChanged', (event: any) => {
     let devices: BleDevice[] = [];
 
@@ -385,44 +382,6 @@ function setupEventListeners() {
     }
   });
 
-  // Handle metrics batch from native - insert directly into native Room DB
-  emitter.addListener('onBleMetricsBatch', async (data: any) => {
-    const count = data.count || 0;
-    const deviceIds = data.deviceIds || [];
-    const types = data.types || [];
-    const values = data.values || [];
-    const units = data.units || [];
-    const timestamps = data.timestamps || [];
-
-    if (count === 0) return;
-
-    console.log('[NativeBleService] Metrics batch for native insertion:', count, 'items');
-
-    // Build payloads for native Room DB
-    const payloads = [];
-    for (let i = 0; i < count; i++) {
-      // Use cached device name if available
-      const cachedName = deviceNameCache.get(deviceIds[i]) || deviceIds[i];
-      payloads.push({
-        deviceId: deviceIds[i],
-        deviceName: cachedName,
-        metricType: normalizeMetricType(types[i]),
-        value: values[i],
-        unit: units[i] || '',
-        timestamp: timestamps[i],
-      });
-    }
-
-    // Insert into native Room DB
-    try {
-      const payloadsJson = JSON.stringify(payloads);
-      const inserted = await AndroidModule?.upsertPayloads(payloadsJson);
-      console.log('[NativeBleService] Inserted', inserted, 'payloads into native DB');
-    } catch (e) {
-      console.error('[NativeBleService] Failed to insert payloads:', e);
-    }
-  });
-
   // Device discovered
   emitter.addListener('onDeviceFound', (device: any) => {
     const normalizedDevice = {
@@ -452,7 +411,7 @@ function setupEventListeners() {
     deviceDiscoveredListeners.forEach(cb => cb(normalizedDevice));
   });
 
-  // Legacy: onBleDeviceDiscovered
+  // onBleDeviceDiscovered (backward compatibility)
   emitter.addListener('onBleDeviceDiscovered', (device: any) => {
     deviceDiscoveredListeners.forEach(cb => cb(toBleDevice(device)));
   });
@@ -467,6 +426,7 @@ function setupEventListeners() {
       name: '',
       status: event.status,
       isEnabled: true,
+      isRegistered: true, // onConnectionStatusChange only fires for managed (registered) devices
       isConnected: event.status === 'stable',
       isConnecting: event.status === 'pending' || event.status === 'stabilizing',
       metrics: {},
@@ -486,6 +446,159 @@ function setupEventListeners() {
   emitter.addListener('onBluetoothStateChange', (event: { state: string; isEnabled: boolean }) => {
     console.log('[NativeBleService] Bluetooth state changed:', event.state);
     bluetoothStateListeners.forEach(cb => cb(event));
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // PHASE 2: Nordic BoracleBleManager Event Handler
+  // Handle raw BLE data events từ Nordic callback
+  // ─────────────────────────────────────────────────────────────────────────────
+  emitter.addListener('onBoracleBleData', async (data: {
+    deviceId: string;
+    uuid: string;
+    value: number[];
+    timestamp: number;
+  }) => {
+    console.log('[NativeBleService] === PHASE 2: Nordic BLE Data ===');
+    console.log('[NativeBleService] onBoracleBleData:', {
+      deviceId: data.deviceId,
+      uuid: data.uuid,
+      byteCount: data.value?.length || 0,
+      timestamp: data.timestamp,
+    });
+
+    // Guard: validate data
+    if (!data.value || data.value.length === 0) {
+      console.warn('[NativeBleService] onBoracleBleData: empty value, skipping');
+      return;
+    }
+
+    const deviceId = data.deviceId;
+    const charUuid = data.uuid;
+    const cachedName = deviceNameCache.get(deviceId) || deviceId;
+
+    // Step 1: Convert byte array to base64 (native sends number[])
+    const bytes = new Uint8Array(data.value);
+    let base64Value: string;
+    try {
+      // Convert number[] to base64 string
+      base64Value = Buffer.from(bytes).toString('base64');
+      console.log('[NativeBleService] Decoded base64:', base64Value.substring(0, 50) + '...');
+    } catch (e) {
+      console.error('[NativeBleService] Failed to convert bytes to base64:', e);
+      return;
+    }
+
+    // Step 2: Try to decode using GattRegistry
+    // Find the service that contains this characteristic
+    let decodedPayload: BoraclePayload | null = null;
+
+    for (const [, serviceRule] of GattRegistryByService) {
+      const matchingChar = serviceRule.characteristics.find(
+        (c) => normalizeUuid(c.characteristicUUID) === normalizeUuid(charUuid)
+      );
+
+      if (matchingChar) {
+        console.log(`[NativeBleService] Found matching char rule for ${charUuid} in service ${serviceRule.serviceUUID}`);
+
+        const ctx = {
+          deviceId,
+          deviceName: cachedName,
+          serviceUuid: serviceRule.serviceUUID,
+          characteristicUuid: charUuid,
+          sensorType: charUuid,
+          vendorMetricKey: charUuid,
+        };
+
+        try {
+          decodedPayload = matchingChar.decode(base64Value, ctx);
+
+          if (decodedPayload) {
+            console.log('[NativeBleService] Successfully decoded payload:', {
+              metricType: decodedPayload.metric_type,
+              value: decodedPayload.payload.value,
+              unit: decodedPayload.unit,
+            });
+
+            // Step 3: Validate payload (Phase 3)
+            const validation = validateAndNormalizeBoraclePayload(decodedPayload);
+            if (validation.ok && validation.normalizedPayload) {
+              decodedPayload = validation.normalizedPayload;
+              console.log('[NativeBleService] Payload validated successfully');
+            } else {
+              console.warn('[NativeBleService] Payload validation issues:', validation.issues);
+              // Still use the payload even with warnings
+              if (!validation.normalizedPayload) {
+                decodedPayload = null;
+              } else {
+                decodedPayload = validation.normalizedPayload;
+              }
+            }
+          } else {
+            console.warn('[NativeBleService] Decoder returned null for', charUuid);
+          }
+        } catch (e) {
+          console.error('[NativeBleService] Decoder error:', e);
+        }
+
+        break; // Found matching characteristic, stop searching
+      }
+    }
+
+    if (!decodedPayload) {
+      console.warn(`[NativeBleService] No matching decoder for characteristic ${charUuid}, creating raw stub`);
+      // Create raw stub payload using the helper function
+      const ctx = {
+        deviceId,
+        deviceName: cachedName,
+        serviceUuid: '',
+        characteristicUuid: charUuid,
+        sensorType: charUuid,
+        vendorMetricKey: charUuid,
+      };
+      decodedPayload = makeRawStubPayload(
+        ctx,
+        'DEVICE_INFO',
+        'Unknown characteristic - no decoder found',
+        base64Value,
+        { charUuid }
+      ) as BoraclePayload;
+
+      if (!decodedPayload) {
+        console.error('[NativeBleService] makeRawStubPayload returned null, skipping');
+        return;
+      }
+    }
+
+    // Step 4: Emit to dataReceivedListeners (backward compatibility)
+    const bleEvent: BleDataEvent = {
+      deviceId,
+      deviceName: cachedName,
+      metricType: decodedPayload.metric_type,
+      value: typeof decodedPayload.payload.value === 'number' ? decodedPayload.payload.value : 0,
+      timestamp: decodedPayload.timestamp,
+    };
+    dataReceivedListeners.forEach(cb => cb(bleEvent));
+
+    // Step 5: Also emit BoraclePayload for new consumers (Phase 2+)
+    // This is the canonical payload format used throughout the Boracle system
+    boraclePayloadListeners.forEach(cb => cb(decodedPayload));
+
+    // NOTE: Room DB save is now handled by Native (BoracleBleManager → BleDataRouter)
+    // No need to save again here to avoid duplicate inserts
+
+    console.log('[NativeBleService] === PHASE 2: Nordic BLE Data END ===');
+  });
+
+  // Live Metric Update from BleDataRouter (individual metric keys: SYSTOLIC, DIASTOLIC, HEART_RATE, etc.)
+  emitter.addListener('onLiveMetricUpdate', (data: {
+    deviceId: string;
+    metricKey: string;
+    value: number;
+    unit: string;
+    timestamp: number;
+    rawRef?: string;
+  }) => {
+    liveMetricReceivedListeners.forEach(cb => cb(data));
   });
 }
 
@@ -517,6 +630,95 @@ setupEventListeners();
  * unsubscribe();
  * ```
  */
+
+/**
+ * Helper function to proactively fetch connected device state and notify listeners
+ * Used after connect() to immediately update UI instead of waiting for async events
+ * 
+ * IMPORTANT: Validates that device is actually connected.
+ * If native returns "success" but device remains disconnected, this indicates
+ * a native layer issue (e.g., device not found, pairing required, or GATT error).
+ * 
+ * TROUBLESHOOTING GUIDE FOR "CRITICAL: Native reported connectDevice=true but device status is disconnected":
+ * 
+ * 1. VERIFY MAC ADDRESS:
+ *    - Check if you're using the correct MAC address
+ *    - Compare with discovered devices in scan results
+ *    - Example: If scan shows "3C:CA:43:5C:5B:A6" but you connect to "C4:18:E9:8C:BE:BC", that's wrong
+ *    
+ * 2. CHECK DEVICE PAIRING:
+ *    - Go to Android Settings → Bluetooth → Paired devices
+ *    - Is "Galaxy S20+" (or your device) in the list?
+ *    - If not, pair it first before trying to connect
+ *    
+ * 3. VERIFY DEVICE IS ON:
+ *    - Is Bluetooth enabled on the target device?
+ *    - Is the device in discovery mode?
+ *    - Try moving device closer (range issue)
+ *    
+ * 4. CHECK ANDROID LOGCAT:
+ *    - adb logcat | grep -E "BLE|ConnectGatt|GATT"
+ *    - Look for GATT connection errors
+ *    - Check if connection is being established but then immediately disconnected
+ *    
+ * 5. NATIVE CODE ISSUE:
+ *    - connectDevice() might have a bug
+ *    - Check if AndroidModule.connectDevice() is async and waiting properly
+ *    - Verify GATT callback handling in native code
+ */
+async function proactiveFetchConnectedDeviceState(macAddress: string): Promise<void> {
+  try {
+    console.log('[NativeBleService] Proactively fetching state for', macAddress);
+    
+    if (Platform.OS === 'android' && AndroidModule) {
+      const status = await AndroidModule.getServiceStatus();
+      if (status && status.devices && Array.isArray(status.devices)) {
+        const devices = status.devices.map(toBleDevice);
+        console.log('[NativeBleService] Notifying listeners of state:', devices.map(d => `${d.id} (${d.status})`).join(', '));
+        
+        // Find the device we just tried to connect to
+        const connectedDevice = devices.find(d => d.id === macAddress);
+        
+        if (connectedDevice) {
+          // Check if connection actually succeeded
+          const isReallyConnected = connectedDevice.status === 'stable' || 
+                                   connectedDevice.status === 'stabilizing' || 
+                                   connectedDevice.status === 'pending' ||
+                                   connectedDevice.isConnected;
+          
+          if (!isReallyConnected) {
+            // CRITICAL: Native reported success but device is not connected!
+            console.warn('[NativeBleService] ⚠️ CRITICAL: Native reported connectDevice=true but device status is', connectedDevice.status);
+            console.warn('[NativeBleService] Device:', {
+              id: connectedDevice.id,
+              status: connectedDevice.status,
+              isConnected: connectedDevice.isConnected,
+              isConnecting: connectedDevice.isConnecting,
+            });
+            console.warn('[NativeBleService] Possible causes:');
+            console.warn('  1. Device not found (wrong MAC address)');
+            console.warn('  2. Device not paired in Android settings');
+            console.warn('  3. Device out of range or turned off');
+            console.warn('  4. GATT connection timeout or error in native layer');
+            console.warn('  5. Native BLE module has a bug in connectDevice()');
+            console.warn('[NativeBleService] 👉 SEE TROUBLESHOOTING GUIDE IN NativeBleService.ts proactiveFetchConnectedDeviceState()');
+          } else {
+            console.log('[NativeBleService] ✅ Device connection confirmed:', connectedDevice.status);
+          }
+        } else {
+          console.warn('[NativeBleService] Device not found in native state after connect:', macAddress);
+          console.warn('[NativeBleService] Available devices:', devices.map(d => `${d.id} (${d.status})`).join(', '));
+        }
+        
+        // Notify all listeners regardless - UI will show actual status
+        stateChangeListeners.forEach(cb => cb(devices));
+      }
+    }
+  } catch (e) {
+    console.warn('[NativeBleService] Failed to fetch device state after connect:', e);
+  }
+}
+
 export const NativeBleService = {
   /**
    * Start BLE Foreground Service (Android only)
@@ -579,7 +781,7 @@ export const NativeBleService = {
   /**
    * Start scanning for BLE devices
    */
-  async startScan(options?: { filterNames?: string[]; duration?: number }): Promise<boolean> {
+  async startScan(options?: { duration?: number }): Promise<boolean> {
     console.log('[NativeBleService] startScan called');
 
     if (Platform.OS === 'android' && AndroidModule) {
@@ -615,22 +817,78 @@ export const NativeBleService = {
   /**
    * Connect to a device
    */
+  /**
+   * Connect to a BLE device.
+   * Native layer auto-discovers services and enables notifications.
+   * JS only passes device info - no GATT config needed.
+   * 
+   * FIX: After successful connection, proactively fetch state from native
+   * to trigger UI update immediately, instead of waiting for async events.
+   * Also validates that connection actually succeeded.
+   */
   async connect(macAddress: string, deviceName?: string): Promise<boolean> {
-    console.log('[NativeBleService] connect:', macAddress);
-    console.log('[NativeBleService] AndroidModule exists:', !!AndroidModule);
-    console.log('[NativeBleService] AndroidModule.connect:', typeof AndroidModule?.connect);
+    console.log('[NativeBleService] === Connect ===');
+    console.log('[NativeBleService] connect:', macAddress, '| deviceName:', deviceName);
 
-    // Cache device name before connecting
+    // Cache device name for future use
     if (deviceName) {
       deviceNameCache.set(macAddress, deviceName);
     }
 
     if (Platform.OS === 'android' && AndroidModule) {
       try {
-        console.log('[NativeBleService] Calling AndroidModule.connect...');
-        const result = await AndroidModule.connect(macAddress, deviceName);
-        console.log('[NativeBleService] connect result:', result);
-        return result;
+        // Pre-check: Verify device exists in current state
+        const currentState = await this.getCurrentState();
+        const deviceInState = currentState.find(d => d.id === macAddress);
+
+        if (!deviceInState) {
+          console.warn('[NativeBleService] ⚠️ Device not in current state:', macAddress);
+          console.warn('[NativeBleService] Known devices:', currentState.map(d => d.id).join(', '));
+        }
+
+        // Re-enable device if it was disabled (from a previous disconnect).
+        // Without this, the connect call times out because the disabled device
+        // won't respond to GATT connection attempts.
+        if (deviceInState && !deviceInState.isEnabled) {
+          console.log('[NativeBleService] Device is disabled, re-enabling before connect...');
+          await AndroidModule.enableDevice(macAddress);
+          // Give native a moment to process the enable
+          await new Promise(r => setTimeout(r, 200));
+        } else if (!deviceInState) {
+          // Device not in native state at all — add it first so native knows about it
+          console.log('[NativeBleService] Device not in native state, adding device...');
+          await AndroidModule.addDevice(macAddress, deviceName || macAddress);
+          await new Promise(r => setTimeout(r, 200));
+        }
+
+        // Native handles auto-discovery - JS just passes null config
+        console.log('[NativeBleService] Calling AndroidModule.connectDevice...');
+        if (typeof AndroidModule.connectDevice === 'function') {
+          // Timeout wrapper to prevent Promise from hanging forever
+          const connectWithTimeout = Promise.race([
+            AndroidModule.connectDevice(macAddress, null),
+            new Promise<boolean>((_, reject) =>
+              setTimeout(() => reject(new Error('connectDevice timeout after 10s')), 10_000)
+            ),
+          ]);
+          const result = await connectWithTimeout;
+          console.log('[NativeBleService] connectDevice result:', result);
+          
+          // FIX: After successful connection, proactively fetch state
+          // Wait a bit for native to update internal state, then fetch
+          if (result) {
+            console.log('[NativeBleService] Connection successful, scheduling state fetch to update UI...');
+            // Use setTimeout to defer state fetch, allowing this Promise to resolve first
+            setTimeout(() => {
+              proactiveFetchConnectedDeviceState(macAddress);
+            }, 500); // Wait 500ms for native to stabilize state
+          }
+          
+          return result;
+        } else {
+          console.warn('[NativeBleService] connectDevice not available');
+          return false;
+        }
       } catch (err) {
         console.warn('[NativeBleService] connect failed:', err);
         return false;
@@ -638,6 +896,8 @@ export const NativeBleService = {
     }
 
     console.warn('[NativeBleService] connect: AndroidModule not available!');
+    console.warn('[NativeBleService] Platform.OS:', Platform.OS);
+    console.warn('[NativeBleService] AndroidModule exists:', !!AndroidModule);
     return false;
   },
 
@@ -993,6 +1253,44 @@ export function onBleStateChanged(
 
   return () => {
     stateChangeListeners.delete(callback);
+  };
+}
+
+/**
+ * PHASE 2: Subscribe to BoraclePayload events
+ *
+ * Subscribe to decoded, validated BLE payload events from Nordic BoracleBleManager.
+ * These payloads have been:
+ * 1. Decoded from raw bytes using GattRegistry decoders
+ * 2. Validated and normalized via validateAndNormalizeBoraclePayload()
+ *
+ * Use this for new code that needs the canonical BoraclePayload format.
+ * Existing code can continue using onBleDataReceived for legacy BleDataEvent format.
+ */
+export function onBoraclePayload(
+  callback: (payload: BoraclePayload) => void
+): () => void {
+  boraclePayloadListeners.add(callback);
+  console.log('[NativeBleService] onBoraclePayload: subscribed, total listeners:', boraclePayloadListeners.size);
+
+  return () => {
+    boraclePayloadListeners.delete(callback);
+    console.log('[NativeBleService] onBoraclePayload: unsubscribed, total listeners:', boraclePayloadListeners.size);
+  };
+}
+
+/**
+ * Subscribe to live metric events from BleDataRouter.
+ * These are individual metric samples with specific keys (SYSTOLIC, DIASTOLIC, HEART_RATE, etc.)
+ * emitted immediately as they arrive from BLE, before normalization.
+ */
+export function onLiveMetricReceived(
+  callback: (data: { deviceId: string; metricKey: string; value: number; unit: string; timestamp: number; rawRef?: string }) => void
+): () => void {
+  liveMetricReceivedListeners.add(callback);
+
+  return () => {
+    liveMetricReceivedListeners.delete(callback);
   };
 }
 

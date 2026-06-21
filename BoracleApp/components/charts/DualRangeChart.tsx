@@ -4,6 +4,7 @@
  */
 
 import { useFont, Path, Skia } from "@shopify/react-native-skia";
+import { ChartSkeleton } from './ChartSkeleton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CartesianChart, Line, Scatter } from 'victory-native';
@@ -109,10 +110,10 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
   showMeasurementCount = true,
   yDomainMin = 40,
   yDomainMax = 180,
-  systolicBaselineMin = 90,
-  systolicBaselineMax = 120,
-  diastolicBaselineMin = 60,
-  diastolicBaselineMax = 80,
+  systolicBaselineMin,
+  systolicBaselineMax,
+  diastolicBaselineMin,
+  diastolicBaselineMax,
   baselineColor = '#22c55e',
   analysisAlert,
 }) => {
@@ -142,6 +143,9 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
   // Chart bounds
   const [measuredChartWidth, setMeasuredChartWidth] = useState<number>(computedChartWidth);
   const [chartLeftOffset, setChartLeftOffset] = useState<number>(0);
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const [chartBoundsY, setChartBoundsY] = useState({ top: 10, bottom: chartHeight + 20 });
+  const [boundsLeft, setBoundsLeft] = useState(35);
 
   // ScrollView ref to reset position on data change
   const scrollViewRef = useRef<ScrollView>(null);
@@ -198,22 +202,37 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
   // Get tooltip label for a slot index
   const getTooltipLabel = (slot: number): string => {
     if (tooltipLabels && tooltipLabels.length > 0) {
-      const labelIndex = Math.round((slot / (data.length - 1)) * (tooltipLabels.length - 1));
-      return tooltipLabels[Math.max(0, Math.min(labelIndex, tooltipLabels.length - 1))] || `Slot ${slot}`;
+      return tooltipLabels[Math.min(slot, tooltipLabels.length - 1)] || `Slot ${slot}`;
     }
     return `Slot ${slot}`;
   };
 
   // Prepare chart data
   const chartData = useMemo(() => {
-    return data.map(d => ({ 
-      x: d.hourSlot, 
+    return data.map(d => ({
+      x: d.hourSlot,
       systolicMin: d.systolicMin,
       systolicMax: d.systolicMax,
       diastolicMin: d.diastolicMin,
       diastolicMax: d.diastolicMax,
     }));
   }, [data]);
+
+  // Y-axis tick values for the sticky overlay
+  const yTickValues = useMemo(() => {
+    const result: number[] = [];
+    for (let i = 0; i < yTickCount; i++) {
+      result.push(yDomainMin + (i / (yTickCount - 1)) * (yDomainMax - yDomainMin));
+    }
+    return result;
+  }, [yDomainMin, yDomainMax, yTickCount]);
+
+  const yPixelFor = (value: number) => {
+    const pct = (value - yDomainMin) / (yDomainMax - yDomainMin);
+    return chartBoundsY.bottom - pct * (chartBoundsY.bottom - chartBoundsY.top);
+  };
+
+  const formatYTick = (value: number): string => String(Math.round(value));
 
   // Handle touch start
   const handleTouchStart = (e: any) => {
@@ -226,21 +245,36 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
       const deltaX = Math.abs(e.nativeEvent.pageX - touchStartX);
       if (deltaX < 15) {
         const locationX = e.nativeEvent.locationX;
-        const dataX = locationX - chartLeftOffset;
+        const dataX = locationX + scrollOffset - chartLeftOffset;
         const actualSlotWidth = measuredChartWidth / totalSlots;
-        const rawSlot = Math.floor(dataX / actualSlotWidth);
-        const slot = Math.min(Math.max(rawSlot, 0), data.length - 1);
+        const rawSlot = dataX / actualSlotWidth;
+        const centerSlot = Math.round(rawSlot);
 
-        // Only show tooltip if slot has valid data (not null)
-        if (data[slot]?.systolicMin !== null && data[slot]?.diastolicMin !== null) {
-          setActiveSlot(slot);
-        } else {
-          setActiveSlot(null);
+        // Search nearest non-null slot within ~20px radius.
+        // For narrow 1D slots (10px each), Android's ScrollView intercepts Scatter.onPress,
+        // so we rely on handleTouchEnd alone and need ±2 slot tolerance.
+        const slotRadius = Math.max(1, Math.ceil(20 / actualSlotWidth));
+        let bestSlot: number | null = null;
+        let bestDist = Infinity;
+        for (
+          let s = Math.max(0, centerSlot - slotRadius);
+          s <= Math.min(data.length - 1, centerSlot + slotRadius);
+          s++
+        ) {
+          if (data[s]?.systolicMin !== null) {
+            const dist = Math.abs(s - rawSlot);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestSlot = s;
+            }
+          }
         }
+        setActiveSlot(bestSlot);
       }
       setTouchStartX(null);
     }
   };
+
 
   return (
     <View style={[styles.container, { backgroundColor }]}>
@@ -285,8 +319,8 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
       </View>
 
       {/* Chart with Horizontal Scroll */}
-      <View style={styles.chartWrapper}>
-        <ScrollView
+      <View style={[styles.chartWrapper, { position: 'relative' }]}>
+        {!font ? <ChartSkeleton height={chartHeight} isDark={isDark} /> : <ScrollView
           ref={scrollViewRef}
           horizontal
           showsHorizontalScrollIndicator={true}
@@ -295,7 +329,10 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
             scrollViewRef.current?.scrollTo({ x: 0, animated: false });
           }}
           scrollEventThrottle={16}
-          onScroll={(e) => {}}
+          onScrollBeginDrag={() => setActiveSlot(null)}
+          onScroll={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
+          onScrollEndDrag={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
+          onMomentumScrollEnd={(e) => setScrollOffset(e.nativeEvent.contentOffset.x)}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           contentContainerStyle={{ paddingHorizontal: 0 }}
@@ -306,10 +343,12 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
               xKey="x"
               yKeys={['systolicMin', 'systolicMax', 'diastolicMin', 'diastolicMax']}
               padding={{ left: 0, right: 0, top: 0, bottom: 0 }}
-              domain={{ x: [-0.5, totalSlots - 0.5], y: [yDomainMin, yDomainMax] }}
+              domain={{ x: [totalSlots === 48 ? -4 : -0.5, totalSlots === 48 ? totalSlots + 3 : totalSlots - 0.5], y: [yDomainMin, yDomainMax] }}
               xAxis={{
                 font,
-                tickValues: Array.from({ length: xTickCount }, (_, i) => Math.floor(i * (totalSlots - 1) / (xTickCount - 1))),
+                tickValues: totalSlots === 48
+                  ? [0, 12, 24, 36, 47]
+                  : Array.from({ length: xTickCount }, (_, i) => Math.floor(i * (totalSlots - 1) / (xTickCount - 1))),
                 tickCount: xTickCount,
                 labelColor: '#94a3b8',
                 formatXLabel: (val: number) => {
@@ -320,8 +359,10 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
                   return `${val}`;
                 },
               }}
-              yAxis={[{ font, tickCount: yTickCount, labelColor: '#94a3b8', lineWidth: 0 }]}
+              yAxis={[{ font, tickCount: yTickCount, labelColor: 'transparent', lineWidth: 0 }]}
               onChartBoundsChange={(bounds) => {
+                setChartBoundsY({ top: bounds.top, bottom: bounds.bottom });
+                setBoundsLeft(bounds.left);
                 setMeasuredChartWidth(bounds.right - bounds.left);
                 setChartLeftOffset(bounds.left);
               }}
@@ -335,7 +376,7 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
                 return (
                   <>
                     {/* Systolic Baseline zone (tâm thu) */}
-                    {(systolicBaselineMin !== undefined && systolicBaselineMax !== undefined) && (
+                    {(systolicBaselineMin != null && systolicBaselineMax != null) && (
                       (() => {
                         const chartH = chartBounds.bottom - chartBounds.top;
                         const y1 = chartBounds.top + (1 - systolicBaselineMin / yDomainMax) * chartH;
@@ -359,7 +400,7 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
                     )}
 
                     {/* Diastolic Baseline zone (tâm trương) */}
-                    {(diastolicBaselineMin !== undefined && diastolicBaselineMax !== undefined) && (
+                    {(diastolicBaselineMin != null && diastolicBaselineMax != null) && (
                       (() => {
                         const chartH = chartBounds.bottom - chartBounds.top;
                         const y1 = chartBounds.top + (1 - diastolicBaselineMin / yDomainMax) * chartH;
@@ -381,6 +422,20 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
                         );
                       })()
                     )}
+
+                    {/* Invisible touch targets for each non-null slot */}
+                    {systolicMinPoints.map((point, i) => {
+                      if (data[i]?.systolicMin === null) return null;
+                      return (
+                        <Scatter
+                          key={`touch-${i}`}
+                          points={[point]}
+                          radius={slotWidth}
+                          color="transparent"
+                          onPress={() => setActiveSlot(i)}
+                        />
+                      );
+                    })}
 
                     {/* Systolic range bars (tâm thu) */}
                     {systolicMinPoints.map((minPoint, i) => {
@@ -461,7 +516,38 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
               }}
             </CartesianChart>
           </View>
-        </ScrollView>
+        </ScrollView>}
+
+        {/* Sticky Y-axis overlay — sits on top of ScrollView, doesn't scroll */}
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: boundsLeft + 2,
+            height: chartHeight + 50,
+          }}
+        >
+          <View style={{ ...StyleSheet.absoluteFillObject, backgroundColor }} />
+          {yTickValues.map((tick) => (
+            <Text
+              key={String(tick)}
+              style={{
+                position: 'absolute',
+                top: yPixelFor(tick) - 6,
+                left: 0,
+                right: 4,
+                textAlign: 'right',
+                fontSize: 10,
+                color: '#94a3b8',
+                fontWeight: '600',
+              }}
+            >
+              {formatYTick(tick)}
+            </Text>
+          ))}
+        </View>
       </View>
 
       {/* Pill Tooltip - 1 viên */}
@@ -475,10 +561,15 @@ export const DualRangeChart: React.FC<DualRangeChartProps> = ({
           </Text>
           <View style={styles.pillValues}>
             <Text style={[styles.pillValue, { color: colors.tooltipValue }]}>
-              {data[activeSlot]?.systolicMin !== null 
-                ? `${data[activeSlot]?.systolicMin}-${data[activeSlot]?.systolicMax}` 
-                : 'N/A'}/{data[activeSlot]?.diastolicMin !== null 
-                ? `${data[activeSlot]?.diastolicMin}-${data[activeSlot]?.diastolicMax}` 
+              {data[activeSlot]?.systolicMin != null
+                ? data[activeSlot].systolicMin === data[activeSlot].systolicMax
+                  ? `${data[activeSlot].systolicMin}`
+                  : `${data[activeSlot].systolicMin}-${data[activeSlot].systolicMax}`
+                : 'N/A'}/
+              {data[activeSlot]?.diastolicMin != null
+                ? data[activeSlot].diastolicMin === data[activeSlot].diastolicMax
+                  ? `${data[activeSlot].diastolicMin}`
+                  : `${data[activeSlot].diastolicMin}-${data[activeSlot].diastolicMax}`
                 : 'N/A'}
             </Text>
             <Text style={[styles.pillUnit, { color: colors.tooltipUnit }]}> {unit}</Text>

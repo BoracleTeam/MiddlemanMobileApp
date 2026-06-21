@@ -631,7 +631,7 @@ export function ManualEntrySheet({
                   mode="time"
                   display="spinner"
                   onChange={(event: unknown, date: Date | undefined) => { if (date) pickTime(date); }}
-                  minuteInterval={5}
+                  minuteInterval={1}
                   themeVariant={isDark ? 'dark' : 'light'}
                   style={{ height: 200 }}
                 />
@@ -818,3 +818,5 @@ const styles = StyleSheet.create({
   },
   confirmBtnSaveText: { fontSize: 15, fontWeight: '800', color: '#fff' },
 });
+
+export default ManualEntrySheet;

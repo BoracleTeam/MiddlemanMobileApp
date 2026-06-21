@@ -119,6 +119,8 @@ export interface HistorySummaryResult {
 export interface HistoryRecord {
   observationId: string;
   deviceId: string;
+  deviceName: string | null;
+  deviceType: string | null;  // BLE_*, HEALTH_CONNECT, HEALTH_KIT, MANUAL
   value: string;
   unit: string | null;
   capturedAt: number;   // Unix ms
@@ -220,6 +222,13 @@ interface VitalsChartModuleInterface {
   // Feature 4b: Delete Manual Entry
   deleteManualEntry(observationId: string): Promise<DeleteManualEntryResult>;
 
+  // Feature 4c: Delete record (manual or BLE) + re-resolve bucket
+  deleteRecord(params: {
+    observationId: string;
+    metricKey: string;
+    capturedAt: number;
+  }): Promise<{ success: boolean }>;
+
   // Feature 5: Insert Manual Entry
   insertManualEntry(params: {
     metricKey: string;
@@ -287,6 +296,13 @@ export const VitalsChartModule: VitalsChartModuleInterface = {
       return Promise.reject(new Error('VitalsChartModule is only available on Android'));
     }
     return NativeVitalsChart.deleteManualEntry(observationId);
+  },
+
+  deleteRecord: (params) => {
+    if (!NativeVitalsChart) {
+      return Promise.reject(new Error('VitalsChartModule is only available on Android'));
+    }
+    return NativeVitalsChart.deleteRecord(params);
   },
 
   insertManualEntry: (params) => {

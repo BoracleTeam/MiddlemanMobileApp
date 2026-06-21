@@ -28,6 +28,9 @@ interface RawPacketDao {
     @Query("SELECT * FROM raw_packets WHERE raw_packet_id = :rawPacketId")
     suspend fun getById(rawPacketId: String): RawPacketEntity?
 
+    @Query("SELECT * FROM raw_packets WHERE raw_packet_id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<RawPacketEntity>
+
     @Query("SELECT * FROM raw_packets WHERE raw_packet_id = :rawPacketId")
     fun getByIdSync(rawPacketId: String): RawPacketEntity?
 

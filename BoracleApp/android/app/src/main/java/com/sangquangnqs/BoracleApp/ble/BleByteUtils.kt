@@ -78,6 +78,16 @@ object BleByteUtils {
     }
 
     /**
+     * Read unsigned 24-bit value with Little-Endian
+     */
+    fun readUint24LE(data: ByteArray, offset: Int): Int? {
+        if (offset + 2 >= data.size) return null
+        return (data[offset].toInt() and 0xFF) or
+               ((data[offset + 1].toInt() and 0xFF) shl 8) or
+               ((data[offset + 2].toInt() and 0xFF) shl 16)
+    }
+
+    /**
      * Read IEEE 11073 SFLOAT (16-bit)
      * Common in health devices for temperature, etc.
      * Format: MMMM:MMMM:EEEE (12-bit mantissa, 4-bit exponent, both signed)
@@ -92,6 +102,12 @@ object BleByteUtils {
         val exponent = (byte1 and 0xF0) shr 4
         val signedExponent = if (exponent >= 8) exponent - 16 else exponent
 
+        // Discard unrealistic exponents (would produce values outside ±9999)
+        // Real medical SFLOAT exponents for vitals: -3 to +2
+        if (signedExponent < -3 || signedExponent > 2) {
+            return null
+        }
+
         // Extract 12-bit mantissa (signed)
         val mantissaRaw = byte0 or ((byte1 and 0x0F) shl 8)
         val mantissa = if (mantissaRaw and 0x0800 != 0) mantissaRaw - 0x1000 else mantissaRaw
@@ -104,6 +120,35 @@ object BleByteUtils {
         if (mantissa == 0x07FF && signedExponent == 15) return Float.POSITIVE_INFINITY
 
         return mantissa.toFloat() * pow10(signedExponent)
+    }
+
+    /**
+     * Read IEEE 11073 FLOAT (32-bit)
+     * Used by Temperature Measurement (0x2A1C) per Bluetooth SIG spec.
+     * Format: 24-bit signed mantissa + 8-bit signed exponent
+     */
+    fun readIeee11073Float32(data: ByteArray, offset: Int): Float? {
+        if (offset + 3 >= data.size) return null
+
+        // Mantissa: bytes 0-2 (little-endian), sign-extend from 24-bit
+        val mantissa = (data[offset].toInt() and 0xFF) or
+                ((data[offset + 1].toInt() and 0xFF) shl 8) or
+                ((data[offset + 2].toInt() and 0xFF) shl 16)
+        val signedMantissa = if (mantissa and 0x00800000 != 0) mantissa - 0x01000000 else mantissa
+
+        // Exponent: byte 3, signed (must mask with 0xFF — Kotlin Byte is signed)
+        val expByte = data[offset + 3].toInt() and 0xFF
+        val signedExponent = if (expByte and 0x80 != 0) expByte - 256 else expByte
+
+        // Special values
+        if (signedMantissa == 0x007FFFFF.toInt()) return Float.NaN        // NaN
+        if (signedMantissa == 0x00800000.toInt()) return Float.NaN        // NRes
+        if (signedMantissa == 0x007FFFFF.toInt() && signedExponent == 127) return Float.POSITIVE_INFINITY
+
+        // Discard unrealistic exponents (would produce values outside ±9999)
+        if (signedExponent < -3 || signedExponent > 2) return null
+
+        return signedMantissa.toFloat() * pow10(signedExponent)
     }
 
     /**

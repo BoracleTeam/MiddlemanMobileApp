@@ -22,7 +22,7 @@ import {
 
 import { useHealthConnectStream } from '@/domains/healthconnect/hooks/useHealthConnectStream';
 import { BackgroundTaskManager, type BackgroundTaskStatus } from '@/shared/background/BackgroundTaskManager';
-import { useLiveMetricsContext } from '@/shared/context/LiveMetricsContext';
+import { useLiveMetricsContext, metricTypeToLiveKey } from '@/shared/context/LiveMetricsContext';
 import { metricEventEmitter } from '@/shared/events/MetricEventEmitter';
 import { blePermissionGuard } from '@/services/BlePermissionGuard';
 import { devicePersistenceService } from '@/domains/device-dashboard/services/DevicePersistenceService';
@@ -32,115 +32,61 @@ import {
   onBleDataReceived,
   onBleDeviceDiscovered,
   onBluetoothStateChanged,
+  onLiveMetricReceived,
   type BleDevice,
+  type BleConnectionStatus,
 } from '@/domains/ble/core/NativeBleService';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 /**
- * Normalize metric type from BLE (snake_case) to LiveMetricsContext (camelCase)
+ * Normalize metric type key to camelCase for LiveMetricsContext.
+ * Handles both snake_case ('heart_rate') and UPPER_SNAKE_CASE ('HEART_RATE').
  */
-function normalizeMetricType(type: string): string {
-  const mapping: Record<string, string> = {
-    'heart_rate': 'heartRate',
-    'spo2': 'spO2',
-    'blood_pressure': 'bloodPressure',
-    'step_count': 'stepCount',
-    'body_weight': 'bodyWeight',
-    'rr_interval': 'rrInterval',
-    'energy_expended': 'energyExpended',
-    'systolic': 'systolic',
-    'diastolic': 'diastolic',
-    'mean_arterial_pressure': 'map',
-    'body_mass_index': 'bmi',
-  };
-  return mapping[type] || type;
+function toLiveMetricKey(type: string): string {
+  // Try metricTypeToLiveKey first (handles known types)
+  const known = metricTypeToLiveKey(type.toUpperCase());
+  if (known) return known;
+  // Fallback: snake_case → camelCase
+  return type.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Global BLE Status Banner Component
 // Hiển thị ở tất cả các tab khi Bluetooth tắt và có thiết bị đăng ký
 // ─────────────────────────────────────────────────────────────────────────────
+const BANNER_CONTENT_HEIGHT = 40;
+
 function BleStatusGlobalBanner({
   isVisible,
-  onDismiss,
   onEnableBluetooth,
 }: {
   isVisible: boolean;
-  onDismiss: () => void;
   onEnableBluetooth: () => void;
 }) {
-  const translateY = useRef(new Animated.Value(-100)).current;
-  const opacity = useRef(new Animated.Value(0)).current;
+  const insets = useSafeAreaInsets();
+  const bannerHeight = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (isVisible) {
-      Animated.parallel([
-        Animated.spring(translateY, {
-          toValue: 0,
-          useNativeDriver: true,
-          tension: 100,
-          friction: 10,
-        }),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    } else {
-      Animated.parallel([
-        Animated.timing(translateY, {
-          toValue: -100,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 0,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }
-  }, [isVisible, translateY, opacity]);
-
-  if (!isVisible) return null;
+    Animated.timing(bannerHeight, {
+      toValue: isVisible ? insets.top + BANNER_CONTENT_HEIGHT : 0,
+      duration: 220,
+      useNativeDriver: false,
+    }).start();
+  }, [isVisible, insets.top, bannerHeight]);
 
   return (
-    <Animated.View
-      style={[
-        styles.globalBanner,
-        {
-          transform: [{ translateY }],
-          opacity,
-        },
-      ]}
-    >
-      <View style={styles.globalBannerContent}>
+    <Animated.View style={[styles.globalBanner, { height: bannerHeight }]}>
+      <View style={[styles.globalBannerContent, { paddingTop: insets.top + 6 }]}>
         <View style={styles.globalBannerLeft}>
-          <Ionicons name="bluetooth-outline" size={22} color="#fff" />
-          <View style={styles.globalBannerText}>
-            <Text style={styles.globalBannerTitle}>Bluetooth đang tắt</Text>
-            <Text style={styles.globalBannerSubtitle}>
-              Bật Bluetooth để kết nối thiết bị
-            </Text>
-          </View>
+          <Ionicons name="bluetooth-outline" size={16} color="#fff" />
+          <Text style={styles.globalBannerTitle}>Bluetooth đang tắt</Text>
         </View>
-        <View style={styles.globalBannerActions}>
-          <Pressable
-            style={styles.globalBannerBtn}
-            onPress={onEnableBluetooth}
-          >
-            <Text style={styles.globalBannerBtnText}>Bật</Text>
-          </Pressable>
-          <Pressable
-            style={styles.globalBannerDismiss}
-            onPress={onDismiss}
-          >
-            <Ionicons name="close" size={20} color="rgba(255,255,255,0.7)" />
-          </Pressable>
-        </View>
+        <Pressable style={styles.globalBannerBtn} onPress={onEnableBluetooth}>
+          <Text style={styles.globalBannerBtnText}>Bật</Text>
+        </Pressable>
       </View>
     </Animated.View>
   );
@@ -148,64 +94,57 @@ function BleStatusGlobalBanner({
 
 const styles = StyleSheet.create({
   globalBanner: {
-    position: 'absolute',
-    top: 50, // Below status bar
-    left: 12,
-    right: 12,
-    backgroundColor: '#f97316', // Orange warning
-    borderRadius: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 8,
-    zIndex: 9999,
+    backgroundColor: '#2563eb',
+    overflow: 'hidden',
   },
   globalBannerContent: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
   },
   globalBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
-  },
-  globalBannerText: {
-    marginLeft: 10,
-    flex: 1,
+    gap: 6,
   },
   globalBannerTitle: {
     color: '#fff',
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  globalBannerSubtitle: {
-    color: 'rgba(255,255,255,0.85)',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  globalBannerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    fontWeight: '600',
+    fontSize: 13,
   },
   globalBannerBtn: {
-    backgroundColor: '#fff',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    marginRight: 8,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
   },
   globalBannerBtnText: {
-    color: '#f97316',
+    color: '#fff',
     fontWeight: '700',
-    fontSize: 14,
-  },
-  globalBannerDismiss: {
-    padding: 4,
+    fontSize: 13,
   },
 });
+
+export type NativeDeviceState = {
+  status: BleConnectionStatus;
+  isConnected: boolean;
+  isConnecting: boolean;
+  isEnabled: boolean;
+  battery: number;
+  lastSeen: number;
+  connectedAt: number;
+  retryCount: number;
+};
+
+export type RegisteredDeviceEntry = {
+  id: string;
+  name: string;
+  enabled: boolean;
+};
 
 export type BleServiceState = {
   // Core state
@@ -223,6 +162,13 @@ export type BleServiceState = {
 
   // Legacy/discovery properties - extended with BLE status
   bleRadioState?: 'unknown' | 'off' | 'on' | 'unauthorized';
+  /** Live devices from LiveMetricsContext — reflects real-time connection status based on incoming data.
+   * Use this as fallback when scanList doesn't have a registered device. */
+  liveDevices?: Record<string, { status: string; lastSeenAt: number; deviceName?: string }>;
+  /** SQLite registry — primary membership list for managedDevices */
+  registeredDevices: RegisteredDeviceEntry[];
+  /** Native connection state overlay keyed by device MAC */
+  nativeStateMap: Record<string, NativeDeviceState>;
   scanList: Array<{
     id: string;
     name: string;
@@ -235,6 +181,7 @@ export type BleServiceState = {
     isConnecting?: boolean;
     status?: 'pending' | 'stabilizing' | 'stable' | 'disconnected' | 'reconnecting' | 'error' | 'connected' | 'disconnecting';
     isEnabled?: boolean;
+    isRegistered?: boolean;
     lastHeartRate?: number;
     lastBattery?: number;
     lastSpo2?: number;
@@ -311,6 +258,7 @@ function toScanListItem(d: any) {
     name: d.name || d.id,
     rssi: d.rssi ?? -100,
     isConnected: normalizedStatus === 'stable',
+    isRegistered: d.isRegistered ?? false,
     status: normalizedStatus,
     isEnabled: d.isEnabled,
     lastHeartRate: d.lastHeartRate,
@@ -329,7 +277,7 @@ function mergeScanList(
 ): BleServiceState['scanList'] {
   const newDevicesMap = new Map(newDevices.map(d => [d.id, toScanListItem(d)]));
 
-  // Merge: use new data if available, otherwise keep old data
+  // Merge: use new data if available, otherwise keep old data.
   const merged = prevList.map(existing => {
     const newData = newDevicesMap.get(existing.id);
     if (newData) {
@@ -365,9 +313,12 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   const [payloadLog, setPayloadLog] = useState<BleServiceState['payloadLog']>([]);
   const [bleRadioState, setBleRadioState] = useState<BleServiceState['bleRadioState']>('unknown');
 
-  // Global BLE Banner state - hiện khi Bluetooth tắt và có thiết bị đăng ký
+  // SQLite registry (primary source of truth) + native connection state overlay
+  const [registeredDevices, setRegisteredDevices] = useState<RegisteredDeviceEntry[]>([]);
+  const [nativeStateMap, setNativeStateMap] = useState<Record<string, NativeDeviceState>>({});
+
+  // Global BLE Banner state - hiện khi Bluetooth tắt
   const [showGlobalBleBanner, setShowGlobalBleBanner] = useState(false);
-  const [hasRegisteredDevices, setHasRegisteredDevices] = useState(false);
 
   // Health Connect
   const healthConnectService = useHealthConnectStream({ enabled: true });
@@ -413,59 +364,84 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       const nowConnected: string[] = [];
       const nowConnecting: string[] = [];
 
+      const removedIds: string[] = [];
+
       for (const device of devices) {
-        // Map native status to connection states
-        // Use isConnected flag for immediate feedback during auto-reconnect
-        if (device.status === 'stable' || device.isConnected) {
+        // Native confirmed this device was removed — clean up all state authoritatively
+        if ((device.status as string) === 'removed') {
+          removedIds.push(device.id);
+          continue;
+        }
+
+        if (device.isEnabled === false || device.status === 'disconnected' || device.status === 'disconnecting') {
+          // disabled/disconnected — not connected
+        } else if (device.status === 'stable' || device.isConnected) {
           nowConnected.push(device.id);
         } else if (device.status === 'pending' || device.status === 'stabilizing' || device.status === 'reconnecting' || device.isConnecting) {
           nowConnecting.push(device.id);
         }
 
-        // Push to LiveMetricsContext for Home screen display
         if (liveMetrics && device.status) {
-          const status = (device.status === 'stable' || device.isConnected) ? 'CONNECTED' : 'DISCONNECTED';
-          liveMetrics.setDeviceStatus(device.id, status, device.name, 'ble');
+          const isDefinitelyConnected =
+            device.status === 'stable' ||
+            (device.status !== 'disconnecting' && device.status !== 'disconnected' && device.isConnected);
+          const liveStatus: 'CONNECTED' | 'DISCONNECTED' = isDefinitelyConnected ? 'CONNECTED' : 'DISCONNECTED';
+          liveMetrics.setDeviceStatus(device.id, liveStatus, device.name, 'ble');
 
-          // Debug: log what we're receiving - show metrics from device object
-          console.log('[DeviceManager] Received device:', device.id, {
-            status: device.status,
-            isConnected: device.isConnected,
-            metrics: device.metrics,
-            lastHeartRate: device.lastHeartRate
-          });
+          console.log('[DeviceManager] Received device:', device.id, { status: device.status, isConnected: device.isConnected, metrics: device.metrics });
 
-          // Update live metrics from dynamic metrics map
-          // Native layer sends all metrics in the metrics map
           const { metrics } = device;
           if (metrics && typeof metrics === 'object' && Object.keys(metrics).length > 0) {
-            console.log('[DeviceManager] Updating LiveMetrics with:', metrics);
-            // Update each metric dynamically
             for (const [metricType, value] of Object.entries(metrics)) {
               if (typeof value === 'number' && value > 0) {
-                // Normalize metric type name for LiveMetricsContext
-                const normalizedType = normalizeMetricType(metricType);
-
-                // Battery is handled separately
                 if (metricType === 'battery') {
                   liveMetrics.setDeviceBattery(device.id, value);
                 } else {
-                  liveMetrics.updateDeviceMetrics(device.id, { [normalizedType]: value }, device.name, 'ble');
+                  liveMetrics.updateDeviceMetrics(device.id, { [toLiveMetricKey(metricType)]: value }, device.name, 'ble');
                 }
               }
             }
-          } else {
-            console.log('[DeviceManager] No metrics in device object or empty');
           }
         }
+      }
+
+      // Handle native-confirmed removals
+      if (removedIds.length > 0) {
+        setRegisteredDevices(prev => prev.filter(d => !removedIds.includes(d.id)));
+        setNativeStateMap(prev => {
+          const next = { ...prev };
+          for (const id of removedIds) delete next[id];
+          return next;
+        });
+        setConnectedDeviceIds(prev => prev.filter(id => !removedIds.includes(id)));
+        setConnectingDeviceIds(prev => prev.filter(id => !removedIds.includes(id)));
       }
 
       setConnectedDeviceIds(nowConnected);
       setConnectingDeviceIds(nowConnecting);
       prevConnectedRef.current = new Set(nowConnected);
 
-      // Merge new devices into existing scanList to avoid flickering
-      // when Native sends incomplete device lists
+      // Update nativeStateMap — isEnabled=false in native broadcast already maps to 'off'
+      // via mapNativeStatusToUIState, so no guards needed here.
+      setNativeStateMap(prev => {
+        const next = { ...prev };
+        for (const device of devices) {
+          if ((device.status as string) === 'removed') continue;
+          next[device.id] = {
+            status: device.status,
+            isConnected: device.isConnected ?? false,
+            isConnecting: device.isConnecting ?? false,
+            isEnabled: device.isEnabled ?? true,
+            battery: device.lastBattery ?? 0,
+            lastSeen: device.lastSeen ?? 0,
+            connectedAt: device.connectedAt ?? 0,
+            retryCount: device.retryCount ?? 0,
+          };
+        }
+        return next;
+      });
+
+      // Keep scanList updated for the discovery UI (ScanModal)
       setScanList(prevList => mergeScanList(prevList, devices));
 
       // Update status based on connections
@@ -507,31 +483,25 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
       // Push to LiveMetricsContext for real-time Home screen display
       if (liveMetrics) {
-        const metrics: Record<string, number> = {};
         const normalizedType = data.metricType.toUpperCase();
-        switch (normalizedType) {
-          case 'HEART_RATE':
-            metrics.heartRate = data.value;
-            break;
-          case 'SPO2':
-            metrics.spO2 = data.value;
-            break;
-          case 'BATTERY':
-            liveMetrics.setDeviceBattery(data.deviceId, data.value);
-            break;
-          case 'TEMPERATURE':
-            metrics.temperature = data.value;
-            break;
-          default:
-            // Try generic mapping - convert to camelCase
-            const camelKey = data.metricType
+
+        // Special case: battery goes to a dedicated field
+        if (normalizedType === 'BATTERY') {
+          liveMetrics.setDeviceBattery(data.deviceId, data.value);
+        } else {
+          // Generic: use metricTypeToLiveKey (handles all known types)
+          // or fall back to camelCase conversion for unknown types
+          const liveKey = metricTypeToLiveKey(normalizedType);
+          console.log('[DeviceManager] onBleDataReceived:', { normalizedType, liveKey, value: data.value });
+          if (liveKey) {
+            liveMetrics.updateDeviceMetrics(data.deviceId, { [liveKey]: data.value }, data.deviceName, 'ble');
+          } else {
+            // Unknown type — convert to camelCase (e.g. SYSTOLIC → systolic)
+            const camelKey = normalizedType
               .toLowerCase()
               .replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-            metrics[camelKey] = data.value;
-        }
-        // Only update if we have metrics (not battery updates)
-        if (Object.keys(metrics).length > 0) {
-          liveMetrics.updateDeviceMetrics(data.deviceId, metrics, data.deviceName, 'ble');
+            liveMetrics.updateDeviceMetrics(data.deviceId, { [camelKey]: data.value }, data.deviceName, 'ble');
+          }
         }
       }
 
@@ -542,6 +512,23 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         count: 1,
         timestamp: data.timestamp,
       });
+    });
+
+    // Subscribe to individual live metrics from BleDataRouter (SYSTOLIC, DIASTOLIC, etc.)
+    const unsubLiveMetric = onLiveMetricReceived((data) => {
+      if (!liveMetrics) return;
+
+      const normalizedType = data.metricKey.toUpperCase();
+      const liveKey = metricTypeToLiveKey(normalizedType);
+      if (liveKey) {
+        liveMetrics.updateDeviceMetrics(data.deviceId, { [liveKey]: data.value }, undefined, 'ble');
+      } else {
+        // Unknown type — camelCase fallback (e.g. SYSTOLIC → systolic)
+        const camelKey = normalizedType
+          .toLowerCase()
+          .replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+        liveMetrics.updateDeviceMetrics(data.deviceId, { [camelKey]: data.value }, undefined, 'ble');
+      }
     });
 
     const unsubDiscovery = onBleDeviceDiscovered((device) => {
@@ -602,6 +589,21 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         setConnectingDeviceIds(connecting);
         setScanList(devices.map(toScanListItem));
         prevConnectedRef.current = new Set(connected);
+
+        const stateMap: Record<string, NativeDeviceState> = {};
+        for (const device of devices) {
+          stateMap[device.id] = {
+            status: device.status,
+            isConnected: device.isConnected ?? false,
+            isConnecting: device.isConnecting ?? false,
+            isEnabled: device.isEnabled ?? true,
+            battery: device.lastBattery ?? 0,
+            lastSeen: device.lastSeen ?? 0,
+            connectedAt: device.connectedAt ?? 0,
+            retryCount: device.retryCount ?? 0,
+          };
+        }
+        setNativeStateMap(stateMap);
       }
     };
     void pullInitial();
@@ -609,6 +611,7 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     return () => {
       unsubState();
       unsubData();
+      unsubLiveMetric();
       unsubDiscovery();
       if (discoveryUpdateTimeoutRef.current) {
         clearTimeout(discoveryUpdateTimeoutRef.current);
@@ -624,16 +627,23 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
       if (nextState === 'active' && (prevState === 'background' || prevState === 'inactive')) {
         console.log('[DeviceManagerProvider] App resumed');
-        const devices = await NativeBleService.getDevices();
-        const connected = devices.filter(d => d.status === 'stable' || d.isConnected).map(d => d.id);
-        const connecting = devices.filter(d => d.status === 'pending' || d.status === 'stabilizing' || d.status === 'reconnecting' || d.isConnecting).map(d => d.id);
-        setConnectedDeviceIds(connected);
-        setConnectingDeviceIds(connecting);
-        setScanList(devices.map(toScanListItem));
+        await NativeBleService.refreshDevices();
       }
     });
 
     return () => subscription.remove();
+  }, []);
+
+  // Periodic state sync — native only broadcasts on state CHANGES, not on a timer.
+  // Without this, a stably-connected device stops updating scanList and liveDevices
+  // after 15s (stale timeout), causing "Ngoài tầm" even though device is connected.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (appStateRef.current === 'active') {
+        void NativeBleService.refreshDevices();
+      }
+    }, 30_000);
+    return () => clearInterval(interval);
   }, []);
 
   // Bluetooth state change listener (system-wide)
@@ -648,10 +658,10 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         // Mark Bluetooth as disabled - ignore subsequent native events
         bluetoothDisabledRef.current = true;
         setStatus('off');
-        // Clear connected/connecting devices when Bluetooth is turned off
         setConnectedDeviceIds([]);
         setConnectingDeviceIds([]);
         setScanList([]);
+        setNativeStateMap({});
       } else {
         // Bluetooth enabled - re-enable native event processing
         bluetoothDisabledRef.current = false;
@@ -677,6 +687,9 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   useEffect(() => {
     const initBleService = async () => {
       const registered = await devicePersistenceService.getRegisteredDevices();
+      // Load registry — this is the primary source of truth for managedDevices
+      setRegisteredDevices(registered.map(d => ({ id: d.id, name: d.name, enabled: d.enabled })));
+
       // CRITICAL: Only start service for ENABLED devices to prevent auto-reconnect
       const enabledDevices = registered.filter(d => d.enabled);
       if (enabledDevices.length > 0) {
@@ -684,6 +697,8 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
         await NativeBleService.startService(
           enabledDevices.map(d => ({ id: d.id, name: d.name }))
         );
+        // Sync state after service start — pullInitial may have run before service was ready
+        await NativeBleService.refreshDevices();
       } else {
         console.log('[DeviceManagerProvider] No enabled devices, skipping BLE service start');
       }
@@ -747,6 +762,8 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
   const disconnect = useCallback(async (deviceId: string, _paused?: boolean): Promise<void> => {
     console.log('[DeviceManagerProvider] disconnect:', deviceId);
+    // handleDisableDevice in native sets isEnabled=false then disconnects in one shot.
+    // The resulting broadcast has isEnabled=false, which mapNativeStatusToUIState maps to 'off'.
     await NativeBleService.enableDevice(deviceId, false);
   }, []);
 
@@ -766,24 +783,38 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
   const addDevice = useCallback(async (deviceId: string, deviceName: string): Promise<boolean> => {
     console.log('[DeviceManagerProvider] addDevice:', deviceId, deviceName);
-    return await NativeBleService.addDevice(deviceId, deviceName);
+    const result = await NativeBleService.addDevice(deviceId, deviceName);
+    try {
+      const devices = await devicePersistenceService.getRegisteredDevices();
+      setRegisteredDevices(devices.map(d => ({ id: d.id, name: d.name, enabled: d.enabled })));
+    } catch (e) {
+      console.warn('[DeviceManagerProvider] addDevice: failed to reload registered devices:', e);
+    }
+    return result;
   }, []);
 
   const removeDevice = useCallback(async (deviceId: string): Promise<boolean> => {
     console.log('[DeviceManagerProvider] removeDevice:', deviceId);
-    
-    // 1. Disable device first (stops auto-reconnect)
-    await NativeBleService.enableDevice(deviceId, false);
-    
-    // 2. Disconnect if connected
-    await NativeBleService.disconnect(deviceId);
-    
-    // 3. Remove from native layer
-    return await NativeBleService.removeDevice(deviceId);
+
+    // Optimistic hide for immediate UI response.
+    // Native will confirm with status="removed" broadcast → onBleStateChanged does final cleanup.
+    setRegisteredDevices(prev => prev.filter(d => d.id !== deviceId));
+    setNativeStateMap(prev => { const next = { ...prev }; delete next[deviceId]; return next; });
+    setConnectedDeviceIds(prev => prev.filter(id => id !== deviceId));
+    setConnectingDeviceIds(prev => prev.filter(id => id !== deviceId));
+
+    try {
+      return await NativeBleService.removeDevice(deviceId);
+    } catch (e) {
+      console.warn('[DeviceManagerProvider] removeDevice failed:', e);
+      return false;
+    }
   }, []);
 
   const enableDevice = useCallback(async (deviceId: string, enabled: boolean): Promise<boolean> => {
     console.log('[DeviceManagerProvider] enableDevice:', deviceId, enabled);
+    // No optimistic update needed — native sets isEnabled then broadcasts immediately.
+    // mapNativeStatusToUIState checks isEnabled=false first → UI updates on next broadcast.
     return await NativeBleService.enableDevice(deviceId, enabled);
   }, []);
 
@@ -811,9 +842,24 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
 
     setConnectedDeviceIds(connected);
     setConnectingDeviceIds(connecting);
-
-    // Merge new devices into existing scanList
     setScanList(prevList => mergeScanList(prevList, serviceStatus.devices));
+
+    setNativeStateMap(prev => {
+      const next = { ...prev };
+      for (const device of serviceStatus.devices) {
+        next[device.id] = {
+          status: device.status,
+          isConnected: device.isConnected ?? false,
+          isConnecting: device.isConnecting ?? false,
+          isEnabled: device.isEnabled ?? true,
+          battery: (device as any).lastBattery ?? 0,
+          lastSeen: (device as any).lastSeen ?? 0,
+          connectedAt: (device as any).connectedAt ?? 0,
+          retryCount: (device as any).retryCount ?? 0,
+        };
+      }
+      return next;
+    });
   }, []);
 
   const triggerSync = useCallback(async (): Promise<boolean> => {
@@ -856,10 +902,13 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     status,
     connectedDeviceIds,
     connectingDeviceIds,
+    registeredDevices,
+    nativeStateMap,
     scanList,
     errorMessage,
     payloadLog,
     bleRadioState,
+    liveDevices: liveMetrics.devices,
 
     onStateChange,
 
@@ -877,16 +926,17 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     stopMonitoring,
     refreshDevices,
   }), [
-    // Only state dependencies - methods are stable via useCallback
     status,
     connectedDeviceIds,
     connectingDeviceIds,
+    registeredDevices,
+    nativeStateMap,
     scanList,
     errorMessage,
     payloadLog,
     bleRadioState,
-    // Include onStateChange as it's a dependency
     onStateChange,
+    liveMetrics.devices,
   ]);
 
   const value = useMemo<DeviceManagerContextValue>(() => ({
@@ -900,27 +950,10 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
   // Global BLE Banner Logic - hiện khi Bluetooth tắt và có thiết bị đăng ký
   // ─────────────────────────────────────────────────────────────────────────────
 
-  // Check for registered devices on mount
+  // Show banner whenever Bluetooth is off
   useEffect(() => {
-    const checkRegisteredDevices = async () => {
-      try {
-        const devices = await devicePersistenceService.getRegisteredDevices();
-        setHasRegisteredDevices(devices.length > 0);
-      } catch (e) {
-        console.warn('[DeviceManagerProvider] checkRegisteredDevices failed:', e);
-      }
-    };
-    checkRegisteredDevices();
-  }, []);
-
-  // Show banner when Bluetooth is off and there are registered devices
-  useEffect(() => {
-    if (bleRadioState === 'off' && hasRegisteredDevices) {
-      setShowGlobalBleBanner(true);
-    } else {
-      setShowGlobalBleBanner(false);
-    }
-  }, [bleRadioState, hasRegisteredDevices]);
+    setShowGlobalBleBanner(bleRadioState === 'off');
+  }, [bleRadioState]);
 
   // Handle enable Bluetooth - try to enable directly on Android, fallback to settings
   const handleEnableBluetooth = useCallback(async () => {
@@ -928,7 +961,6 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
       const result = await NativeBleService.enableBluetooth();
       console.log('[DeviceManagerProvider] enableBluetooth result:', result);
       if (result === 'error') {
-        // Fallback: open system settings
         Linking.openSettings();
       }
     } catch (e) {
@@ -937,18 +969,15 @@ export function DeviceManagerProvider({ children }: { children: React.ReactNode 
     }
   }, []);
 
-  const handleDismissGlobalBanner = useCallback(() => {
-    setShowGlobalBleBanner(false);
-  }, []);
-
   return (
     <DeviceManagerContext.Provider value={value}>
-      <BleStatusGlobalBanner
-        isVisible={showGlobalBleBanner}
-        onDismiss={handleDismissGlobalBanner}
-        onEnableBluetooth={handleEnableBluetooth}
-      />
-      {children}
+      <View style={{ flex: 1 }}>
+        <BleStatusGlobalBanner
+          isVisible={showGlobalBleBanner}
+          onEnableBluetooth={handleEnableBluetooth}
+        />
+        {children}
+      </View>
     </DeviceManagerContext.Provider>
   );
 }
